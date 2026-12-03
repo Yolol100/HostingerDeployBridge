@@ -1,6 +1,6 @@
 import http from 'node:http';
 import {pathToFileURL} from 'node:url';
-import {need,GateError,obj,domain,relative,filePath,createVerifier,safeUrl} from './security.mjs';
+import {need,GateError,obj,domain,relative,filePath,createVerifier,safeUrl,sha} from './security.mjs';
 import {HostingerProvider} from './provider.mjs';
 import {ScopedStorage,stagingPolicies} from './core.mjs';
 import {BRIDGE_TOOLS} from './bridge-protocol.mjs';
@@ -17,7 +17,7 @@ function tool(name,title,description,inputSchema,write=false,destructive=false,e
   return {name,title,description,inputSchema,securitySchemes,annotations:{readOnlyHint:!write,destructiveHint:destructive,idempotentHint:!write,openWorldHint:true},_meta:{securitySchemes,...extra}};
 }
 export const TOOLS=[
- tool('list_websites','Find authorized websites','Search the live Hostinger inventory within explicitly approved hosting orders. Parent sites only; use list_subdomains for staging.',object({query:str},[])),
+ tool('list_websites','Find authorized websites','Search the live Hostinger inventory in the operator-approved scope. Follow next_cursor to retrieve every page; metadata does not prove file access.',object({query:str,cursor:str,limit:{type:'integer',minimum:1,maximum:100}},[])),
  tool('list_subdomains','Find staging subdomains','List subdomains with independent provider root mappings for an exact parent website.',object({site})),
  tool('resolve_site','Verify the exact target','Resolve a site to its current parent, relative root and allowed capabilities. Never assume a test-looking name authorizes writes.',object({site})),
  tool('list_files','Browse website files','List provider file metadata for an explicit site-relative directory. This is not binary readback.',object({site,directory:rel,offset:{type:'integer',minimum:0}},['site','directory'])),
@@ -37,7 +37,21 @@ export function handler({provider,storage,policies}){
   const desc=TOOLS.find(t=>t.name===name);need(desc,'UNKNOWN_TOOL');
   need(actor?.scopes?.has('hosting:read'),'INSUFFICIENT_SCOPE');if(!desc.annotations.readOnlyHint)need(actor.scopes.has('hosting:stage'),'INSUFFICIENT_SCOPE');
   switch(name){
-   case 'list_websites':{obj(args,[],['query']);const q=args.query??'';need(typeof q==='string'&&q.length<=150,'INVALID_QUERY');const all=await provider.websites();const matches=all.filter(w=>w.domain.includes(q.toLowerCase()));return {matches:matches.slice(0,100).map(w=>({site:w.domain,type:w.type,environment:'primary_or_unclassified'})),total:matches.length,truncated:matches.length>100};}
+   case 'list_websites':{
+    obj(args,[],['query','cursor','limit']);const q=args.query??'',limit=args.limit??100;
+    need(typeof q==='string'&&q.length<=150,'INVALID_QUERY');need(Number.isInteger(limit)&&limit>=1&&limit<=100,'INVALID_PAGE_LIMIT');
+    const all=provider.inventory?await provider.inventory():await provider.websites();
+    const matches=all.filter(w=>!q||[w.domain,...(w.domains??[])].some(d=>typeof d==='string'&&d.includes(q.toLowerCase()))).map(w=>({site:w.domain,type:w.type,environment:'primary_or_unclassified',...(w.source?{provider_source:w.source,hosting_order:w.order,file_read_candidate:w.fileCandidate,...(w.source==='agency'?{website_id:w.websiteId,domains:w.domains,state:w.state}:{enabled:w.enabled,parent_site:w.parentDomain})}:{})}));
+    matches.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b),'en'));
+    const revision=sha(Buffer.from(JSON.stringify([q.toLowerCase(),matches])));
+    let offset=0;
+    if(args.cursor!==undefined){
+      need(typeof args.cursor==='string'&&/^[a-f0-9]{64}:[1-9][0-9]{0,5}$/.test(args.cursor),'INVALID_INVENTORY_CURSOR');
+      const [expected,n]=args.cursor.split(':');need(expected===revision,'INVENTORY_CHANGED_RESTART');offset=Number(n);need(offset<matches.length,'INVALID_INVENTORY_CURSOR');
+    }
+    const end=Math.min(offset+limit,matches.length);
+    return {matches:matches.slice(offset,end),total:matches.length,truncated:end<matches.length,next_cursor:end<matches.length?revision+':'+end:null};
+   }
    case 'list_subdomains':{obj(args,['site']);const w=await provider.resolve(domain(args.site));need(w.parent===w.domain,'PARENT_WEBSITE_REQUIRED');return {site:w.domain,subdomains:(await provider.subdomains(w)).map(s=>({site:s.domain,relative_root:s.relativeRoot,environment:policies.has(s.domain)?'configured_staging_candidate':'unclassified'}))};}
    case 'resolve_site':{obj(args,['site']);const r=await provider.resolve(domain(args.site));let configured=false;try{await storage.scope(r.domain);configured=true;}catch{}return {site:r.domain,parent:r.parent,relative_root:r.relativeRoot,environment:configured?'approved_staging':'primary_or_unclassified',file_write_configured:storage.enabled&&configured,local_storage_preflight:'REQUIRED_PER_FILE',provider_read_available:true,note:'Configuration is not proof of filesystem access or a successful write.'};}
    case 'list_files':{obj(args,['site','directory'],['offset']);const r=await provider.resolve(domain(args.site));return provider.listFiles(r,relative(args.directory,true),args.offset??0);}
@@ -103,7 +117,9 @@ export function configure(env=process.env){
  const bridge=mode==='central-gateway-read-only';const issuer=bridge?env.HMP_GATEWAY_ORIGIN:env.HMP_OAUTH_ISSUER;let authentication;
  if(bridge){need(env.HMP_ENABLE_LOCAL_WRITES!=='true'&&env.HMP_DURABLE_STATE_CONFIRMED!=='true','CENTRAL_MODE_READ_ONLY');authentication=createBridgeVerifier({issuer,backend:publicUrl,subject:env.HMP_BRIDGE_SUBJECT,kid:env.HMP_BRIDGE_KEY_ID,publicJwk:envJSON(env,'HMP_BRIDGE_PUBLIC_JWK',null)});}
  else{const jwksUrl=env.HMP_OAUTH_JWKS_URL;need(typeof issuer==='string'&&typeof jwksUrl==='string','OAUTH_CONFIGURATION_REQUIRED');authentication={authenticate:createVerifier({issuer,audience:new URL('/mcp',publicUrl).href,allowedSubjects:envJSON(env,'HMP_ALLOWED_SUBJECTS',[]),jwksUrl})};}
- const provider=new HostingerProvider({token:env.HMP_HOSTINGER_API_TOKEN,orders:envJSON(env,'HMP_ALLOWED_ORDERS',[])});
+ const inventoryScope=env.HMP_INVENTORY_SCOPE??'orders';
+ need(inventoryScope!=='all-accessible'||bridge,'ACCOUNT_INVENTORY_REQUIRES_READ_ONLY_BRIDGE');
+ const provider=new HostingerProvider({token:env.HMP_HOSTINGER_API_TOKEN,orders:envJSON(env,'HMP_ALLOWED_ORDERS',[]),inventoryScope});
  const policies=stagingPolicies(envJSON(env,'HMP_STAGING_POLICIES',[]));if(bridge)need(policies.size===0,'CENTRAL_MODE_NO_STAGING_POLICIES');const downloadHosts=envJSON(env,'HMP_FILE_DOWNLOAD_HOSTS',[]);need(Array.isArray(downloadHosts)&&downloadHosts.length<=30&&downloadHosts.every(h=>typeof h==='string'&&domain(h)===h),'INVALID_DOWNLOAD_HOSTS');
  const storage=new ScopedStorage({provider,policies,stateDir:env.HMP_PRIVATE_STATE_DIR,enabled:env.HMP_ENABLE_LOCAL_WRITES==='true'&&env.HMP_DURABLE_STATE_CONFIRMED==='true',downloadHosts});
  return {publicUrl,issuer,...authentication,invoke:handler({provider,storage,policies}),ready:true,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{})};
