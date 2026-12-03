@@ -58,3 +58,11 @@ jobs:
           HMP_TEST_GATEWAY_BUNDLE: .hmp-local-fixtures/gateway.mjs
       - if: always()
         run: rm -f .hmp-local-fixtures/gateway.mjs && rmdir .hmp-local-fixtures 2>/dev/null || true
+      - run: npm run test:staging-config
+      - run: npm run dry-run:staging
+        env:
+          HMP_STAGING_CONFIG_APPROVED: 'true'
+          HMP_STAGING_WORKERS_SUBDOMAIN: local-fixture
+          HMP_STAGING_SUBJECT: '123456789'
+          HMP_STAGING_KEY_ID: fixture-key
+          HMP_STAGING_BACKEND_ORIGIN: https://fixture.hostingersite.com

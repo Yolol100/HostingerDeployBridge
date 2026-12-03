@@ -11,7 +11,9 @@
     "dry-run:fixture": "cf deploy --dry-run --no-provision --mode fixture",
     "test:runtime": "node test/worker-runtime.mjs",
     "build:auth-fixture": "cf build --mode auth-fixture",
-    "test:oauth": "node test/oauth-runtime.mjs"
+    "test:oauth": "node test/oauth-runtime.mjs",
+    "test:staging-config": "node --test test/staging-config.test.mjs",
+    "dry-run:staging": "cf deploy --dry-run --no-provision --mode staging"
   },
   "devDependencies": {
     "cf": "1.0.0-rc.1",
