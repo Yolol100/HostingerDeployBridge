@@ -221,6 +221,7 @@ def apply_api(store, plan, approval, payload, backup):
 
 
 def rollback_api(store, plan, approval, backup):
+    check_approval(plan, store.identity, approval)
     old = read_backups(backup, plan)
     with store.approved_lease(plan, approval, backup, recovery=True):
         try:
