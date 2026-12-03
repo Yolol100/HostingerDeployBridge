@@ -49,8 +49,12 @@ jobs:
       - run: npm run build:fixture
       - run: npm run dry-run:fixture
       - run: npm run test:runtime
-      - run: cp .cloudflare/output/v1/workers/default/bundle/worker.js "$RUNNER_TEMP/hmp-gateway-fixture.mjs"
+      - run: |
+          mkdir -p .hmp-local-fixtures
+          cp .cloudflare/output/v1/workers/default/bundle/worker.js .hmp-local-fixtures/gateway.mjs
       - run: npm run build:auth-fixture
       - run: npm run test:oauth
         env:
-          HMP_TEST_GATEWAY_BUNDLE: ${{ runner.temp }}/hmp-gateway-fixture.mjs
+          HMP_TEST_GATEWAY_BUNDLE: .hmp-local-fixtures/gateway.mjs
+      - if: always()
+        run: rm -f .hmp-local-fixtures/gateway.mjs && rmdir .hmp-local-fixtures 2>/dev/null || true
