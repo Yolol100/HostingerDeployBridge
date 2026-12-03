@@ -1,0 +1,54 @@
+name: Scoped Hosting Deployment
+
+description: Plan, back up, apply or roll back approved existing staging files over SFTP.
+inputs:
+  mode:
+    description: plan, backup, apply or rollback
+    default: plan
+  target:
+    description: Private verified target JSON path
+    required: true
+  known-hosts:
+    description: Independently verified SSH host keys file path
+    required: true
+  identity-file:
+    description: Private dedicated SSH key file path (not the key contents)
+    required: true
+  plan:
+    description: Private plan JSON path
+    required: true
+  paths:
+    description: Explicit file list JSON path for plan
+    required: false
+  payload:
+    description: Private payload directory for plan or apply
+    required: false
+  backup:
+    description: Verified private backup directory for backup, apply or rollback
+    required: false
+  approve:
+    description: Exact separately approved plan SHA-256 for backup, apply or rollback
+    required: false
+runs:
+  using: composite
+  steps:
+    - name: Execute the scoped release phase
+      shell: bash
+      env:
+        BRIDGE_MODE: ${{ inputs.mode }}
+        BRIDGE_TARGET: ${{ inputs.target }}
+        BRIDGE_KNOWN_HOSTS: ${{ inputs['known-hosts'] }}
+        BRIDGE_IDENTITY_FILE: ${{ inputs['identity-file'] }}
+        BRIDGE_PLAN: ${{ inputs.plan }}
+        BRIDGE_PATHS: ${{ inputs.paths }}
+        BRIDGE_PAYLOAD: ${{ inputs.payload }}
+        BRIDGE_BACKUP: ${{ inputs.backup }}
+        BRIDGE_APPROVE: ${{ inputs.approve }}
+      run: |
+        set -euo pipefail
+        args=("$BRIDGE_MODE" --target "$BRIDGE_TARGET" --known-hosts "$BRIDGE_KNOWN_HOSTS" --identity-file "$BRIDGE_IDENTITY_FILE" --plan "$BRIDGE_PLAN")
+        if [[ -n "$BRIDGE_PATHS" ]]; then args+=(--paths "$BRIDGE_PATHS"); fi
+        if [[ -n "$BRIDGE_PAYLOAD" ]]; then args+=(--payload "$BRIDGE_PAYLOAD"); fi
+        if [[ -n "$BRIDGE_BACKUP" ]]; then args+=(--backup "$BRIDGE_BACKUP"); fi
+        if [[ -n "$BRIDGE_APPROVE" ]]; then args+=(--approve "$BRIDGE_APPROVE"); fi
+        python3 "$GITHUB_ACTION_PATH/deploy.py" "${args[@]}"
