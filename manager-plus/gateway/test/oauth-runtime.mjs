@@ -1,15 +1,30 @@
 // Actual OAuth library + real Worker gateway. All identities and data are synthetic.
 import assert from 'node:assert/strict';
 import {generateKeyPairSync,randomBytes,createHash,verify} from 'node:crypto';
+import {readdir,readFile} from 'node:fs/promises';
+import {join,resolve} from 'node:path';
 import {Miniflare,Response,convertV4MiniflareOptions} from 'miniflare';
 const ISSUER='https://auth.example.test',WP='https://wordpress.example.test/mcp',GATE='https://gateway.example.test/mcp',BACK='https://backend.example.test/mcp',CB='https://client.example.test/callback',SUB='123456789';
 const gatewayPath=process.env.HMP_TEST_GATEWAY_BUNDLE;
 assert.ok(gatewayPath,'previously built local gateway bundle required');
+// The pinned CLI names the bundle from its entrypoint. Resolve the newly
+// built authorization fixture, not a hard-coded gateway worker.js path.
+const output=resolve('.cloudflare/output/v1/workers');
+const entries=(await readdir(output,{recursive:true,withFileTypes:true})).filter(e=>e.isFile()&&/\.(m?js)$/.test(e.name));
+const authBundles=[];
+for(const entry of entries){
+ const file=join(entry.parentPath,entry.name);
+ const source=await readFile(file,'utf8');
+ if(source.includes('Local OAuth request rejected')&&source.includes('Scope/resource denied')&&source.includes('Fixture only'))authBundles.push(file);
+}
+assert.equal(authBundles.length,1,'exactly one freshly built local authorization fixture; candidates: '+entries.map(e=>e.name).join(', '));
+const authPath=authBundles[0];
+assert.notEqual(resolve(gatewayPath),resolve(authPath),'authorization and gateway bundles must be distinct');
 const {publicKey,privateKey}=generateKeyPairSync('rsa',{modulusLength:2048});
 const base={modules:true,compatibilityDate:'2026-11-22',compatibilityFlags:['nodejs_compat','global_fetch_strictly_public']};
 let forwards=0,fixtureError=null;
 const mf=new Miniflare(await convertV4MiniflareOptions({host:'127.0.0.1',port:0,workers:[
- {...base,name:'hmp-local-oauth-fixture',routes:['auth.example.test/*'],scriptPath:'.cloudflare/output/v1/workers/default/bundle/worker.js',bindings:{HMP_FIXTURE_MODE:'local-only'},kvNamespaces:{OAUTH_KV:'local-oauth-test-kv'},outboundService:async()=>new Response('External networking denied',{status:403})},
+ {...base,name:'hmp-local-oauth-fixture',routes:['auth.example.test/*'],scriptPath:authPath,bindings:{HMP_FIXTURE_MODE:'local-only'},kvNamespaces:{OAUTH_KV:'local-oauth-test-kv'},outboundService:async()=>new Response('External networking denied',{status:403})},
  {...base,name:'hmp-fixture-gateway',routes:['gateway.example.test/*'],scriptPath:gatewayPath,bindings:{HMP_MCP_RESOURCE:GATE,HMP_AUTH_ISSUER:ISSUER,HMP_BACKEND_ORIGIN:new URL(BACK).origin,HMP_TENANT:'fixture-tenant',HMP_SUBJECT:SUB,HMP_KEY_ID:'fixture-key',HMP_SIGNING_PRIVATE_JWK:JSON.stringify(privateKey.export({format:'jwk'}))},serviceBindings:{AUTH_SERVER:'hmp-local-oauth-fixture'},outboundService:async request=>{
   try{
    assert.equal(request.url,BACK);assert.equal(request.method,'POST');
