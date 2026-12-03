@@ -79,9 +79,17 @@ try{
  assert.equal((await exchange(grant,{code_verifier:nonce()})).status,400);pass('wrong PKCE verifier denied');
  const host=await tokens(await exchange(grant));assert.equal((await wordpress(host.access_token)).status,401);
  const read=await rpc(host.access_token);assert.equal(read.status,200,fixtureError??'authorized hosting request');assert.deepEqual(await read.json(),{jsonrpc:'2.0',id:1,result:{tools:[]}});assert.equal(forwards,1);pass('hosting consent and PKCE exchange; actual OAuth token reaches only the approved gateway');
- assert.equal((await exchange(grant)).status,400);pass('authorization-code replay denied');
  assert.equal((await refresh(old.refresh_token,GATE)).status,400);assert.equal((await refresh(host.refresh_token,WP)).status,400);pass('refresh cannot change the resource');
  const freshWP=await tokens(await refresh(old.refresh_token,WP));assert.equal((await wordpress(freshWP.access_token)).status,200);assert.equal((await rpc(freshWP.access_token)).status,401);pass('WordPress refresh retains its original access');
  const fresh=await tokens(await refresh(host.refresh_token,GATE));assert.equal((await wordpress(fresh.access_token)).status,401);assert.equal((await rpc(fresh.access_token)).status,200);assert.equal(forwards,2);pass('hosting refresh retains its own audience and scope');
  const revoked=await local(meta.revocation_endpoint,form({token:fresh.access_token,token_type_hint:'access_token',client_id:client}));assert.equal(revoked.status,200);assert.equal((await rpc(fresh.access_token)).status,401);assert.equal(forwards,2);assert.equal((await wordpress(freshWP.access_token)).status,200);pass('hosting revocation does not affect WordPress');
+ // RFC 6749 section 10.5: replay of the already-exchanged code revokes
+ // the grant and every associated token. Exercise refresh before replay.
+ const beforeReplay=await tokens(await refresh(fresh.refresh_token,GATE));
+ assert.equal((await rpc(beforeReplay.access_token)).status,200);assert.equal(forwards,3);
+ const replayed=await exchange(grant);assert.equal(replayed.status,400);assert.equal((await replayed.json()).error,'invalid_grant');
+ assert.equal((await rpc(beforeReplay.access_token)).status,401);assert.equal((await rpc(host.access_token)).status,401);
+ assert.equal((await refresh(beforeReplay.refresh_token,GATE)).status,400);assert.equal(forwards,3);
+ assert.equal((await wordpress(freshWP.access_token)).status,200);
+ pass('authorization-code replay revokes the entire hosting grant without affecting WordPress');
 }finally{await mf.dispose();}
