@@ -18,7 +18,8 @@ export function gatewayConfig(env){
  if(resource!==gateway+'/mcp'||backend===gateway||backend===issuer||!/^[-a-zA-Z0-9_]{3,80}$/.test(env.HMP_TENANT??'')||!/^\d{3,20}$/.test(env.HMP_SUBJECT??'')||!/^[-a-zA-Z0-9_]{1,64}$/.test(env.HMP_KEY_ID??''))throw Error('INVALID_GATEWAY_CONFIG');
  return {resource,issuer,gateway,backend,tenant:env.HMP_TENANT,subject:env.HMP_SUBJECT,kid:env.HMP_KEY_ID};
 }
-export function createGatewayHandler({config,key,forward=fetch}){
+// Keep the native Worker fetch invocation bound to its global execution context.
+export function createGatewayHandler({config,key,forward=(url,options)=>fetch(url,options)}){
  return async function dispatch(request,context){
   let principal;
   try{principal=authorizedPrincipal(context.auth,context.props,config);}catch{return json(403,{error:'ACCESS_DENIED'});}
