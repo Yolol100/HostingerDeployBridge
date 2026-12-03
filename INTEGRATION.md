@@ -29,3 +29,42 @@ Discover actual provider operation schemas before using them. Relevant currently
 ## Safe failure behavior
 
 If permissions, host identity, exact target, source bytes, backup durability, tool capability or approval cannot be established, stop the dependent action and report the blocker. Do not use this utility to retry an operation refused by another security control; obtain approval through the supported channel. A failed or unknown apply result is never grounds for a success report or automatic deployment to another site. No FTP without encryption, no disabling host key checks, no public access keys, no shell backdoor, no secret collection, and no public customer release artifacts.
+
+## API transport provider interface
+
+The v0.2.0 candidate adds the following optional library interface, not a
+registered MCP action. The trusted provider adapter is the remaining integration
+work; it must use the current authorized connection and never relay bearer
+credentials through chat or public repository files.
+
+- `attest(target)`: independently verify the account, provider website,
+  staging subdomain, exact existing path prefix and approved storage host.
+  Return True only after authoritative inventory checks.
+- `snapshot(target, full_relative_path)`: return an ExactFile record only for
+  complete original bytes, verified size/digest, actual permission mode, regular
+  file type and safe ancestry. Refuse partial or normalized text responses and
+  unverifiable metadata. Do not substitute a public HTTP response for PHP source.
+- `exclusive(target)`: enforce a real, external maintenance lease across all
+  cooperating release writers. A no-op context manager is insufficient.
+- `backup_verified(target, plan, backup)`: verify the exact backup has already
+  been preserved in durable private storage.
+- `grant(target)`: internally call the authorized provider upload-URL operation
+  and bind its short-lived response to the exact target digest. Never return
+  credentials to chat or logs. The transport uses only the independently verified
+  provider storage hostname over HTTPS.
+- `uploads_settled(target)`: independently reconcile any previous uncertain
+  upload before allowing an explicitly authorized rollback.
+
+The library functions plan_api, backup_api, apply_api and rollback_api reuse the
+original plan and backup validation. API plan identities are distinct from SFTP
+identities. The initial target schema is restricted to a verified staging
+subdomain and an existing nonempty prefix beneath its provider website root.
+Neither the presence of a subdomain nor a user-supplied path proves staging.
+
+The hosted Hostinger MCP documents the temporary URL and TUS transfer separately;
+the native local provider MCP additionally documents end-to-end theme deployment.
+Do not confuse those capabilities, install a new runner without authorization,
+or use a new transport to repeat an operation blocked by another security
+control. A real provider adapter and isolated integration test are required before
+any operational claim. Broader file types, new files, production, multiple sites
+and provider-side atomicity are outside this candidate's validated scope.
