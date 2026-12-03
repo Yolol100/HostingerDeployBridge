@@ -80,3 +80,32 @@ python -m unittest discover -s tests -v
 The local deterministic fake-SFTP tests exercise planning, backup, byte/mode checks, failure recovery, stale data, symlinks, path restrictions and lock conflicts. They are not a real provider test. No customer information is required.
 
 References: [Hostinger SFTP](https://www.hostinger.com/support/5972689-how-to-connect-to-your-hosting-using-sftp-in-hostinger/), [Hostinger Agency remote access](https://www.hostinger.com/support/10657418-hostinger-agency-hosting-plans-how-to-use-remote-access-ssh-sftp/), [Paramiko SSH](https://docs.paramiko.org/en/stable/api/client.html), [SFTP](https://docs.paramiko.org/en/stable/api/sftp.html), [GitHub secure use](https://docs.github.com/en/actions/reference/security/secure-use), [deployment environments](https://docs.github.com/en/actions/concepts/workflows-and-actions/deployment-environments).
+
+## API transport candidate v0.2.0 (no SSH)
+
+`hostinger_api.py` adds a separate HTTPS/TUS transport for an authorized runner,
+while retaining the original SFTP engine unchanged. It implements the provider's
+documented POST (201) and PATCH (204 with exact Upload-Offset) exchange, scoped to
+the approved storage origin and existing staging paths. No redirects, insecure
+TLS, credential logging or automatic retries are allowed.
+
+The new module is a Python library, not a new ChatGPT tool or a hosted executor.
+Its provider adapter MUST prove the current account/site/root mapping, supply
+lossless complete file bytes with file type, safe ancestry and actual mode,
+obtain fresh provider upload grants, verify durable private backups and acquire a
+real exclusive release lease. If those guarantees cannot be established, the
+operation stops before uploading. In particular, a text-only, empty or paginated
+file-content response is not sufficient to back up arbitrary website files.
+The original composite action remains SFTP-only.
+
+A TUS receipt is not proof of atomic replacement or permission preservation.
+The API transport checks the resulting exact bytes and mode. An uncertain
+upload stops the batch and retains the backup; it is not retried automatically.
+Recovery requires verified settlement of the previous upload, separately
+authorized rollback, and conflict-free before/after digests.
+
+This source release deliberately contains no account credentials, customer files,
+production targets or instructions for circumventing a refused operation.
+See [API integration requirements](INTEGRATION.md#api-transport-provider-interface).
+Official reference: [Hostinger MCP server](https://github.com/hostinger/api-mcp-server)
+and [Hostinger hosted deployment flow](https://github.com/hostinger/claude-plugin).
