@@ -1,5 +1,7 @@
 # Hostinger Deploy Bridge
 
+**Manager Plus:** the [Node.js MCP backend and gateway candidate](manager-plus/README.md) are an additional, independently scoped package. The description below concerns the original Python release bridge.
+
 A small, provider-aware, staging-only SFTP release utility for existing website files. Intended to complement a hosting management MCP/plugin, not to replace provider authorization or a website's QA workflow.
 
 **Public source; private operations.** This repository contains no website content, account identifiers, keys, passwords, backups, release manifests or customer logs. It does not deploy itself to a website. It is not a web-accessible deployment endpoint or an MCP server.

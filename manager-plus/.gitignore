@@ -1,0 +1,8 @@
+.env
+.env.*
+node_modules/
+private-state/
+*.pem
+*.key
+config.private.json
+*.log
