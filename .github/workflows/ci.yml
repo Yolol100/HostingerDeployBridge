@@ -14,4 +14,4 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m unittest discover -s tests -v
-      - run: python3 -m py_compile deploy.py
+      - run: python3 -m py_compile deploy.py hostinger_api.py
