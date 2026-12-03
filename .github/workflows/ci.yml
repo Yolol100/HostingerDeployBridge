@@ -32,3 +32,20 @@ jobs:
       - run: npm run build
       - run: node --check gateway/handler.mjs && node --check gateway/worker.mjs && node --check auth-extension/resource-policy.mjs
       - run: npm test
+  gateway-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: manager-plus/gateway
+    steps:
+      - uses: actions/checkout@8f4b7f84864484a7bf31766abe9204da3cbe65b3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:fixture
+      - run: npm run dry-run:fixture
+      - run: npm run test:runtime
