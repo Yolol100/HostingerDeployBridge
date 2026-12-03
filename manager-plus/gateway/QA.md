@@ -5,3 +5,7 @@ The Cloudflare CLI and dependency versions are taken from the existing central O
 ## Redirect compatibility
 
 The pinned workerd predates the Cloudflare `fetch_redirect_error` feature. Use `redirect: 'manual'` and reject every 3xx response without following Location, including same-origin and missing-Location responses. The actual Worker regression exercises all redirect cases and checks the number of outbound requests. See https://developers.cloudflare.com/workers/runtime-apis/request/#redirect-handling and https://developers.cloudflare.com/changelog/post/2026-11-28-fetch-redirect-error/. No production compatibility-date changes or new outbound permissions are needed. The temporary diagnostic instrumentation is removed from the fixture.
+
+## Actual OAuth authorization-server fixture
+
+An additional isolated workerd test uses the pinned OAuth authorization server itself rather than a synthetic token validator. It uses synthetic local-only consent and identity, a local KV, a default WordPress resource and an explicitly distinct hosting resource. It verifies PKCE, scope separation, code replay, refresh resource binding and revocation through the actual gateway. It does not implement or activate a production login server, reuse a live OAuth grant, or prove legacy persisted-grant migration. The existing GitHub login flow and live authorization server must still pass separate integration and rollout gates. No actual secrets or hosting requests are present.

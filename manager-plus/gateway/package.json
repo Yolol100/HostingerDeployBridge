@@ -9,7 +9,9 @@
   "scripts": {
     "build:fixture": "cf build --mode fixture",
     "dry-run:fixture": "cf deploy --dry-run --no-provision --mode fixture",
-    "test:runtime": "node test/worker-runtime.mjs"
+    "test:runtime": "node test/worker-runtime.mjs",
+    "build:auth-fixture": "cf build --mode auth-fixture",
+    "test:oauth": "node test/oauth-runtime.mjs"
   },
   "devDependencies": {
     "cf": "1.0.0-rc.1",

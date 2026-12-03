@@ -1,7 +1,8 @@
 // Local verification only. This configuration must never be deployed.
 import { bindings, defineConfig } from 'cf/config';
 export default defineConfig(({mode,isPreview})=>{
- if(mode!=='fixture'||isPreview)throw Error('Only the isolated fixture build is allowed');
+ if(isPreview||!['fixture','auth-fixture'].includes(mode))throw Error('Only isolated fixture builds are allowed');
+ if(mode==='auth-fixture')return {worker:{name:'hmp-local-oauth-fixture',entrypoint:'./test/auth-fixture.mjs',compatibilityDate:'2026-11-22',compatibilityFlags:['nodejs_compat','global_fetch_strictly_public'],env:{}}};
  return {worker:{name:'hmp-fixture-gateway',entrypoint:'./worker.mjs',compatibilityDate:'2026-11-22',compatibilityFlags:['nodejs_compat','global_fetch_strictly_public'],env:{
   HMP_MCP_RESOURCE:bindings.text('https://gateway.example.test/mcp'),
   HMP_AUTH_ISSUER:bindings.text('https://auth.example.test'),
