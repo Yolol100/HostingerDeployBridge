@@ -1,0 +1,118 @@
+import http from 'node:http';
+import {pathToFileURL} from 'node:url';
+import {need,GateError,obj,domain,relative,filePath,createVerifier,safeUrl} from './security.mjs';
+import {HostingerProvider} from './provider.mjs';
+import {ScopedStorage,stagingPolicies} from './core.mjs';
+import {BRIDGE_TOOLS} from './bridge-protocol.mjs';
+import {createBridgeVerifier} from './bridge-verifier.mjs';
+
+export const VERSION='0.3.1';
+const VERSIONS=['2025-03-26','2025-06-18','2025-11-25'];
+const str={type:'string'},site={type:'string',description:'Exact website or staging subdomain returned by inventory.'},rel={type:'string',description:'Explicit path relative to that site, never an account-absolute path.'};
+const object=(properties,required=Object.keys(properties))=>({type:'object',properties,required,additionalProperties:false});
+const approval=object({plan_id:str,approval_sha256:str,site,path:rel});
+const file=object({download_url:str,file_id:str,mime_type:str,file_name:str},['download_url','file_id']);
+function tool(name,title,description,inputSchema,write=false,destructive=false,extra={}){
+  const securitySchemes=[{type:'oauth2',scopes:write?['hosting:read','hosting:stage']:['hosting:read']}];
+  return {name,title,description,inputSchema,securitySchemes,annotations:{readOnlyHint:!write,destructiveHint:destructive,idempotentHint:!write,openWorldHint:true},_meta:{securitySchemes,...extra}};
+}
+export const TOOLS=[
+ tool('list_websites','Find authorized websites','Search the live Hostinger inventory within explicitly approved hosting orders. Parent sites only; use list_subdomains for staging.',object({query:str},[])),
+ tool('list_subdomains','Find staging subdomains','List subdomains with independent provider root mappings for an exact parent website.',object({site})),
+ tool('resolve_site','Verify the exact target','Resolve a site to its current parent, relative root and allowed capabilities. Never assume a test-looking name authorizes writes.',object({site})),
+ tool('list_files','Browse website files','List provider file metadata for an explicit site-relative directory. This is not binary readback.',object({site,directory:rel,offset:{type:'integer',minimum:0}},['site','directory'])),
+ tool('read_preview','Read provider text preview','Read up to 200 lines of a supported text file. Not a lossless backup.',object({site,path:rel})),
+ tool('read_exact_text','Read exact authorized staging text','Read original UTF-8 bytes and SHA-256 from a verified, locally accessible staging scope.',object({site,path:rel})),
+ tool('inspect_attachment','Verify attached file reception','Download the selected ChatGPT attachment into bounded memory and report its byte count and SHA-256. No storage or website changes.',object({file}),false,false,{'openai/fileParams':['file']}),
+ tool('prepare_attachment','Prepare attached file upload','Receive the selected ChatGPT file directly, create a durable private backup and exact-file plan. No website write. Existing-file replacement or explicitly allowed creation.',object({site,path:rel,operation:{type:'string',enum:['replace','create']},file}),true,false,{'openai/fileParams':['file']}),
+ tool('prepare_text_change','Prepare exact text replacement','Prepare complete UTF-8 replacement text against an independently read exact original digest. No website write.',object({site,path:rel,expected_sha256:str,text:str}),true),
+ tool('apply_file_plan','Apply approved staging file plan','Modify only the exact approved file after reviewing target, digests and backup. Ask for approval of this exact change; do not infer it from a prepared plan.',approval,true,true),
+ tool('rollback_file_plan','Restore approved staging file','Restore the exact verified original or remove only the file created by this plan, if current bytes and identity still match. Ask for approval.',approval,true,true),
+ tool('file_plan_status','Read private plan status','Verify ownership and report whether an exact plan is prepared, applied, rolled back or requires recovery.',approval),
+ tool('clear_staging_cache','Clear verified staging cache','Use Hostinger API to clear only the explicitly approved staging installation. WordPress plugin cache may require separate action.',object({site,confirm_site:site}),true,true)
+];
+function result(data){return {content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data};}
+export function handler({provider,storage,policies}){
+ return async function call(name,args,actor){
+  const desc=TOOLS.find(t=>t.name===name);need(desc,'UNKNOWN_TOOL');
+  need(actor?.scopes?.has('hosting:read'),'INSUFFICIENT_SCOPE');if(!desc.annotations.readOnlyHint)need(actor.scopes.has('hosting:stage'),'INSUFFICIENT_SCOPE');
+  switch(name){
+   case 'list_websites':{obj(args,[],['query']);const q=args.query??'';need(typeof q==='string'&&q.length<=150,'INVALID_QUERY');const all=await provider.websites();const matches=all.filter(w=>w.domain.includes(q.toLowerCase()));return {matches:matches.slice(0,100).map(w=>({site:w.domain,type:w.type,environment:'primary_or_unclassified'})),total:matches.length,truncated:matches.length>100};}
+   case 'list_subdomains':{obj(args,['site']);const w=await provider.resolve(domain(args.site));need(w.parent===w.domain,'PARENT_WEBSITE_REQUIRED');return {site:w.domain,subdomains:(await provider.subdomains(w)).map(s=>({site:s.domain,relative_root:s.relativeRoot,environment:policies.has(s.domain)?'configured_staging_candidate':'unclassified'}))};}
+   case 'resolve_site':{obj(args,['site']);const r=await provider.resolve(domain(args.site));let configured=false;try{await storage.scope(r.domain);configured=true;}catch{}return {site:r.domain,parent:r.parent,relative_root:r.relativeRoot,environment:configured?'approved_staging':'primary_or_unclassified',file_write_configured:storage.enabled&&configured,local_storage_preflight:'REQUIRED_PER_FILE',provider_read_available:true,note:'Configuration is not proof of filesystem access or a successful write.'};}
+   case 'list_files':{obj(args,['site','directory'],['offset']);const r=await provider.resolve(domain(args.site));return provider.listFiles(r,relative(args.directory,true),args.offset??0);}
+   case 'read_preview':{obj(args,['site','path']);need(/\.(php|css|js|mjs|html|htm|json|txt|md)$/i.test(args.path),'TEXT_FILE_REQUIRED');const r=await provider.resolve(domain(args.site));return provider.preview(r,filePath(args.path));}
+   case 'read_exact_text':{obj(args,['site','path']);return storage.readText(args.site,args.path);}
+   case 'inspect_attachment':obj(args,['file']);return storage.inspectAttachment(args.file);
+   case 'prepare_attachment':return storage.prepareAttachment(actor.subject,args);
+   case 'prepare_text_change':return storage.prepareText(actor.subject,args);
+   case 'apply_file_plan':return storage.apply(actor.subject,args);
+   case 'rollback_file_plan':return storage.rollback(actor.subject,args);
+   case 'file_plan_status':return storage.status(actor.subject,args);
+   case 'clear_staging_cache':obj(args,['site','confirm_site']);return storage.clearCache(args.site,args.confirm_site);
+   default:throw new GateError('UNKNOWN_TOOL');
+  }
+ };
+}
+const MAX_BODY=256*1024;
+const HEADERS={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
+function send(res,status,value=null,extra={}){const b=value===null?null:JSON.stringify(value);res.writeHead(status,{...HEADERS,...extra,...(b===null?{}:{'Content-Type':'application/json; charset=utf-8','Content-Length':Buffer.byteLength(b)})});res.end(b??undefined);}
+async function body(req){let total=0;const chunks=[];const advertised=req.headers['content-length'];need(advertised===undefined||/^\d+$/.test(advertised)&&Number(advertised)<=MAX_BODY,'BODY_TOO_LARGE');for await(const c of req){total+=c.length;need(total<=MAX_BODY,'BODY_TOO_LARGE');chunks.push(c);}const raw=Buffer.concat(chunks);try{return {message:JSON.parse(raw),raw};}catch{throw new GateError('INVALID_JSON');}}
+export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,allowedOrigins=['https://chatgpt.com'],acceptedHosts=[],toolCatalog=TOOLS,validateMessage,protectedMetadata=true}){
+ const resource=new URL('/mcp',publicUrl).href,metadata=new URL('/.well-known/oauth-protected-resource/mcp',publicUrl).href;
+ const host=new URL(publicUrl).host;const hosts=new Set([host,...acceptedHosts]);let active=0;
+ const server=http.createServer({maxHeaderSize:32768,requestTimeout:30000,headersTimeout:10000},async(req,res)=>{
+  try{
+   if(!hosts.has(req.headers.host)||req.headers.origin!==undefined&&!allowedOrigins.includes(req.headers.origin))return send(res,403,{error:'INVALID_HOST_OR_ORIGIN'});
+   if(req.url==='/healthz'&&req.method==='GET')return send(res,ready?200:503,{service:'Hostinger Manager Plus',version:VERSION,status:ready?'configured':'setup_required'});
+   if((req.url==='/.well-known/oauth-protected-resource/mcp'||req.url==='/.well-known/oauth-protected-resource')&&req.method==='GET'){
+    if(!ready)return send(res,503,{error:'SETUP_REQUIRED'});if(!protectedMetadata)return send(res,404,{error:'NOT_FOUND'});return send(res,200,{resource,authorization_servers:[issuer],scopes_supported:['hosting:read','hosting:stage'],bearer_methods_supported:['header'],resource_name:'Hostinger Manager Plus'});
+   }
+   if(req.url!=='/mcp')return send(res,404,{error:'NOT_FOUND'});
+   if(!ready)return send(res,503,{error:'SETUP_REQUIRED'});
+   if(active>=8)return send(res,429,{error:'BUSY'},{'Retry-After':'5'});active++;
+   try{
+    let actor;try{actor=await authenticate(req.headers.authorization);}catch{return send(res,401,{error:'AUTHORIZATION_REQUIRED'},protectedMetadata?{'WWW-Authenticate':'Bearer resource_metadata="'+metadata+'", scope="hosting:read", error="invalid_token"'}:{'WWW-Authenticate':'Bearer'});}
+    if(req.method!=='POST')return send(res,405,{error:'USE_POST'},{Allow:'POST'});
+    if(!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']??''))return send(res,415,{error:'JSON_REQUIRED'});
+    const accept=req.headers.accept??'';if(!accept.includes('application/json')||!accept.includes('text/event-stream'))return send(res,406,{error:'MCP_ACCEPT_HEADER_REQUIRED'});
+    const version=req.headers['mcp-protocol-version'];if(version&&!VERSIONS.includes(version))return send(res,400,{jsonrpc:'2.0',id:null,error:{code:-32020,message:'Unsupported protocol version'}});
+    let msg;try{const b=await body(req);msg=b.message;if(validateMessage)await validateMessage(actor,b.raw,req);}catch(e){return send(res,e.code==='BODY_TOO_LARGE'?413:400,{error:e.code??'INVALID_REQUEST'});}
+    if(!msg||Array.isArray(msg)||msg.jsonrpc!=='2.0'||typeof msg.method!=='string'||(Object.hasOwn(msg,'id')&&typeof msg.id!=='string'&&typeof msg.id!=='number'))return send(res,400,{jsonrpc:'2.0',id:null,error:{code:-32600,message:'Invalid Request'}});
+    const id=msg.id;const reply=r=>send(res,200,{jsonrpc:'2.0',id,result:r});const error=(code,message)=>send(res,200,{jsonrpc:'2.0',id:id??null,error:{code,message}});
+    if(id===undefined){if(msg.method.startsWith('notifications/'))return send(res,202);return send(res,400,{error:'REQUEST_ID_REQUIRED'});}
+    switch(msg.method){
+     case 'initialize':{const p=msg.params?.protocolVersion;return reply({protocolVersion:VERSIONS.includes(p)?p:VERSIONS.at(-1),capabilities:{tools:{listChanged:false}},serverInfo:{name:'hostinger-manager-plus',version:VERSION},instructions:'Resolve exact authorized sites first. Never use the wrong environment. File uploads are staged privately, then explicitly approved. Provider previews are not backups. No production file writes.'});}
+     case 'ping':return reply({});
+     case 'tools/list':return reply({tools:toolCatalog});
+     case 'tools/call':{
+      try{const p=msg.params;need(p&&typeof p.name==='string','INVALID_TOOL_CALL');need(toolCatalog.some(t=>t.name===p.name),'UNKNOWN_OR_DISABLED_TOOL');const data=await invoke(p.name,p.arguments??{},actor);return reply(result(data));}
+      catch(e){if(e.code==='INSUFFICIENT_SCOPE')return send(res,403,{error:'INSUFFICIENT_SCOPE'},{'WWW-Authenticate':'Bearer resource_metadata="'+metadata+'", scope="hosting:read hosting:stage", error="insufficient_scope"'});const reason=e instanceof GateError?e.code:'UNVERIFIED_OPERATION_FAILED';return reply({...result({status:'BLOCKED_OR_FAILED',reason}),isError:true});}
+     }
+     default:return error(-32601,'Method not found');
+    }
+   }finally{active--;}
+  }catch{if(!res.headersSent)send(res,500,{error:'REQUEST_FAILED'});else res.end();}
+ });
+ server.keepAliveTimeout=5000;server.maxConnections=100;return server;
+}
+function envJSON(env,key,defaultValue){const raw=env[key];if(raw===undefined)return defaultValue;return JSON.parse(raw);}
+export function configure(env=process.env){
+ const publicUrl=env.HMP_PUBLIC_URL;need(typeof publicUrl==='string','PUBLIC_URL_REQUIRED');const u=safeUrl(publicUrl,[new URL(publicUrl).hostname],false);need(u.pathname==='/'&&publicUrl===u.origin,'PUBLIC_URL_MUST_BE_ORIGIN');
+ const mode=env.HMP_AUTH_MODE??'standalone';need(['standalone','central-gateway-read-only'].includes(mode),'INVALID_AUTH_MODE');
+ const bridge=mode==='central-gateway-read-only';const issuer=bridge?env.HMP_GATEWAY_ORIGIN:env.HMP_OAUTH_ISSUER;let authentication;
+ if(bridge){need(env.HMP_ENABLE_LOCAL_WRITES!=='true'&&env.HMP_DURABLE_STATE_CONFIRMED!=='true','CENTRAL_MODE_READ_ONLY');authentication=createBridgeVerifier({issuer,backend:publicUrl,subject:env.HMP_BRIDGE_SUBJECT,kid:env.HMP_BRIDGE_KEY_ID,publicJwk:envJSON(env,'HMP_BRIDGE_PUBLIC_JWK',null)});}
+ else{const jwksUrl=env.HMP_OAUTH_JWKS_URL;need(typeof issuer==='string'&&typeof jwksUrl==='string','OAUTH_CONFIGURATION_REQUIRED');authentication={authenticate:createVerifier({issuer,audience:new URL('/mcp',publicUrl).href,allowedSubjects:envJSON(env,'HMP_ALLOWED_SUBJECTS',[]),jwksUrl})};}
+ const provider=new HostingerProvider({token:env.HMP_HOSTINGER_API_TOKEN,orders:envJSON(env,'HMP_ALLOWED_ORDERS',[])});
+ const policies=stagingPolicies(envJSON(env,'HMP_STAGING_POLICIES',[]));if(bridge)need(policies.size===0,'CENTRAL_MODE_NO_STAGING_POLICIES');const downloadHosts=envJSON(env,'HMP_FILE_DOWNLOAD_HOSTS',[]);need(Array.isArray(downloadHosts)&&downloadHosts.length<=30&&downloadHosts.every(h=>typeof h==='string'&&domain(h)===h),'INVALID_DOWNLOAD_HOSTS');
+ const storage=new ScopedStorage({provider,policies,stateDir:env.HMP_PRIVATE_STATE_DIR,enabled:env.HMP_ENABLE_LOCAL_WRITES==='true'&&env.HMP_DURABLE_STATE_CONFIRMED==='true',downloadHosts});
+ return {publicUrl,issuer,...authentication,invoke:handler({provider,storage,policies}),ready:true,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{})};
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+ let options;try{options=configure();}catch{ // A partially configured service exposes no tools or provider access.
+  const fallback=process.env.HMP_PUBLIC_URL;let origin='https://setup.invalid';try{if(fallback)origin=new URL(fallback).origin;}catch{}
+  options={publicUrl:origin,ready:false,authenticate:async()=>{throw new GateError('SETUP_REQUIRED');},invoke:async()=>{throw new GateError('SETUP_REQUIRED');}};
+ }
+ const port=Number(process.env.PORT??3000);need(Number.isInteger(port)&&port>0&&port<=65535,'INVALID_PORT');
+ createServer(options).listen(port,'0.0.0.0',()=>console.log('Hostinger Manager Plus '+VERSION+' '+(options.ready?'configured':'setup_required')));
+}

@@ -1,0 +1,7 @@
+{
+  "name": "hostinger-manager-plus-oauth-gateway",
+  "version": "0.3.1",
+  "private": true,
+  "type": "module",
+  "dependencies": {"@cloudflare/workers-oauth-provider": "1.2.4"}
+}

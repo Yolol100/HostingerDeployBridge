@@ -15,3 +15,20 @@ jobs:
           persist-credentials: false
       - run: python3 -m unittest discover -s tests -v
       - run: python3 -m py_compile deploy.py hostinger_api.py
+  manager-plus-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: manager-plus
+    steps:
+      - uses: actions/checkout@8f4b7f84864484a7bf31766abe9204da3cbe65b3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts --offline --no-audit --no-fund
+      - run: npm run build
+      - run: node --check gateway/handler.mjs && node --check gateway/worker.mjs && node --check auth-extension/resource-policy.mjs
+      - run: npm test
