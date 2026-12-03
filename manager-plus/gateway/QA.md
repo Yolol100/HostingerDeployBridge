@@ -1,3 +1,7 @@
 # Gateway verification
 
 The Cloudflare CLI and dependency versions are taken from the existing central OAuth project at the reviewed source revision. The lockfile contains the dependency closure needed for the gateway only. The cf configuration is restricted to the synthetic fixture mode and has no live credentials or target settings. CI builds, validates a no-provision dry run, and exercises the real Worker with a synthetic private authorization-service binding. It does not deploy, provision resources, authorize real hosting orders, or change the existing WordPress authorization server. Real OAuth consent, existing grants/refresh/revocation regressions, a dedicated signing key, Hostinger environment configuration, free plan acceptance, and the ChatGPT plugin connection remain separate gates. Do not use this candidate to retry any previously denied operation.
+
+## Redirect compatibility
+
+The pinned workerd predates the Cloudflare `fetch_redirect_error` feature. Use `redirect: 'manual'` and reject every 3xx response without following Location, including same-origin and missing-Location responses. The actual Worker regression exercises all redirect cases and checks the number of outbound requests. See https://developers.cloudflare.com/workers/runtime-apis/request/#redirect-handling and https://developers.cloudflare.com/changelog/post/2026-11-28-fetch-redirect-error/. No production compatibility-date changes or new outbound permissions are needed. The temporary diagnostic instrumentation is removed from the fixture.

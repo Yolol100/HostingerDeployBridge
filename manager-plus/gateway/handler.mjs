@@ -36,8 +36,13 @@ export function createGatewayHandler({config,key,forward=(url,options)=>fetch(ur
    // or any authorization from the incoming request to Hostinger.
    const headers={'Authorization':authorization,'Accept':'application/json, text/event-stream','Content-Type':'application/json'};
    const version=request.headers.get('mcp-protocol-version');if(version){if(!['2025-03-26','2025-06-18','2025-11-25'].includes(version))return json(400,{error:'INVALID_PROTOCOL_VERSION'});headers['MCP-Protocol-Version']=version;}
-   const result=await forward(config.backend+'/mcp',{method:'POST',headers,body:bytes,redirect:'error',signal:AbortSignal.timeout(20000)});
-   if(result.redirected)return json(502,{error:'UPSTREAM_UNVERIFIED'});
+   const result=await forward(config.backend+'/mcp',{method:'POST',headers,body:bytes,redirect:'manual',signal:AbortSignal.timeout(20000)});
+   // Compatible with the pinned Worker runtime: never follow a redirect, even
+   // when Location is absent. Do not forward an assertion to another origin.
+   if(result.redirected||(result.status>=300&&result.status<400)){
+    try{Promise.resolve(result.body?.cancel()).catch(()=>{});}catch{}
+    return json(502,{error:'UPSTREAM_UNVERIFIED'});
+   }
    if(result.status===202)return new Response(null,{status:202,headers:common});
    if(![200,400,403,404,405,406,413,415,429,503].includes(result.status)||!/^application\/json(?:\s*;|$)/i.test(result.headers.get('content-type')??''))return json(502,{error:'UPSTREAM_UNVERIFIED'});
    const output=await boundedBody(result,LIMIT);
