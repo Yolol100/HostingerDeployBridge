@@ -11,10 +11,10 @@ Use a suitable existing plan with a confirmed free website slot. Create one sepa
 | Node.js | 22.x |
 | Package manager | npm |
 | Build command | npm run build |
-| Entry file | src/server.mjs |
+| Entry file | src/start.mjs |
 | Output | No static output; backend server |
 
-The application listens on the provider PORT and expects the actual public HTTPS Host header. If a dashboard requires a different root/entry convention, verify it on the disposable app. Do not copy secrets into previews: keep pull-request previews off and restrict automatic deployments to reviewed, CI-accepted releases. Connect GitHub once for this central app only. Keep the deployment branch distinct from arbitrary development branches. Confirm the app's exact domain, version and build result after deployment.
+The dedicated entry file starts the server even when imported by the provider's launch wrapper. The application listens on the provider PORT and expects the actual public HTTPS Host header. If a dashboard requires a different root/entry convention, verify it on the disposable app. Do not copy secrets into previews: keep pull-request previews off and restrict automatic deployments to reviewed, CI-accepted releases. Connect GitHub once for this central app only. Keep the deployment branch distinct from arbitrary development branches. Confirm the app's exact domain, version and build result after deployment.
 
 ## 2. Initial safe configuration
 

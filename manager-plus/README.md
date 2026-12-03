@@ -1,4 +1,4 @@
-# Hostinger Manager Plus 0.3.1 — integration candidate
+# Hostinger Manager Plus 0.3.2 — integration candidate
 
 This package supplements the official Hostinger MCP connection. Prefer the provider's supported tools for provider operations; do not duplicate their account or billing management. GitHub stores and validates the central server software only, never customer website files, private operation plans, credentials or backups.
 
@@ -25,3 +25,5 @@ See [INSTALL.md](INSTALL.md) for the GitHub/Hostinger bootstrap and security gat
 - File inputs: https://developers.openai.com/plugins/reference#file-apis
 - Plugin connection and scans: https://developers.openai.com/plugins/deploy/submission
 - GitHub Actions security: https://docs.github.com/en/actions/reference/security/secure-use
+
+Hostinger must use `src/start.mjs` as its entry file. The dedicated entry starts the HTTP server when imported by the hosting wrapper; the library module remains safe to import in tests.

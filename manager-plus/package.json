@@ -1,6 +1,6 @@
 {
   "name": "hostinger-manager-plus",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "type": "module",
   "description": "Single-account-policy remote MCP server for authorized hosting management",
@@ -8,8 +8,8 @@
     "node": ">=22"
   },
   "scripts": {
-    "start": "node src/server.mjs",
+    "start": "node src/start.mjs",
     "test": "node --test test/*.test.mjs",
-    "build": "node --check src/server.mjs && node --check src/core.mjs && node --check src/security.mjs && node --check src/provider.mjs && node --check src/bridge-protocol.mjs && node --check src/bridge-verifier.mjs"
+    "build": "node --check src/server.mjs && node --check src/core.mjs && node --check src/security.mjs && node --check src/provider.mjs && node --check src/bridge-protocol.mjs && node --check src/bridge-verifier.mjs && node --check src/start.mjs"
   }
 }
