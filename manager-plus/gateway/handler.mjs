@@ -18,7 +18,8 @@ export function gatewayConfig(env){
  if(resource!==gateway+'/mcp'||backend===gateway||backend===issuer||!/^[-a-zA-Z0-9_]{3,80}$/.test(env.HMP_TENANT??'')||!/^\d{3,20}$/.test(env.HMP_SUBJECT??'')||!/^[-a-zA-Z0-9_]{1,64}$/.test(env.HMP_KEY_ID??''))throw Error('INVALID_GATEWAY_CONFIG');
  return {resource,issuer,gateway,backend,tenant:env.HMP_TENANT,subject:env.HMP_SUBJECT,kid:env.HMP_KEY_ID};
 }
-export function createGatewayHandler({config,key,forward=fetch}){
+// Keep the native Worker fetch invocation bound to its global execution context.
+export function createGatewayHandler({config,key,forward=(url,options)=>fetch(url,options)}){
  return async function dispatch(request,context){
   let principal;
   try{principal=authorizedPrincipal(context.auth,context.props,config);}catch{return json(403,{error:'ACCESS_DENIED'});}
@@ -35,8 +36,13 @@ export function createGatewayHandler({config,key,forward=fetch}){
    // or any authorization from the incoming request to Hostinger.
    const headers={'Authorization':authorization,'Accept':'application/json, text/event-stream','Content-Type':'application/json'};
    const version=request.headers.get('mcp-protocol-version');if(version){if(!['2025-03-26','2025-06-18','2025-11-25'].includes(version))return json(400,{error:'INVALID_PROTOCOL_VERSION'});headers['MCP-Protocol-Version']=version;}
-   const result=await forward(config.backend+'/mcp',{method:'POST',headers,body:bytes,redirect:'error',signal:AbortSignal.timeout(20000)});
-   if(result.redirected)return json(502,{error:'UPSTREAM_UNVERIFIED'});
+   const result=await forward(config.backend+'/mcp',{method:'POST',headers,body:bytes,redirect:'manual',signal:AbortSignal.timeout(20000)});
+   // Compatible with the pinned Worker runtime: never follow a redirect, even
+   // when Location is absent. Do not forward an assertion to another origin.
+   if(result.redirected||(result.status>=300&&result.status<400)){
+    try{Promise.resolve(result.body?.cancel()).catch(()=>{});}catch{}
+    return json(502,{error:'UPSTREAM_UNVERIFIED'});
+   }
    if(result.status===202)return new Response(null,{status:202,headers:common});
    if(![200,400,403,404,405,406,413,415,429,503].includes(result.status)||!/^application\/json(?:\s*;|$)/i.test(result.headers.get('content-type')??''))return json(502,{error:'UPSTREAM_UNVERIFIED'});
    const output=await boundedBody(result,LIMIT);
