@@ -5,7 +5,8 @@ import {once} from 'node:events';
 import http from 'node:http';
 import {BRIDGE_TOOLS,authorizedPrincipal,makeAssertion,utf8,parseReadOnlyRpc} from '../src/bridge-protocol.mjs';
 import {createBridgeVerifier} from '../src/bridge-verifier.mjs';
-import {createServer,configure} from '../src/server.mjs';
+import {createServer,configure,handler} from '../src/server.mjs';
+import {HostingerProvider} from '../src/provider.mjs';
 import {createGatewayHandler,importSigningKey,gatewayConfig} from '../gateway/handler.mjs';
 import {resourcePolicy as rawResourcePolicy} from '../auth-extension/resource-policy.mjs';
 const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
@@ -40,3 +41,37 @@ test('explicit trusted resource required even if enabled in environment',()=>{as
 
 // Older workerd does not implement redirect:error. Manual handling must deny every 3xx.
 test('gateway never follows redirect responses or exposes their Location',async()=>{for(const status of [301,302,303,304,307,308]){for(const hasLocation of [false,true]){let calls=0;const dispatch=createGatewayHandler({config,key,forward:async(url,options)=>{calls++;assert.equal(url,BACK+'/mcp');assert.equal(options.redirect,'manual');return new Response(null,{status,headers:{'Content-Type':'application/json',...(hasLocation?{Location:'https://other.example.test/mcp'}:{})}});}});const result=await dispatch(req(rpc('tools/list')),claims());assert.equal(result.status,502);assert.equal(result.headers.get('location'),null);assert.deepEqual(await result.json(),{error:'UPSTREAM_UNVERIFIED'});assert.equal(calls,1);}}});
+
+test('signed gateway to actual HTTP backend returns all account-wide inventory pages without forwarding writes',async t=>{
+ const all=Array.from({length:222},(_,i)=>({domain:'site-'+String(i+1).padStart(3,'0')+'.example.test',order_id:1+i%7,is_enabled:true,username:'fixture'+i,root_directory:'/home/fixture'+i+'/public_html',website_type:'wordpress'}));
+ const providerCalls=[];
+ const provider=new HostingerProvider({token:'synthetic-provider-token',inventoryScope:'all-accessible',request:async(raw,opts)=>{
+  const u=new URL(raw);providerCalls.push(u.pathname);assert.equal(u.origin,'https://developers.hostinger.com');assert.equal(opts.method,'GET');assert.equal(u.searchParams.has('order_id'),false);
+  const rows=u.pathname.includes('/agency-hosting/')?[]:all,p=Number(u.searchParams.get('page'));
+  return {data:rows.slice((p-1)*100,p*100),meta:{total:rows.length,current_page:p}};
+ }});
+ const c=configure({...bridgeEnv,HMP_INVENTORY_SCOPE:'all-accessible',HMP_ALLOWED_ORDERS:'[]'});
+ c.invoke=handler({provider,storage:{},policies:new Map()});
+ const server=createServer(c);server.listen(0,'127.0.0.1');await once(server,'listening');
+ t.after(()=>new Promise(r=>server.close(r)));
+ const local='http://127.0.0.1:'+server.address().port;
+ let forwarded=0;
+ const dispatch=createGatewayHandler({config,key,forward:async(url,opts)=>{
+  assert.equal(url,BACK+'/mcp');assert.equal(opts.redirect,'manual');assert.notEqual(opts.headers.Authorization,'Bearer opaque-fixture-user-token');assert.equal(Object.keys(opts.headers).includes('Cookie'),false);forwarded++;
+  const out=await httpRequest(local+'/mcp',{method:'POST',headers:{...opts.headers,Host:'backend.example.test'}},opts.body);
+  return new Response(out.bytes.length?out.bytes:null,{status:out.status,headers:out.headers});
+ }});
+ const seen=[];let cursor=null;
+ for(let page=0;page<3;page++){
+  const r=await dispatch(req(rpc('tools/call',{name:'list_websites',arguments:cursor?{cursor}:{}}),{Cookie:'never-forward'}),claims());
+  assert.equal(r.status,200);
+  const result=(await r.json()).result;
+  assert.notEqual(result.isError,true);assert.equal(result.structuredContent.total,222);
+  seen.push(...result.structuredContent.matches);cursor=result.structuredContent.next_cursor;
+ }
+ assert.equal(cursor,null);assert.equal(seen.length,222);assert.equal(new Set(seen.map(x=>x.site)).size,222);assert.equal(new Set(seen.map(x=>x.hosting_order)).size,7);
+ assert.equal(forwarded,3);assert.equal(providerCalls.length,12);
+ assert.equal((await dispatch(req(rpc('tools/call',{name:'clear_staging_cache',arguments:{site:all[0].domain}})),claims())).status,400);
+ assert.equal((await dispatch(req(rpc('tools/call',{name:'list_websites'})),claims({scope:['sites:read']}))).status,403);
+ assert.equal(forwarded,3);assert.equal(providerCalls.length,12);
+});

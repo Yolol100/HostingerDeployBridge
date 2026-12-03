@@ -7,6 +7,7 @@ This package supplements the official Hostinger MCP connection. Prefer the provi
 - A dependency-free Node.js 22 HTTP MCP backend with live provider inventory and text-preview methods, exact target resolution, file-input metadata, and a fail-closed unconfigured state.
 - A read-only signed gateway candidate for a separately authorized central OAuth resource; the public source contains no operator-specific OAuth origins or identities.
 - A separately scoped standalone staging file-plan implementation (private backup, exact digest, approval and rollback). It is not enabled in central gateway mode and is not a cross-account file-access mechanism.
+- An explicit opt-in, central read-only account inventory mode covers the existing provider credential's accessible Web/Cloud and Agency website records without freezing order IDs. Bounded cursor pagination returns all matches; inventory changes require restarting. Metadata-only records do not confer file access. The default remains explicit orders.
 - Tests use synthetic identities, keys, sites and disposable files. No provider token or customer website is needed.
 
 Run from this directory as an ordinary non-root POSIX user:

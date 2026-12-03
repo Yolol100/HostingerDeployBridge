@@ -33,7 +33,10 @@ Set runtime values in the trusted hosting dashboard, not in GitHub or chat. Use 
 | HMP_BRIDGE_KEY_ID | Dedicated signing key ID |
 | HMP_BRIDGE_PUBLIC_JWK | Public RSA JWK (at least 2048 bits) |
 | HMP_HOSTINGER_API_TOKEN | Separately authorized provider credential, protected configuration |
-| HMP_ALLOWED_ORDERS | Explicit private JSON list of permitted hosting order IDs |
+| HMP_INVENTORY_SCOPE | `orders` (default) or explicitly approved `all-accessible` in central read-only mode |
+| HMP_ALLOWED_ORDERS | Explicit private JSON list in `orders` mode; absent or `[]` in `all-accessible` mode |
+
+For approved broad read-only visibility, the separate `all-accessible` mode enumerates the existing credential's Web/Cloud and Agency website APIs without a fixed order filter. Newly accessible websites are included on a fresh inventory. Follow `next_cursor`; if inventory changes, restart from the first page. Suspended and non-filesystem sites remain visible as metadata. Agency sites are metadata-only until a separate UID-based file contract is verified. Existing file operations still require exact current Web/Cloud account/root evidence and protected-path checks. Do not enable this mode in standalone or write-enabled deployments. This does not grant any provider rights beyond the configured token. Keep the existing backend credential unchanged; the owner must separately approve activation.
 
 Do not extract or reuse the credential of an existing ChatGPT connector. Authorize the provider credential through the official owner-controlled dashboard. Do not commit actual values.
 
