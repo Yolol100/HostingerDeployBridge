@@ -6,7 +6,7 @@ import {ScopedStorage,stagingPolicies} from './core.mjs';
 import {BRIDGE_TOOLS} from './bridge-protocol.mjs';
 import {createBridgeVerifier} from './bridge-verifier.mjs';
 
-export const VERSION='0.3.1';
+export const VERSION='0.3.2';
 const VERSIONS=['2025-03-26','2025-06-18','2025-11-25'];
 const str={type:'string'},site={type:'string',description:'Exact website or staging subdomain returned by inventory.'},rel={type:'string',description:'Explicit path relative to that site, never an account-absolute path.'};
 const object=(properties,required=Object.keys(properties))=>({type:'object',properties,required,additionalProperties:false});
@@ -108,11 +108,14 @@ export function configure(env=process.env){
  const storage=new ScopedStorage({provider,policies,stateDir:env.HMP_PRIVATE_STATE_DIR,enabled:env.HMP_ENABLE_LOCAL_WRITES==='true'&&env.HMP_DURABLE_STATE_CONFIRMED==='true',downloadHosts});
  return {publicUrl,issuer,...authentication,invoke:handler({provider,storage,policies}),ready:true,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{})};
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
- let options;try{options=configure();}catch{ // A partially configured service exposes no tools or provider access.
-  const fallback=process.env.HMP_PUBLIC_URL;let origin='https://setup.invalid';try{if(fallback)origin=new URL(fallback).origin;}catch{}
+export function startServer(env=process.env){
+ let options;try{options=configure(env);}catch{ // A partially configured service exposes no tools or provider access.
+  const fallback=env.HMP_PUBLIC_URL;let origin='https://setup.invalid';try{if(fallback)origin=new URL(fallback).origin;}catch{}
   options={publicUrl:origin,ready:false,authenticate:async()=>{throw new GateError('SETUP_REQUIRED');},invoke:async()=>{throw new GateError('SETUP_REQUIRED');}};
  }
- const port=Number(process.env.PORT??3000);need(Number.isInteger(port)&&port>0&&port<=65535,'INVALID_PORT');
- createServer(options).listen(port,'0.0.0.0',()=>console.log('Hostinger Manager Plus '+VERSION+' '+(options.ready?'configured':'setup_required')));
+ const port=Number(env.PORT??3000);need(Number.isInteger(port)&&port>0&&port<=65535,'INVALID_PORT');
+ return createServer(options).listen(port,'0.0.0.0',()=>console.log('Hostinger Manager Plus '+VERSION+' '+(options.ready?'configured':'setup_required')));
 }
+
+// Preserve direct CLI use; Hostinger uses the dedicated import-safe entry.
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)startServer();
