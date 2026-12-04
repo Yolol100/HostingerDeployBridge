@@ -100,7 +100,7 @@ test('OAuth issuer exposes standards metadata, PKCE S256, RFC 9207 issuer bindin
  assert.ok(metadata.scopes_supported.includes('hosting:stage'));
 });
 
-test('OAuth authorization completes GitHub login, explicit consent, PKCE token exchange and refresh issuance',async t=>{
+for(const productionEnabled of [false,true])test('OAuth authorization completes GitHub login, explicit consent, PKCE token exchange and refresh issuance (production='+productionEnabled+')',async t=>{
  TestAdapter.store.clear();
  const upstream=[];
  const fetchFn=async(url,options)=>{
@@ -109,14 +109,14 @@ test('OAuth authorization completes GitHub login, explicit consent, PKCE token e
   if(String(url)==='https://api.github.com/user')return new Response(JSON.stringify({id:123456,login:'approved-user'}),{status:200,headers:{'content-type':'application/json'}});
   throw Error('Unexpected upstream URL');
  };
- const issuer=await createOAuthIssuer({env,publicUrl:ORIGIN,poolFactory:statefulPoolFactory,fetchFn,providerFactory:(c,options)=>new Provider(c.issuer,{...options,adapter:TestAdapter})});
+ const issuer=await createOAuthIssuer({env:{...env,HMP_PRODUCTION_AUTH_ENABLED:String(productionEnabled)},publicUrl:ORIGIN,poolFactory:statefulPoolFactory,fetchFn,providerFactory:(c,options)=>new Provider(c.issuer,{...options,adapter:TestAdapter})});
  t.after(()=>issuer.close());
  const server=createServer({publicUrl:ORIGIN,issuer:ORIGIN,authenticate:async()=>{throw Error('not authorized')},invoke:async()=>{throw Error('not used')},oauthHandler:issuer.handle});server.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));t.after(()=>new Promise(r=>server.close(r)));
  const port=server.address().port;
  const jar=new Map(),callback='https://chatgpt.com/connector_platform_oauth_redirect';
  const verifier='qwertyuiopasdfghjklzxcvbnmqwertyuiopasdfghjkl';
  const challenge=(await import('node:crypto')).createHash('sha256').update(verifier).digest('base64url');
- const auth=new URL(ORIGIN+'/authorize');for(const [k,v] of Object.entries({client_id:OAUTH_CLIENT_ID,redirect_uri:callback,response_type:'code',scope:'hosting:read hosting:stage offline_access',resource:ORIGIN+'/mcp',state:'chatgpt-state-fixture',code_challenge:challenge,code_challenge_method:'S256',prompt:'consent'}))auth.searchParams.set(k,v);
+ const auth=new URL(ORIGIN+'/authorize');for(const [k,v] of Object.entries({client_id:OAUTH_CLIENT_ID,redirect_uri:callback,response_type:'code',scope:'hosting:read hosting:stage'+(productionEnabled?' hosting:production':'')+' offline_access',resource:ORIGIN+'/mcp',state:'chatgpt-state-fixture',code_challenge:challenge,code_challenge_method:'S256',prompt:'consent'}))auth.searchParams.set(k,v);
  let response=await getRequest(`http://127.0.0.1:${server.address().port}${auth.pathname}${auth.search}`);updateCookies(jar,response.headers['set-cookie']);
  assert.equal(response.status,303);assert.match(new URL(response.headers.location,ORIGIN).pathname,/^\/oauth\/interaction\//);
  const interactionCookie=[...jar.values()].find(c=>c.name===issuer.provider.cookieName('interaction'));assert.ok(interactionCookie);
@@ -130,7 +130,7 @@ test('OAuth authorization completes GitHub login, explicit consent, PKCE token e
  response=await getRequest(`http://127.0.0.1:${server.address().port}/oauth/github/callback?code=fixture-code&state=${githubState}`,{Cookie:jar});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,303);
  response=await getRequest(localPath(response.headers.location,port),{Cookie:jar});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,303);
  const consentUrl=localPath(response.headers.location,port),consentUid=new URL(consentUrl).pathname.split('/').at(-1);
- response=await getRequest(consentUrl,{Cookie:jar});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,200);assert.match(response.body,/hostinginformatie lezen/);
+ response=await getRequest(consentUrl,{Cookie:jar});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,200);assert.match(response.body,/hostinginformatie lezen/);assert.equal(response.body.includes('Geautoriseerd live beheer'),productionEnabled);
  // A same-origin browser navigation POST sends Origin: null under no-referrer.
  // Keep strict origin validation, and preserve the real origin for this form only.
  assert.equal(response.headers['referrer-policy'],'same-origin');
@@ -150,7 +150,7 @@ test('OAuth authorization completes GitHub login, explicit consent, PKCE token e
  const callbackUrl=new URL(response.headers.location);assert.equal(callbackUrl.origin,'https://chatgpt.com');assert.equal(callbackUrl.searchParams.get('state'),'chatgpt-state-fixture');assert.equal(callbackUrl.searchParams.get('iss'),ORIGIN);const code=callbackUrl.searchParams.get('code');assert.ok(code);
  const tokenBody=new URLSearchParams({grant_type:'authorization_code',code,redirect_uri:callback,client_id:OAUTH_CLIENT_ID,code_verifier:verifier,resource:ORIGIN+'/mcp'}).toString();
  response=await postRequest(`http://127.0.0.1:${server.address().port}/token`,{'Content-Type':'application/x-www-form-urlencoded',Accept:'application/json'},tokenBody);assert.equal(response.status,200,response.body);const token=JSON.parse(response.body);assert.equal(token.token_type,'Bearer');assert.ok(token.refresh_token);assert.ok(token.access_token);
- const claims=JSON.parse(Buffer.from(token.access_token.split('.')[1],'base64url').toString('utf8'));assert.equal(claims.iss,ORIGIN);assert.equal(claims.aud,ORIGIN+'/mcp');assert.equal(claims.sub,'123456');assert.ok(claims.scope.includes('hosting:read'));assert.ok(claims.scope.includes('hosting:stage'));
+ const claims=JSON.parse(Buffer.from(token.access_token.split('.')[1],'base64url').toString('utf8'));assert.equal(claims.iss,ORIGIN);assert.equal(claims.aud,ORIGIN+'/mcp');assert.equal(claims.sub,'123456');assert.ok(claims.scope.includes('hosting:read'));assert.ok(claims.scope.includes('hosting:stage'));assert.equal(claims.scope.split(/\s+/).includes('hosting:production'),productionEnabled);
  assert.deepEqual(upstream.map(x=>x.url),['https://github.com/login/oauth/access_token','https://api.github.com/user']);
 });
 
@@ -168,4 +168,10 @@ test('OAuth failure diagnostics log only static phase and category without reque
  issuer.provider.interactionDetails=async()=>{throw Object.assign(new Error('synthetic-private-exception'),{code:'synthetic-private-code'});};
  response=await getRequest(url);assert.equal(response.status,500);assert.equal(diagnostics[2],'HMP_OAUTH_FAILURE phase=interaction_session category=UNCLASSIFIED');
  assert.doesNotMatch(diagnostics.join(' '),/synthetic-private/);
+});
+
+test('production scope is absent by default and invalid feature flags fail closed',()=>{
+ assert.ok(!oauthConfig(env,ORIGIN).resourceScopes.includes('hosting:production'));
+ assert.ok(oauthConfig({...env,HMP_PRODUCTION_AUTH_ENABLED:'true'},ORIGIN).resourceScopes.includes('hosting:production'));
+ assert.throws(()=>oauthConfig({...env,HMP_PRODUCTION_AUTH_ENABLED:'yes'},ORIGIN),/INVALID_PRODUCTION_AUTH_FLAG/);
 });

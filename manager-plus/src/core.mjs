@@ -93,30 +93,68 @@ export class ScopedStorage {
     obj(args,['site','path','expected_sha256','text']);need(typeof args.text==='string'&&Buffer.byteLength(args.text)<=TEXT_LIMIT&&HASH.test(args.expected_sha256),'INVALID_TEXT_CHANGE');
     return this.prepare(subject,args.site,args.path,'replace',Buffer.from(args.text),args.expected_sha256);
   }
+  async prepareDelete(subject,args){
+    obj(args,['site','path','expected_sha256']);need(typeof args.expected_sha256==='string'&&HASH.test(args.expected_sha256),'INVALID_DELETE_BASELINE');
+    return this.prepare(subject,args.site,args.path,'delete',null,args.expected_sha256);
+  }
+  filePlanTransport(){return 'local_atomic';}
+  validateFilePlanTransport(plan){
+    need((plan.transport??'local_atomic')==='local_atomic','INVALID_FILE_PLAN_TRANSPORT');
+  }
+  async filePlanWriter(x,_authorization){
+    this.validateFilePlanTransport(x.plan);
+    return ()=>this.put(x.sc,x.plan.path,x.next,x.plan.before,x.plan.after);
+  }
   async prepare(subject,site,rel,operation,data,expected=null){
-    need(typeof subject==='string'&&subject.length>0&&Buffer.isBuffer(data)&&data.length<=LIMIT&&['replace','create'].includes(operation),'INVALID_PLAN_PAYLOAD');
+    const deleting=operation==='delete';
+    need(typeof subject==='string'&&subject.length>0&&(deleting?data===null&&typeof expected==='string'&&HASH.test(expected):Buffer.isBuffer(data)&&data.length<=LIMIT&&['replace','create'].includes(operation)),'INVALID_PLAN_PAYLOAD');
     const sc=await this.scope(site,rel), state=await this.privateState(),old=await this.snapshot(sc,rel);
     need(old.parent.dev===state.dev,'PRIVATE_STATE_NOT_ON_TARGET_FILESYSTEM');
-    if(operation==='replace')need(old.data!==null,'REPLACE_REQUIRES_EXISTING_FILE');
+    if(deleting)need(sc.policy.allowDelete===true&&old.data!==null,'DELETE_NOT_AUTHORIZED_OR_FILE_MISSING');
+    else if(operation==='replace')need(old.data!==null,'REPLACE_REQUIRES_EXISTING_FILE');
     else need(sc.policy.allowCreate&&old.data===null,'CREATE_NOT_ALLOWED_OR_FILE_EXISTS');
     if(expected!==null)need(old.meta?.sha256===expected,'BASELINE_DIGEST_MISMATCH');
-    const after=sha(data);need(old.meta?.sha256!==after,'NO_CHANGE');
+    const after=deleting?null:sha(data);if(!deleting)need(old.meta?.sha256!==after,'NO_CHANGE');
     const count=(await fs.readdir(this.stateDir)).filter(n=>UUID.test(n)).length;need(count<MAX_PLANS,'PRIVATE_PLAN_STORAGE_LIMIT');
     const id=randomUUID(),dir=path.join(this.stateDir,id);await fs.mkdir(dir,{mode:0o700});
-    const plan={schema:1,id,subject:sha(subject),site,path:rel,operation,target:sc.identity,before:old.meta,after:{sha256:after,size:data.length,mode:old.meta?.mode??0o644,uid:uid(),gid:old.meta?.gid??old.parent.gid},created_at:this.now(),expires_at:this.now()+3600000};
-    await writePrivate(path.join(dir,'new.bin'),data);if(old.data!==null)await writePrivate(path.join(dir,'old.bin'),old.data);
+    const plan={schema:1,id,subject:sha(subject),site,path:rel,operation,transport:this.filePlanTransport(operation,data),target:sc.identity,before:old.meta,after:deleting?null:{sha256:after,size:data.length,mode:old.meta?.mode??0o644,uid:uid(),gid:old.meta?.gid??old.parent.gid},created_at:this.now(),expires_at:this.now()+3600000};
+    if(!deleting)await writePrivate(path.join(dir,'new.bin'),data);if(old.data!==null)await writePrivate(path.join(dir,'old.bin'),old.data);
     const raw=bytes(plan);await writePrivate(path.join(dir,'plan.json'),raw);await writePrivate(path.join(dir,'state.json'),bytes({status:'prepared'}));await syncDir(dir);await syncDir(this.stateDir);
-    need(sha(await readPrivate(path.join(dir,'new.bin')))===after,'PAYLOAD_VERIFY_FAILED');
+    if(!deleting)need(sha(await readPrivate(path.join(dir,'new.bin')))===after,'PAYLOAD_VERIFY_FAILED');
     if(old.data!==null)need(sha(await readPrivate(path.join(dir,'old.bin')))===old.meta.sha256,'BACKUP_VERIFY_FAILED');
-    return {status:'PLAN_PREPARED_NO_WEBSITE_WRITE',site,path:rel,operation,plan_id:id,approval_sha256:sha(raw),before_sha256:old.meta?.sha256??null,after_sha256:after,size_bytes:data.length,expires_at:plan.expires_at};
+    return {status:'PLAN_PREPARED_NO_WEBSITE_WRITE',site,path:rel,operation,transport:plan.transport,plan_id:id,approval_sha256:sha(raw),before_sha256:old.meta?.sha256??null,after_sha256:after,size_bytes:deleting?0:data.length,expires_at:plan.expires_at};
+  }
+  async prepareMove(subject,args){
+    obj(args,['site','path','destination','expected_sha256']);
+    need(typeof subject==='string'&&subject.length>0&&typeof args.expected_sha256==='string'&&HASH.test(args.expected_sha256)&&args.path!==args.destination,'INVALID_MOVE_PLAN');
+    const sc=await this.scope(args.site,args.path),destScope=await this.scope(args.site,args.destination);
+    need(sc.identity===destScope.identity&&sc.policy.allowMove===true,'MOVE_NOT_AUTHORIZED');
+    const state=await this.privateState(),source=await this.snapshot(sc,args.path),destination=await this.snapshot(sc,args.destination);
+    need(source.data!==null&&source.meta.sha256===args.expected_sha256,'BASELINE_DIGEST_MISMATCH');
+    need(destination.meta===null,'MOVE_DESTINATION_EXISTS');
+    need(source.parent.dev===state.dev&&destination.parent.dev===state.dev,'PRIVATE_STATE_NOT_ON_TARGET_FILESYSTEM');
+    const count=(await fs.readdir(this.stateDir)).filter(n=>UUID.test(n)).length;need(count<MAX_PLANS,'PRIVATE_PLAN_STORAGE_LIMIT');
+    const id=randomUUID(),dir=path.join(this.stateDir,id);await fs.mkdir(dir,{mode:0o700});
+    const plan={schema:1,id,subject:sha(subject),site:args.site,path:args.path,operation:'move',destination:args.destination,target:sc.identity,before:source.meta,after:{sha256:source.meta.sha256,size:source.meta.size,mode:source.meta.mode,uid:source.meta.uid,gid:source.meta.gid},created_at:this.now(),expires_at:this.now()+3600000};
+    await writePrivate(path.join(dir,'old.bin'),source.data);
+    const raw=bytes(plan);await writePrivate(path.join(dir,'plan.json'),raw);await writePrivate(path.join(dir,'state.json'),bytes({status:'prepared'}));await syncDir(dir);await syncDir(this.stateDir);
+    need(sha(await readPrivate(path.join(dir,'old.bin')))===source.meta.sha256,'BACKUP_VERIFY_FAILED');
+    return {status:'PLAN_PREPARED_NO_WEBSITE_WRITE',site:plan.site,path:plan.path,destination:plan.destination,operation:'move',plan_id:id,approval_sha256:sha(raw),before_sha256:source.meta.sha256,after_sha256:source.meta.sha256,expires_at:plan.expires_at};
   }
   async load(subject,args){
-    obj(args,['plan_id','approval_sha256','site','path']);need(typeof args.plan_id==='string'&&UUID.test(args.plan_id)&&typeof args.approval_sha256==='string'&&HASH.test(args.approval_sha256),'INVALID_PLAN_ID_OR_APPROVAL');
+    obj(args,['plan_id','approval_sha256','site','path'],['destination']);need(typeof args.plan_id==='string'&&UUID.test(args.plan_id)&&typeof args.approval_sha256==='string'&&HASH.test(args.approval_sha256),'INVALID_PLAN_ID_OR_APPROVAL');
     await this.privateState();const dir=path.join(this.stateDir,args.plan_id);const ds=await ancestors(dir,this.stateDir);need((ds.mode&0o077)===0,'UNSAFE_PLAN_DIRECTORY');
     const raw=await readPrivate(path.join(dir,'plan.json'),64*1024);need(sha(raw)===args.approval_sha256,'EXACT_PLAN_APPROVAL_REQUIRED');
-    const plan=JSON.parse(raw);need(plan.schema===1&&plan.id===args.plan_id&&plan.subject===sha(subject)&&plan.site===args.site&&plan.path===args.path&&['replace','create'].includes(plan.operation),'PLAN_OWNER_OR_TARGET_MISMATCH');
+    const plan=JSON.parse(raw);need(plan.schema===1&&plan.id===args.plan_id&&plan.subject===sha(subject)&&plan.site===args.site&&plan.path===args.path&&['replace','create','delete','move'].includes(plan.operation),'PLAN_OWNER_OR_TARGET_MISMATCH');
     const sc=await this.scope(plan.site,plan.path);need(sc.identity===plan.target,'TARGET_CHANGED_AFTER_PLAN');
-    const next=await readPrivate(path.join(dir,'new.bin'));need(next.length===plan.after.size&&sha(next)===plan.after.sha256,'PAYLOAD_CHANGED_AFTER_PLAN');
+    this.validateFilePlanTransport(plan);
+    const deleting=plan.operation==='delete',moving=plan.operation==='move';
+    if(deleting)need(sc.policy.allowDelete===true&&plan.before!==null&&plan.after===null,'DELETE_NOT_AUTHORIZED_OR_FILE_MISSING');
+    if(moving){
+      need(sc.policy.allowMove===true&&args.destination===plan.destination&&plan.destination!==plan.path&&plan.before!==null&&plan.after?.sha256===plan.before.sha256&&plan.after.size===plan.before.size,'MOVE_PLAN_TARGET_MISMATCH');
+      const dest=await this.scope(plan.site,plan.destination);need(dest.identity===sc.identity,'TARGET_CHANGED_AFTER_PLAN');
+    }else need(!Object.hasOwn(args,'destination'),'UNEXPECTED_MOVE_DESTINATION');
+    const next=deleting||moving?null:await readPrivate(path.join(dir,'new.bin'));if(!deleting&&!moving)need(next.length===plan.after.size&&sha(next)===plan.after.sha256,'PAYLOAD_CHANGED_AFTER_PLAN');
     let old=null;if(plan.before!==null){old=await readPrivate(path.join(dir,'old.bin'));need(old.length===plan.before.size&&sha(old)===plan.before.sha256,'BACKUP_CORRUPT');}
     return {dir,plan,sc,next,old};
   }
@@ -140,31 +178,143 @@ export class ScopedStorage {
       const result=await this.snapshot(sc,rel);need(result.meta&&result.meta.sha256===sha(data)&&result.meta.size===data.length&&result.meta.mode===wanted.mode&&result.meta.uid===wanted.uid&&result.meta.gid===wanted.gid,'REPLACEMENT_READBACK_FAILED');return result.meta;
     }finally{if(opened)await h.close().catch(()=>{});await fs.unlink(tmp).catch(e=>{if(e.code!=='ENOENT')throw e;});}
   }
-  async apply(subject,args){
+  async remove(sc,rel,expected){
+    need(expected!==null,'DELETE_REQUIRES_BASELINE');
+    const {full}=await this.locate(sc,rel);
+    need(same((await this.snapshot(sc,rel)).meta,expected),'BASELINE_CHANGED_AFTER_PLAN');
+    await fs.unlink(full);await syncDir(path.dirname(full));
+    need((await this.snapshot(sc,rel)).meta===null,'DELETE_READBACK_FAILED');
+    return null;
+  }
+  async apply(subject,args,authorization){
     const x=await this.load(subject,args);const {plan,sc,dir,next}=x;
     return this.lock(sc,async preserve=>{
       const state=await this.getState(dir);need(state.status==='prepared'&&this.now()<=plan.expires_at,'PLAN_NOT_PREPARED_OR_EXPIRED');
       const live=await this.scope(plan.site,plan.path);need(live.identity===sc.identity,'TARGET_CHANGED_AFTER_PLAN');
       const current=await this.snapshot(sc,plan.path);need(same(current.meta,plan.before),'BASELINE_CHANGED_AFTER_PLAN');
+      if(plan.operation==='move')need((await this.snapshot(sc,plan.destination)).meta===null,'MOVE_DESTINATION_EXISTS');
+      const writeFile=['create','replace'].includes(plan.operation)?await this.filePlanWriter(x,authorization):null;
       await this.setState(dir,{status:'applying'});
-      try{const applied=await this.put(sc,plan.path,next,plan.before,plan.after);await this.setState(dir,{status:'applied',applied});return {status:'APPLIED_BYTES_AND_MODE_VERIFIED',site:plan.site,path:plan.path,sha256:applied.sha256,plan_id:plan.id};}
+      try{
+        if(plan.operation==='move'){
+          const applied=await this.put(sc,plan.destination,x.old,null,plan.after);
+          await this.remove(sc,plan.path,plan.before);
+          need(same((await this.snapshot(sc,plan.destination)).meta,applied),'MOVE_READBACK_FAILED');
+          await this.setState(dir,{status:'applied',applied});
+          return {status:'MOVED_BYTES_AND_MODE_VERIFIED',site:plan.site,path:plan.path,destination:plan.destination,sha256:applied.sha256,plan_id:plan.id};
+        }
+        const deleting=plan.operation==='delete';
+        const applied=deleting?await this.remove(sc,plan.path,plan.before):await writeFile();
+        await this.setState(dir,{status:'applied',applied});return {status:deleting?'REMOVED_ABSENCE_VERIFIED':'APPLIED_BYTES_AND_MODE_VERIFIED',site:plan.site,path:plan.path,sha256:applied?.sha256??null,plan_id:plan.id,...(plan.transport==='hostinger_tus_https'?{transport:plan.transport}: {})};
+      }
       catch{preserve();await this.setState(dir,{status:'recovery_required'}).catch(()=>{});throw new GateError('RECOVERY_REQUIRED_DO_NOT_RETRY');}
     });
   }
   async rollback(subject,args){
     const x=await this.load(subject,args);const {plan,sc,dir,old}=x;
     return this.lock(sc,async preserve=>{
-      const state=await this.getState(dir);need(state.status==='applied'&&state.applied,'PLAN_NOT_APPLIED');
+      const state=await this.getState(dir);need(state.status==='applied'&&(plan.operation==='delete'?state.applied===null:state.applied),'PLAN_NOT_APPLIED');
       const live=await this.scope(plan.site,plan.path);need(live.identity===sc.identity,'TARGET_CHANGED_AFTER_PLAN');
-      const current=await this.snapshot(sc,plan.path);need(same(current.meta,state.applied),'ROLLBACK_CONFLICT');
+      const current=await this.snapshot(sc,plan.path);
+      if(plan.operation==='move'){
+        need(current.meta===null&&same((await this.snapshot(sc,plan.destination)).meta,state.applied),'ROLLBACK_CONFLICT');
+      }else need(same(current.meta,state.applied),'ROLLBACK_CONFLICT');
       await this.setState(dir,{status:'rolling_back'});
       try{
-        if(old!==null){const restored=await this.put(sc,plan.path,old,state.applied,plan.before);need(restored.sha256===plan.before.sha256,'ROLLBACK_VERIFY_FAILED');}
+        if(plan.operation==='move'){
+          const restored=await this.put(sc,plan.path,old,null,plan.before);
+          need(restored.sha256===plan.before.sha256,'ROLLBACK_VERIFY_FAILED');
+          await this.remove(sc,plan.destination,state.applied);
+        }else if(old!==null){const restored=await this.put(sc,plan.path,old,state.applied,plan.before);need(restored.sha256===plan.before.sha256,'ROLLBACK_VERIFY_FAILED');}
         else {const {full}=await this.locate(sc,plan.path);need(same((await this.snapshot(sc,plan.path)).meta,state.applied),'ROLLBACK_CONFLICT');await fs.unlink(full);await syncDir(path.dirname(full));need((await this.snapshot(sc,plan.path)).meta===null,'ROLLBACK_VERIFY_FAILED');}
         await this.setState(dir,{status:'rolled_back'});return {status:'ROLLED_BACK_VERIFIED',site:plan.site,path:plan.path,plan_id:plan.id};
       }catch{preserve();await this.setState(dir,{status:'recovery_required'}).catch(()=>{});throw new GateError('RECOVERY_REQUIRED_DO_NOT_RETRY');}
     });
   }
   async status(subject,args){const {dir,plan}=await this.load(subject,args);const s=await this.getState(dir);return {site:plan.site,path:plan.path,plan_id:plan.id,status:s.status};}
+  async directoryScope(site,rel){
+    relative(rel);const sc=await this.scope(site);
+    need(sc.policy.allowDirectories===true&&sc.policy.prefixes.some(prefix=>prefix!==rel&&within(prefix,rel)),'DIRECTORY_NOT_AUTHORIZED');
+    return sc;
+  }
+  async directoryLocation(sc,rel){
+    relative(rel);need(sc.policy.allowDirectories===true&&sc.policy.prefixes.some(prefix=>prefix!==rel&&within(prefix,rel)),'DIRECTORY_NOT_AUTHORIZED');
+    const state=await this.privateState(),root=abs(sc.site.root),parentRoot=abs(sc.site.parentRoot);
+    need(!within(parentRoot,this.stateDir)&&!within(this.stateDir,parentRoot),'OVERLAPPING_STATE_AND_SITE');
+    await ancestors(root,root);const full=path.posix.join(root,rel);need(within(root,full)&&full!==root,'UNSAFE_PATH');
+    const parent=await ancestors(path.posix.dirname(full),root);
+    need(parent.dev===state.dev,'PRIVATE_STATE_NOT_ON_TARGET_FILESYSTEM');return {full,parent};
+  }
+  async directorySnapshot(sc,rel){
+    const {full,parent}=await this.directoryLocation(sc,rel);let before;
+    try{before=await fs.lstat(full);}catch(e){if(e.code==='ENOENT')return {meta:null,parent};throw e;}
+    safeDir(before,true);await ancestors(full,sc.site.root);need(before.dev===parent.dev,'DIRECTORY_FILESYSTEM_MISMATCH');
+    const handle=await fs.opendir(full);let empty;try{empty=(await handle.read())===null;}finally{await handle.close();}
+    need(sameStat(before,await fs.lstat(full)),'DIRECTORY_CHANGED_DURING_READ');
+    const meta={mode:before.mode&0o777,uid:before.uid,gid:before.gid,dev:before.dev,ino:before.ino,mtime:before.mtimeMs,nlink:before.nlink,empty};
+    return {meta,parent};
+  }
+  async inspectDirectory(site,rel){
+    const sc=await this.directoryScope(site,rel),snapshot=await this.directorySnapshot(sc,rel);
+    return {site,path:rel,exists:snapshot.meta!==null,empty:snapshot.meta?.empty??null,baseline_sha256:snapshot.meta===null?null:sha(bytes(snapshot.meta)),website_changed:false};
+  }
+  async prepareDirectory(subject,args){
+    obj(args,['site','path','operation','expected_sha256']);
+    need(typeof subject==='string'&&subject.length>0&&['mkdir','rmdir'].includes(args.operation),'INVALID_DIRECTORY_PLAN');
+    const creating=args.operation==='mkdir';need(creating?args.expected_sha256===null:typeof args.expected_sha256==='string'&&HASH.test(args.expected_sha256),'INVALID_DIRECTORY_BASELINE');
+    const sc=await this.directoryScope(args.site,args.path),old=await this.directorySnapshot(sc,args.path);
+    if(creating)need(old.meta===null,'DIRECTORY_ALREADY_EXISTS');
+    else need(old.meta?.empty===true&&sha(bytes(old.meta))===args.expected_sha256,'DIRECTORY_NONEMPTY_OR_BASELINE_CHANGED');
+    const count=(await fs.readdir(this.stateDir)).filter(n=>UUID.test(n)).length;need(count<MAX_PLANS,'PRIVATE_PLAN_STORAGE_LIMIT');
+    const id=randomUUID(),dir=path.join(this.stateDir,id);await fs.mkdir(dir,{mode:0o700});
+    const plan={schema:2,id,subject:sha(subject),site:args.site,path:args.path,operation:args.operation,target:sc.identity,before:old.meta,after:creating?{mode:0o755,uid:uid(),gid:old.parent.gid}:null,created_at:this.now(),expires_at:this.now()+3600000};
+    const raw=bytes(plan);await writePrivate(path.join(dir,'plan.json'),raw);await writePrivate(path.join(dir,'state.json'),bytes({status:'prepared'}));await syncDir(dir);await syncDir(this.stateDir);
+    need(sha(await readPrivate(path.join(dir,'plan.json'),64*1024))===sha(raw),'DIRECTORY_PLAN_VERIFY_FAILED');
+    return {status:'PLAN_PREPARED_NO_WEBSITE_WRITE',site:plan.site,path:plan.path,operation:plan.operation,plan_id:id,approval_sha256:sha(raw),before_sha256:old.meta===null?null:sha(bytes(old.meta)),expires_at:plan.expires_at};
+  }
+  async loadDirectory(subject,args){
+    obj(args,['plan_id','approval_sha256','site','path']);need(typeof args.plan_id==='string'&&UUID.test(args.plan_id)&&typeof args.approval_sha256==='string'&&HASH.test(args.approval_sha256),'INVALID_PLAN_ID_OR_APPROVAL');
+    await this.privateState();const dir=path.join(this.stateDir,args.plan_id),ds=await ancestors(dir,this.stateDir);need((ds.mode&0o077)===0,'UNSAFE_PLAN_DIRECTORY');
+    const raw=await readPrivate(path.join(dir,'plan.json'),64*1024);need(sha(raw)===args.approval_sha256,'EXACT_PLAN_APPROVAL_REQUIRED');
+    const plan=JSON.parse(raw);need(plan.schema===2&&plan.id===args.plan_id&&plan.subject===sha(subject)&&plan.site===args.site&&plan.path===args.path&&['mkdir','rmdir'].includes(plan.operation),'PLAN_OWNER_OR_TARGET_MISMATCH');
+    const sc=await this.directoryScope(plan.site,plan.path);need(sc.identity===plan.target,'TARGET_CHANGED_AFTER_PLAN');return {dir,plan,sc};
+  }
+  async changeDirectory(sc,rel,expected,wanted){
+    const {full}=await this.directoryLocation(sc,rel);
+    need(same((await this.directorySnapshot(sc,rel)).meta,expected),'DIRECTORY_BASELINE_CHANGED');
+    if(wanted===null){need(expected?.empty===true,'DIRECTORY_NOT_EMPTY');await fs.rmdir(full);await syncDir(path.dirname(full));need((await this.directorySnapshot(sc,rel)).meta===null,'DIRECTORY_READBACK_FAILED');return null;}
+    need(expected===null&&wanted.uid===uid()&&Number.isInteger(wanted.mode)&&(wanted.mode&0o022)===0,'UNSAFE_DIRECTORY_MODE');
+    await fs.mkdir(full,{mode:0o700});const created=await fs.lstat(full);
+    need(created.isDirectory()&&created.uid===wanted.uid,'DIRECTORY_OWNER_MISMATCH');
+    if(created.gid!==wanted.gid)await fs.chown(full,wanted.uid,wanted.gid);
+    await fs.chmod(full,wanted.mode);await syncDir(full);await syncDir(path.dirname(full));
+    const after=(await this.directorySnapshot(sc,rel)).meta;
+    need(after?.empty===true&&after.uid===wanted.uid&&after.gid===wanted.gid&&after.mode===wanted.mode,'DIRECTORY_READBACK_FAILED');return after;
+  }
+  async applyDirectory(subject,args){
+    const {dir,plan,sc}=await this.loadDirectory(subject,args);
+    return this.lock(sc,async preserve=>{
+      const state=await this.getState(dir);need(state.status==='prepared'&&this.now()<=plan.expires_at,'PLAN_NOT_PREPARED_OR_EXPIRED');
+      const current=await this.directoryScope(plan.site,plan.path);need(current.identity===sc.identity,'TARGET_CHANGED_AFTER_PLAN');
+      need(same((await this.directorySnapshot(sc,plan.path)).meta,plan.before),'DIRECTORY_BASELINE_CHANGED');
+      await this.setState(dir,{status:'applying'});
+      try{const applied=await this.changeDirectory(sc,plan.path,plan.before,plan.after);await this.setState(dir,{status:'applied',applied});return {status:plan.operation==='mkdir'?'DIRECTORY_CREATED_VERIFIED':'EMPTY_DIRECTORY_REMOVED_VERIFIED',site:plan.site,path:plan.path,plan_id:plan.id};}
+      catch{preserve();await this.setState(dir,{status:'recovery_required'}).catch(()=>{});throw new GateError('RECOVERY_REQUIRED_DO_NOT_RETRY');}
+    });
+  }
+  async rollbackDirectory(subject,args){
+    const {dir,plan,sc}=await this.loadDirectory(subject,args);
+    return this.lock(sc,async preserve=>{
+      const state=await this.getState(dir);need(state.status==='applied'&&(plan.operation==='rmdir'?state.applied===null:state.applied?.empty===true),'PLAN_NOT_APPLIED');
+      const current=await this.directoryScope(plan.site,plan.path);need(current.identity===sc.identity,'TARGET_CHANGED_AFTER_PLAN');
+      need(same((await this.directorySnapshot(sc,plan.path)).meta,state.applied),'ROLLBACK_CONFLICT');
+      await this.setState(dir,{status:'rolling_back'});
+      try{await this.changeDirectory(sc,plan.path,state.applied,plan.before);await this.setState(dir,{status:'rolled_back'});return {status:'ROLLED_BACK_VERIFIED',site:plan.site,path:plan.path,plan_id:plan.id};}
+      catch{preserve();await this.setState(dir,{status:'recovery_required'}).catch(()=>{});throw new GateError('RECOVERY_REQUIRED_DO_NOT_RETRY');}
+    });
+  }
+  async directoryStatus(subject,args){
+    const {dir,plan}=await this.loadDirectory(subject,args);const state=await this.getState(dir);return {site:plan.site,path:plan.path,plan_id:plan.id,status:state.status};
+  }
   async clearCache(site,confirm){need(site===confirm,'CONFIRM_EXACT_SITE');const sc=await this.scope(site);need(sc.policy.allowCache,'CACHE_NOT_AUTHORIZED');return this.provider.clearCache(sc.site);}
 }

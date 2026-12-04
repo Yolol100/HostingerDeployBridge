@@ -58,6 +58,27 @@ Configureer de eigen ChatGPT MCP-plugin/app tegen deze resource met OAuth author
 
 `central-gateway-read-only` en de oude gateway-code zijn apart gehouden voor compatibiliteit. Ze horen niet bij de directe Hostinger-route en hoeven daarvoor niet te worden ingezet. Schakel Cloudflare niet in voor deze OAuth-configuratie.
 
+## Productiekandidaat: eerst acceptatie, dan uitrol
+
+De bestaande Red-app blijft op de huidige werkende versie totdat een
+afzonderlijk goedgekeurde release en rollback gereed zijn. De optionele
+officiële engine vereist Node.js 24 of hoger. Hostinger ondersteunt Node.js
+24 op Web/Cloud-plannen; dit bewijst niet dat de huidige app al op 24 draait.
+Controleer de bestaande websitecapaciteit per hostingorder voordat een
+aparte worker wordt aangemaakt. Zet nooit een bestaande WordPress-site om
+naar Node.js. Gebruik een afzonderlijke workerwebsite per hostingaccount,
+met HTTPS en een aparte private state-directory buiten public_html en de
+beheerde hbuilds/nodejs-buildmappen. Hostinger kan die buildmappen vervangen
+bij een deployment. Bevestig het werkelijke runtime-account, dezelfde
+filesystem-device, private rechten en markerpersistentie na gecontroleerde
+herstart. Behoud de standaard preflight-only modus zolang de exclusieve
+writer-lease, eigenaarstoestemming en rollback niet daadwerkelijk bewezen
+zijn. Zie OFFICIAL-INTEGRATION.md voor de volledige acceptatievoorwaarden.
+
+Officiële documentatie:
+https://www.hostinger.com/support/how-to-deploy-a-nodejs-website-in-hostinger/
+https://www.hostinger.com/support/hostinger-node-js-limits-for-web-and-cloud-plans/
+
 ## Lokale controles
 
 Voer vanuit deze map uit:

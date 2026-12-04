@@ -37,7 +37,7 @@ export function safeUrl(raw, allowedHosts, allowQuery = true) {
 }
 // A single pinned public IPv4 lookup, with TLS hostname verification. No redirects,
 // proxy environment inheritance, arbitrary outbound headers or URL logging.
-export async function httpsBytes(raw, {hosts, method='GET', headers={}, body, limit=2*1024*1024, timeout=15000, statuses=[200]}={}) {
+export async function httpsBytes(raw, {hosts, method='GET', headers={}, body, limit=2*1024*1024, timeout=15000, statuses=[200],captureUploadOffset=false}={}) {
   const u = safeUrl(raw, hosts);
   let dnsTimer;
   const addresses = await Promise.race([lookup(u.hostname,{family:4,all:true}),new Promise((_,reject)=>{dnsTimer=setTimeout(()=>reject(new GateError('DNS_TIMEOUT')),Math.min(timeout,5000));})]).finally(()=>clearTimeout(dnsTimer));
@@ -51,7 +51,7 @@ export async function httpsBytes(raw, {hosts, method='GET', headers={}, body, li
       let n=0;const chunks=[];const length=res.headers['content-length'];
       if(length!==undefined && (!/^\d+$/.test(length)||Number(length)>limit)){res.destroy();finish(new GateError('RESPONSE_TOO_LARGE'));return;}
       res.on('data',c=>{n+=c.length;if(n>limit){res.destroy();finish(new GateError('RESPONSE_TOO_LARGE'));}else chunks.push(c);});
-      res.on('end',()=>{if(length!==undefined&&n!==Number(length))finish(new GateError('INCOMPLETE_RESPONSE'));else finish(null,Buffer.concat(chunks));});
+      res.on('end',()=>{if(length!==undefined&&n!==Number(length))finish(new GateError('INCOMPLETE_RESPONSE'));else {const bytes=Buffer.concat(chunks);finish(null,captureUploadOffset?{body:bytes,uploadOffset:typeof res.headers['upload-offset']==='string'?res.headers['upload-offset']:null}:bytes);}});
       res.on('error',()=>finish(new GateError('UPSTREAM_RESPONSE_ERROR')));
       res.on('aborted',()=>finish(new GateError('INCOMPLETE_RESPONSE')));
     });
