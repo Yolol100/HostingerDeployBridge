@@ -116,14 +116,36 @@ export class ScopedStorage {
     if(old.data!==null)need(sha(await readPrivate(path.join(dir,'old.bin')))===old.meta.sha256,'BACKUP_VERIFY_FAILED');
     return {status:'PLAN_PREPARED_NO_WEBSITE_WRITE',site,path:rel,operation,plan_id:id,approval_sha256:sha(raw),before_sha256:old.meta?.sha256??null,after_sha256:after,size_bytes:deleting?0:data.length,expires_at:plan.expires_at};
   }
+  async prepareMove(subject,args){
+    obj(args,['site','path','destination','expected_sha256']);
+    need(typeof subject==='string'&&subject.length>0&&typeof args.expected_sha256==='string'&&HASH.test(args.expected_sha256)&&args.path!==args.destination,'INVALID_MOVE_PLAN');
+    const sc=await this.scope(args.site,args.path),destScope=await this.scope(args.site,args.destination);
+    need(sc.identity===destScope.identity&&sc.policy.allowMove===true,'MOVE_NOT_AUTHORIZED');
+    const state=await this.privateState(),source=await this.snapshot(sc,args.path),destination=await this.snapshot(sc,args.destination);
+    need(source.data!==null&&source.meta.sha256===args.expected_sha256,'BASELINE_DIGEST_MISMATCH');
+    need(destination.meta===null,'MOVE_DESTINATION_EXISTS');
+    need(source.parent.dev===state.dev&&destination.parent.dev===state.dev,'PRIVATE_STATE_NOT_ON_TARGET_FILESYSTEM');
+    const count=(await fs.readdir(this.stateDir)).filter(n=>UUID.test(n)).length;need(count<MAX_PLANS,'PRIVATE_PLAN_STORAGE_LIMIT');
+    const id=randomUUID(),dir=path.join(this.stateDir,id);await fs.mkdir(dir,{mode:0o700});
+    const plan={schema:1,id,subject:sha(subject),site:args.site,path:args.path,operation:'move',destination:args.destination,target:sc.identity,before:source.meta,after:{sha256:source.meta.sha256,size:source.meta.size,mode:source.meta.mode,uid:source.meta.uid,gid:source.meta.gid},created_at:this.now(),expires_at:this.now()+3600000};
+    await writePrivate(path.join(dir,'old.bin'),source.data);
+    const raw=bytes(plan);await writePrivate(path.join(dir,'plan.json'),raw);await writePrivate(path.join(dir,'state.json'),bytes({status:'prepared'}));await syncDir(dir);await syncDir(this.stateDir);
+    need(sha(await readPrivate(path.join(dir,'old.bin')))===source.meta.sha256,'BACKUP_VERIFY_FAILED');
+    return {status:'PLAN_PREPARED_NO_WEBSITE_WRITE',site:plan.site,path:plan.path,destination:plan.destination,operation:'move',plan_id:id,approval_sha256:sha(raw),before_sha256:source.meta.sha256,after_sha256:source.meta.sha256,expires_at:plan.expires_at};
+  }
   async load(subject,args){
-    obj(args,['plan_id','approval_sha256','site','path']);need(typeof args.plan_id==='string'&&UUID.test(args.plan_id)&&typeof args.approval_sha256==='string'&&HASH.test(args.approval_sha256),'INVALID_PLAN_ID_OR_APPROVAL');
+    obj(args,['plan_id','approval_sha256','site','path'],['destination']);need(typeof args.plan_id==='string'&&UUID.test(args.plan_id)&&typeof args.approval_sha256==='string'&&HASH.test(args.approval_sha256),'INVALID_PLAN_ID_OR_APPROVAL');
     await this.privateState();const dir=path.join(this.stateDir,args.plan_id);const ds=await ancestors(dir,this.stateDir);need((ds.mode&0o077)===0,'UNSAFE_PLAN_DIRECTORY');
     const raw=await readPrivate(path.join(dir,'plan.json'),64*1024);need(sha(raw)===args.approval_sha256,'EXACT_PLAN_APPROVAL_REQUIRED');
-    const plan=JSON.parse(raw);need(plan.schema===1&&plan.id===args.plan_id&&plan.subject===sha(subject)&&plan.site===args.site&&plan.path===args.path&&['replace','create','delete'].includes(plan.operation),'PLAN_OWNER_OR_TARGET_MISMATCH');
+    const plan=JSON.parse(raw);need(plan.schema===1&&plan.id===args.plan_id&&plan.subject===sha(subject)&&plan.site===args.site&&plan.path===args.path&&['replace','create','delete','move'].includes(plan.operation),'PLAN_OWNER_OR_TARGET_MISMATCH');
     const sc=await this.scope(plan.site,plan.path);need(sc.identity===plan.target,'TARGET_CHANGED_AFTER_PLAN');
-    const deleting=plan.operation==='delete';if(deleting)need(sc.policy.allowDelete===true&&plan.before!==null&&plan.after===null,'DELETE_NOT_AUTHORIZED_OR_FILE_MISSING');
-    const next=deleting?null:await readPrivate(path.join(dir,'new.bin'));if(!deleting)need(next.length===plan.after.size&&sha(next)===plan.after.sha256,'PAYLOAD_CHANGED_AFTER_PLAN');
+    const deleting=plan.operation==='delete',moving=plan.operation==='move';
+    if(deleting)need(sc.policy.allowDelete===true&&plan.before!==null&&plan.after===null,'DELETE_NOT_AUTHORIZED_OR_FILE_MISSING');
+    if(moving){
+      need(sc.policy.allowMove===true&&args.destination===plan.destination&&plan.destination!==plan.path&&plan.before!==null&&plan.after?.sha256===plan.before.sha256&&plan.after.size===plan.before.size,'MOVE_PLAN_TARGET_MISMATCH');
+      const dest=await this.scope(plan.site,plan.destination);need(dest.identity===sc.identity,'TARGET_CHANGED_AFTER_PLAN');
+    }else need(!Object.hasOwn(args,'destination'),'UNEXPECTED_MOVE_DESTINATION');
+    const next=deleting||moving?null:await readPrivate(path.join(dir,'new.bin'));if(!deleting&&!moving)need(next.length===plan.after.size&&sha(next)===plan.after.sha256,'PAYLOAD_CHANGED_AFTER_PLAN');
     let old=null;if(plan.before!==null){old=await readPrivate(path.join(dir,'old.bin'));need(old.length===plan.before.size&&sha(old)===plan.before.sha256,'BACKUP_CORRUPT');}
     return {dir,plan,sc,next,old};
   }
@@ -161,8 +183,16 @@ export class ScopedStorage {
       const state=await this.getState(dir);need(state.status==='prepared'&&this.now()<=plan.expires_at,'PLAN_NOT_PREPARED_OR_EXPIRED');
       const live=await this.scope(plan.site,plan.path);need(live.identity===sc.identity,'TARGET_CHANGED_AFTER_PLAN');
       const current=await this.snapshot(sc,plan.path);need(same(current.meta,plan.before),'BASELINE_CHANGED_AFTER_PLAN');
+      if(plan.operation==='move')need((await this.snapshot(sc,plan.destination)).meta===null,'MOVE_DESTINATION_EXISTS');
       await this.setState(dir,{status:'applying'});
       try{
+        if(plan.operation==='move'){
+          const applied=await this.put(sc,plan.destination,x.old,null,plan.after);
+          await this.remove(sc,plan.path,plan.before);
+          need(same((await this.snapshot(sc,plan.destination)).meta,applied),'MOVE_READBACK_FAILED');
+          await this.setState(dir,{status:'applied',applied});
+          return {status:'MOVED_BYTES_AND_MODE_VERIFIED',site:plan.site,path:plan.path,destination:plan.destination,sha256:applied.sha256,plan_id:plan.id};
+        }
         const deleting=plan.operation==='delete';
         const applied=deleting?await this.remove(sc,plan.path,plan.before):await this.put(sc,plan.path,next,plan.before,plan.after);
         await this.setState(dir,{status:'applied',applied});return {status:deleting?'REMOVED_ABSENCE_VERIFIED':'APPLIED_BYTES_AND_MODE_VERIFIED',site:plan.site,path:plan.path,sha256:applied?.sha256??null,plan_id:plan.id};
@@ -175,10 +205,17 @@ export class ScopedStorage {
     return this.lock(sc,async preserve=>{
       const state=await this.getState(dir);need(state.status==='applied'&&(plan.operation==='delete'?state.applied===null:state.applied),'PLAN_NOT_APPLIED');
       const live=await this.scope(plan.site,plan.path);need(live.identity===sc.identity,'TARGET_CHANGED_AFTER_PLAN');
-      const current=await this.snapshot(sc,plan.path);need(same(current.meta,state.applied),'ROLLBACK_CONFLICT');
+      const current=await this.snapshot(sc,plan.path);
+      if(plan.operation==='move'){
+        need(current.meta===null&&same((await this.snapshot(sc,plan.destination)).meta,state.applied),'ROLLBACK_CONFLICT');
+      }else need(same(current.meta,state.applied),'ROLLBACK_CONFLICT');
       await this.setState(dir,{status:'rolling_back'});
       try{
-        if(old!==null){const restored=await this.put(sc,plan.path,old,state.applied,plan.before);need(restored.sha256===plan.before.sha256,'ROLLBACK_VERIFY_FAILED');}
+        if(plan.operation==='move'){
+          const restored=await this.put(sc,plan.path,old,null,plan.before);
+          need(restored.sha256===plan.before.sha256,'ROLLBACK_VERIFY_FAILED');
+          await this.remove(sc,plan.destination,state.applied);
+        }else if(old!==null){const restored=await this.put(sc,plan.path,old,state.applied,plan.before);need(restored.sha256===plan.before.sha256,'ROLLBACK_VERIFY_FAILED');}
         else {const {full}=await this.locate(sc,plan.path);need(same((await this.snapshot(sc,plan.path)).meta,state.applied),'ROLLBACK_CONFLICT');await fs.unlink(full);await syncDir(path.dirname(full));need((await this.snapshot(sc,plan.path)).meta===null,'ROLLBACK_VERIFY_FAILED');}
         await this.setState(dir,{status:'rolled_back'});return {status:'ROLLED_BACK_VERIFIED',site:plan.site,path:plan.path,plan_id:plan.id};
       }catch{preserve();await this.setState(dir,{status:'recovery_required'}).catch(()=>{});throw new GateError('RECOVERY_REQUIRED_DO_NOT_RETRY');}

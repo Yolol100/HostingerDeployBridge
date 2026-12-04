@@ -9,17 +9,17 @@ import {ProductionStorage,productionPolicies} from '../src/production-storage.mj
 
 const SITE='production.example.test',REL='assets/test.txt',SUB='synthetic-owner';
 const bytes=Buffer.from('private fixture baseline\r\n');
-async function fixture(t,{liveEnabled=true,allowDelete=true,allowCreate=true}={}){
+async function fixture(t,{liveEnabled=true,allowDelete=true,allowCreate=true,allowMove=true}={}){
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'hmp-production-fixture-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
   const root=path.join(dir,'public_html'),stateDir=path.join(dir,'private-state');
   await fs.mkdir(path.join(root,'assets'),{recursive:true,mode:0o755});await fs.mkdir(stateDir,{mode:0o700});
   const full=path.join(root,REL);await fs.writeFile(full,bytes,{mode:0o640});
-  const row={site:SITE,parent:SITE,root,parentRoot:root,account:'synthetic',order:1,prefixes:['assets'],allowCreate,allowDelete,exclusiveFilesystemLease:true};
+  const row={site:SITE,parent:SITE,root,parentRoot:root,account:'synthetic',order:1,prefixes:['assets'],allowCreate,allowDelete,allowMove,exclusiveFilesystemLease:true};
   const policies=productionPolicies([row]);
   let record={domain:SITE,parent:SITE,root,parentRoot:root,relativeRoot:'',type:'wordpress',account:'synthetic',order:1};
   const provider={resolve:async()=>({...record})};
   const storage=new ProductionStorage({provider,policies,stateDir,enabled:true,liveEnabled});
-  const args=p=>({site:p.site,path:p.path,plan_id:p.plan_id,approval_sha256:p.approval_sha256});
+  const args=p=>({site:p.site,path:p.path,plan_id:p.plan_id,approval_sha256:p.approval_sha256,...(p.destination?{destination:p.destination}:{})});
   const plan=()=>storage.prepareDelete(SUB,{site:SITE,path:REL,expected_sha256:sha(bytes)});
   return {storage,root,stateDir,full,provider,row,plan,args,drift:patch=>{record={...record,...patch};}};
 }
@@ -73,4 +73,42 @@ test('existing staging policy does not acquire delete privileges',async t=>{
   const provider={resolve:async()=>({domain:site,parent:'example.test',root,parentRoot:f.root,relativeRoot:'stage',account:'synthetic',order:1,type:'wordpress'})};
   const storage=new ScopedStorage({provider,policies:stagingPolicies([{site,parent:'example.test',root,prefixes:['assets'],allowCreate:true,allowCache:false}]),stateDir:f.stateDir,enabled:true});
   await rejects(storage.prepareDelete(SUB,{site,path:REL,expected_sha256:sha(bytes)}),'DELETE_NOT_AUTHORIZED_OR_FILE_MISSING');
+});
+
+test('rename and move use one approved two-path plan with verified backup and rollback',async t=>{
+  const f=await fixture(t),destination='assets/renamed.txt',dest=path.join(f.root,destination);
+  const p=await f.storage.prepareMove(SUB,{site:SITE,path:REL,destination,expected_sha256:sha(bytes)});
+  assert.deepEqual(await fs.readFile(f.full),bytes);await assert.rejects(fs.stat(dest),{code:'ENOENT'});
+  assert.deepEqual(await fs.readFile(path.join(f.stateDir,p.plan_id,'old.bin')),bytes);
+  await rejects(f.storage.apply(SUB,{...f.args(p),destination:'assets/different.txt'}),'MOVE_PLAN_TARGET_MISMATCH');
+  assert.equal((await f.storage.apply(SUB,f.args(p))).status,'MOVED_BYTES_AND_MODE_VERIFIED');
+  await assert.rejects(fs.stat(f.full),{code:'ENOENT'});assert.deepEqual(await fs.readFile(dest),bytes);assert.equal((await fs.stat(dest)).mode&0o777,0o640);
+  assert.equal((await f.storage.rollback(SUB,f.args(p))).status,'ROLLED_BACK_VERIFIED');
+  assert.deepEqual(await fs.readFile(f.full),bytes);await assert.rejects(fs.stat(dest),{code:'ENOENT'});
+});
+test('move never overwrites an existing destination and refuses stale targets',async t=>{
+  const f=await fixture(t),destination='assets/renamed.txt',dest=path.join(f.root,destination),args={site:SITE,path:REL,destination,expected_sha256:sha(bytes)};
+  await fs.writeFile(dest,'existing');
+  await rejects(f.storage.prepareMove(SUB,args),'MOVE_DESTINATION_EXISTS');
+  await fs.unlink(dest);const p=await f.storage.prepareMove(SUB,args);await fs.writeFile(dest,'third-party');
+  await rejects(f.storage.apply(SUB,f.args(p)),'MOVE_DESTINATION_EXISTS');
+  assert.deepEqual(await fs.readFile(f.full),bytes);assert.equal(await fs.readFile(dest,'utf8'),'third-party');
+});
+test('move policy, protected paths and rollback conflicts fail closed',async t=>{
+  const f=await fixture(t,{allowMove:false});
+  await rejects(f.storage.prepareMove(SUB,{site:SITE,path:REL,destination:'assets/renamed.txt',expected_sha256:sha(bytes)}),'MOVE_NOT_AUTHORIZED');
+  const g=await fixture(t);
+  await assert.rejects(g.storage.prepareMove(SUB,{site:SITE,path:REL,destination:'assets/wp-config.php',expected_sha256:sha(bytes)}),GateError);
+  const destination='assets/renamed.txt',p=await g.storage.prepareMove(SUB,{site:SITE,path:REL,destination,expected_sha256:sha(bytes)});
+  await g.storage.apply(SUB,g.args(p));await fs.writeFile(g.full,'unrelated');
+  await rejects(g.storage.rollback(SUB,g.args(p)),'ROLLBACK_CONFLICT');
+  assert.equal(await fs.readFile(g.full,'utf8'),'unrelated');
+});
+test('interrupted two-path operation retains the journal and release lock',async t=>{
+  const f=await fixture(t),destination='assets/renamed.txt';
+  const p=await f.storage.prepareMove(SUB,{site:SITE,path:REL,destination,expected_sha256:sha(bytes)});
+  f.storage.remove=async()=>{throw Error('simulated interruption')};
+  await rejects(f.storage.apply(SUB,f.args(p)),'RECOVERY_REQUIRED_DO_NOT_RETRY');
+  assert.equal((await f.storage.status(SUB,f.args(p))).status,'recovery_required');
+  await rejects(f.storage.apply(SUB,f.args(p)),'SITE_RELEASE_LOCKED_RECONCILE_WITH_OPERATOR');
 });
