@@ -118,7 +118,7 @@ test('OAuth authorization completes GitHub login, explicit consent, PKCE token e
  t.after(()=>issuer.close());
  const httpTrace=[];
  const authenticate=createVerifier({issuer:ORIGIN,audience:ORIGIN+'/mcp',allowedSubjects:['123456'],jwksUrl:ORIGIN+'/jwks',fetchJwks:async()=>({keys:[issuer.config.publicJwk]})});
- const server=createServer({publicUrl:ORIGIN,issuer:ORIGIN,authenticate,invoke:async(name,args,actor)=>({name,args,subject_verified:actor.subject==='123456'}),oauthHandler:issuer.handle,diagnostic:message=>httpTrace.push(message)});server.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));t.after(()=>new Promise(r=>server.close(r)));
+ const server=createServer({publicUrl:ORIGIN,issuer:ORIGIN,authenticate,invoke:async(name,args,actor)=>({name,args,subject_verified:actor.subject==='123456'}),oauthHandler:issuer.handle,modernProtocol:true,diagnostic:message=>httpTrace.push(message)});server.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));t.after(()=>new Promise(r=>server.close(r)));
  const port=server.address().port;
  const jar=new Map(),callback='https://chatgpt.com/connector_platform_oauth_redirect';
  const verifier='qwertyuiopasdfghjklzxcvbnmqwertyuiopasdfghjkl';
@@ -172,6 +172,27 @@ test('OAuth authorization completes GitHub login, explicit consent, PKCE token e
  const refreshed=await postRequest('http://127.0.0.1:'+port+'/token',{'Content-Type':'application/x-www-form-urlencoded',Accept:'application/json'},refreshBody);
  assert.equal(refreshed.status,200,'standard refresh rejected');const rt=JSON.parse(refreshed.body);
  assert.ok(rt.access_token);assert.equal((await mcp(rt.access_token,'tools/list',4)).status,200,'refreshed token rejected at tools/list');
+ // The current stateless MCP protocol must work with actual issued tokens.
+ const modernMeta={'io.modelcontextprotocol/protocolVersion':'2026-07-28','io.modelcontextprotocol/clientInfo':{name:'fixture',version:'1.0'},'io.modelcontextprotocol/clientCapabilities':{}};
+ const modern=async(method,params={},headers={},access=rt.access_token,id=77)=>postRequest(mcpUrl,{'Content-Type':'application/json',Accept:'application/json, text/event-stream',Authorization:'Bearer '+access,'MCP-Protocol-Version':'2026-07-28','Mcp-Method':method,...(method==='tools/call'?{'Mcp-Name':params.name}:{}),...headers},JSON.stringify({jsonrpc:'2.0',id,method,params:{_meta:modernMeta,...params}}));
+ const discovery=await modern('server/discover');
+ assert.equal(discovery.status,200,discovery.body);const discovered=JSON.parse(discovery.body);
+ assert.equal(discovered.id,77);assert.equal(discovered.result.resultType,'complete');assert.ok(discovered.result.supportedVersions.includes('2026-07-28'));assert.ok(discovered.result.capabilities.tools);assert.equal(discovered.result._meta['io.modelcontextprotocol/serverInfo'].version,'0.3.4');
+ const modernList=await modern('tools/list');assert.equal(modernList.status,200,modernList.body);const listed=JSON.parse(modernList.body).result;
+ assert.equal(listed.resultType,'complete');assert.ok(listed.tools.some(t=>t.name==='list_websites'));assert.deepEqual(listed.tools,JSON.parse((await mcp(rt.access_token,'tools/list')).body).result.tools);
+ const call=await modern('tools/call',{name:'list_websites',arguments:{}});assert.equal(call.status,200,call.body);assert.equal(JSON.parse(call.body).result.resultType,'complete');assert.equal(JSON.parse(call.body).result.structuredContent.subject_verified,true);
+ const denied=await modern('tools/call',{name:'list_websites',arguments:{}},{'Mcp-Name':'different_tool'});assert.equal(denied.status,400);assert.equal(JSON.parse(denied.body).error.code,-32020);
+ const methodMismatch=await modern('tools/list',{}, {'Mcp-Method':'tools/call'});assert.equal(methodMismatch.status,400);
+ const versionMismatch=await modern('tools/list',{}, {'MCP-Protocol-Version':'2025-11-25'});assert.equal(versionMismatch.status,400);
+ const missingCaps=await modern('tools/list',{_meta:{'io.modelcontextprotocol/protocolVersion':'2026-07-28'}});assert.equal(missingCaps.status,400);assert.equal(JSON.parse(missingCaps.body).error.code,-32602);
+ const unsupported=await modern('tools/list',{}, {'MCP-Protocol-Version':'2099-01-01'});assert.equal(unsupported.status,400);assert.equal(JSON.parse(unsupported.body).error.code,-32022);assert.equal(JSON.parse(unsupported.body).id,77);assert.ok(JSON.parse(unsupported.body).error.data.supported.includes('2026-07-28'));
+ const unknown=await modern('resources/list');assert.equal(unknown.status,404);assert.equal(JSON.parse(unknown.body).error.code,-32601);
+ assert.equal((await modern('tools/list',{}, {},'invalid-fixture-token')).status,401);
+ assert.equal((await modern('tools/list',{cursor:'invalid-cursor'})).status,400);
+ assert.equal((await modern('tools/call',{name:'list_websites',arguments:{},requestState:'not-supported'})).status,400);
+ assert.equal((await modern('tools/call',{name:'list_websites',arguments:{}},{'Mcp-Name':'=?base64?'+Buffer.from('list_websites').toString('base64')+'?='})).status,200);
+ assert.ok(httpTrace.includes('HMP_HTTP route=mcp status=200 rpc=server/discover auth=verified reason=none'));
+ assert.ok(httpTrace.includes('HMP_HTTP route=mcp status=400 rpc=tools/call auth=verified reason=HEADER_MISMATCH'));
  assert.ok(httpTrace.some(l=>l==='HMP_HTTP route=mcp status=200 rpc=tools/list auth=verified reason=none'));
  assert.ok(httpTrace.some(l=>l==='HMP_HTTP route=mcp status=401 rpc=none auth=rejected reason=INVALID_TOKEN'));
  assert.doesNotMatch(httpTrace.join(' '),/synthetic-github-token|invalid-fixture-token|chatgpt-state-fixture/);

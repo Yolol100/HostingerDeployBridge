@@ -7,8 +7,22 @@ import {BRIDGE_TOOLS} from './bridge-protocol.mjs';
 import {createBridgeVerifier} from './bridge-verifier.mjs';
 import {createOAuthIssuer,oauthConfig} from './oauth-issuer.mjs';
 
-export const VERSION='0.3.3';
+export const VERSION='0.3.4';
 const VERSIONS=['2025-03-26','2025-06-18','2025-11-25'];
+const MODERN_VERSION='2026-07-28';
+const MCP_META='io.modelcontextprotocol/';
+const RECORD=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
+const SERVER_INFO=Object.freeze({name:'hostinger-manager-plus',version:VERSION});
+const INSTRUCTIONS='Resolve exact authorized sites first. Never use the wrong environment. File uploads are staged privately, then explicitly approved. Provider previews are not backups. No production file writes.';
+function decodeMcpName(value){
+ if(typeof value!=='string')return undefined;
+ if(!value.startsWith('=?base64?')||!value.endsWith('?='))return value;
+ const encoded=value.slice(9,-2);
+ if(!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded))return undefined;
+ const bytes=Buffer.from(encoded,'base64');
+ if(bytes.toString('base64')!==encoded)return undefined;
+ try{return new TextDecoder('utf-8',{fatal:true}).decode(bytes);}catch{return undefined;}
+}
 const str={type:'string'},site={type:'string',description:'Exact website or staging subdomain returned by inventory.'},rel={type:'string',description:'Explicit path relative to that site, never an account-absolute path.'};
 const object=(properties,required=Object.keys(properties))=>({type:'object',properties,required,additionalProperties:false});
 const approval=object({plan_id:str,approval_sha256:str,site,path:rel});
@@ -59,7 +73,7 @@ const MAX_BODY=256*1024;
 const HEADERS={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
 function send(res,status,value=null,extra={}){const b=value===null?null:JSON.stringify(value);res.writeHead(status,{...HEADERS,...extra,...(b===null?{}:{'Content-Type':'application/json; charset=utf-8','Content-Length':Buffer.byteLength(b)})});res.end(b??undefined);}
 async function body(req){let total=0;const chunks=[];const advertised=req.headers['content-length'];need(advertised===undefined||/^\d+$/.test(advertised)&&Number(advertised)<=MAX_BODY,'BODY_TOO_LARGE');for await(const c of req){total+=c.length;need(total<=MAX_BODY,'BODY_TOO_LARGE');chunks.push(c);}const raw=Buffer.concat(chunks);try{return {message:JSON.parse(raw),raw};}catch{throw new GateError('INVALID_JSON');}}
-export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oauthHandler,allowedOrigins=['https://chatgpt.com'],acceptedHosts=[],toolCatalog=TOOLS,validateMessage,protectedMetadata=true,diagnostic=()=>{}}){
+export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oauthHandler,allowedOrigins=['https://chatgpt.com'],acceptedHosts=[],toolCatalog=TOOLS,validateMessage,protectedMetadata=true,modernProtocol=false,diagnostic=()=>{}}){
  const resource=new URL('/mcp',publicUrl).href,metadata=new URL('/.well-known/oauth-protected-resource/mcp',publicUrl).href;
  const host=new URL(publicUrl).host;const hosts=new Set([host,...acceptedHosts]);const origins=new Set([...allowedOrigins,new URL(publicUrl).origin]);let active=0,traceWindow=0,traceCount=0;
  const server=http.createServer({maxHeaderSize:32768,requestTimeout:30000,headersTimeout:10000},async(req,res)=>{
@@ -88,14 +102,35 @@ export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oa
     if(req.method!=='POST')return send(res,405,{error:'USE_POST'},{Allow:'POST'});
     if(!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']??''))return send(res,415,{error:'JSON_REQUIRED'});
     const accept=req.headers.accept??'';if(!accept.includes('application/json')||!accept.includes('text/event-stream'))return send(res,406,{error:'MCP_ACCEPT_HEADER_REQUIRED'});
-    const version=req.headers['mcp-protocol-version'];if(version&&!VERSIONS.includes(version))return send(res,400,{jsonrpc:'2.0',id:null,error:{code:-32020,message:'Unsupported protocol version'}});
-    let msg;try{const b=await body(req);msg=b.message;if(validateMessage)await validateMessage(actor,b.raw,req);}catch(e){return send(res,e.code==='BODY_TOO_LARGE'?413:400,{error:e.code??'INVALID_REQUEST'});}
-    if(!msg||Array.isArray(msg)||msg.jsonrpc!=='2.0'||typeof msg.method!=='string'||(Object.hasOwn(msg,'id')&&typeof msg.id!=='string'&&typeof msg.id!=='number'))return send(res,400,{jsonrpc:'2.0',id:null,error:{code:-32600,message:'Invalid Request'}});
-    rpc=['initialize','ping','tools/list','tools/call','notifications/initialized'].includes(msg.method)?msg.method:'other';
-    const id=msg.id;const reply=r=>send(res,200,{jsonrpc:'2.0',id,result:r});const error=(code,message)=>send(res,200,{jsonrpc:'2.0',id:id??null,error:{code,message}});
-    if(id===undefined){if(msg.method.startsWith('notifications/'))return send(res,202);return send(res,400,{error:'REQUEST_ID_REQUIRED'});}
+    const version=req.headers['mcp-protocol-version'];
+    let msg;try{const b=await body(req);msg=b.message;if(validateMessage)await validateMessage(actor,b.raw,req);}catch(e){reason=e.code==='BODY_TOO_LARGE'?'BODY_TOO_LARGE':e.code==='INVALID_JSON'?'INVALID_JSON':'INVALID_REQUEST';return send(res,reason==='BODY_TOO_LARGE'?413:400,{error:reason});}
+    if(!RECORD(msg)||msg.jsonrpc!=='2.0'||typeof msg.method!=='string'||(Object.hasOwn(msg,'id')&&typeof msg.id!=='string'&&!Number.isSafeInteger(msg.id))){reason='INVALID_RPC';return send(res,400,{jsonrpc:'2.0',id:null,error:{code:-32600,message:'Invalid Request'}});}
+    rpc=['initialize','server/discover','ping','tools/list','tools/call','notifications/initialized'].includes(msg.method)?msg.method:'other';
+    const id=msg.id;
+    const meta=RECORD(msg.params)?msg.params._meta:undefined;
+    const bodyVersion=RECORD(meta)?meta[MCP_META+'protocolVersion']:undefined;
+    const modern=modernProtocol&&(version===MODERN_VERSION||bodyVersion===MODERN_VERSION);
+    const supported=modernProtocol?[MODERN_VERSION,...VERSIONS.toReversed()]:VERSIONS;
+    const reject=(why,code,message,data)=>{reason=why;return send(res,400,{jsonrpc:'2.0',id:id??null,error:{code,message,...(data?{data}:{})}});};
+    if(version&&!supported.includes(version)){
+     // A recognized modern version error enables negotiation; do not claim
+     // modern support on legacy-only internal transports.
+     if(modernProtocol&&typeof version==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(version))return reject('UNSUPPORTED_VERSION',-32022,'Unsupported protocol version',{supported,requested:version});
+     return reject('UNSUPPORTED_VERSION',-32020,'Unsupported protocol version');
+    }
+    if(modern){
+     if(version!==MODERN_VERSION||bodyVersion!==MODERN_VERSION||req.headers['mcp-method']!==msg.method)return reject('HEADER_MISMATCH',-32020,'Required protocol or method header does not match request');
+     if(!RECORD(meta[MCP_META+'clientCapabilities']))return reject('INVALID_METADATA',-32602,'Client capabilities are required');
+     if(msg.method==='tools/call'&&(!RECORD(msg.params)||typeof msg.params.name!=='string'||decodeMcpName(req.headers['mcp-name'])!==msg.params.name))return reject('HEADER_MISMATCH',-32020,'Tool name header does not match request');
+     if(RECORD(msg.params)&&(Object.hasOwn(msg.params,'inputResponses')||Object.hasOwn(msg.params,'requestState')))return reject('INVALID_PARAMS',-32602,'Multi-round-trip continuations are not supported');
+     if(msg.method==='tools/list'&&Object.hasOwn(msg.params,'cursor'))return reject('INVALID_CURSOR',-32602,'This catalog has no continuation pages');
+    }else if(modernProtocol&&bodyVersion!==undefined){return reject('HEADER_MISMATCH',-32020,'Protocol header does not match request metadata');}
+    const reply=r=>send(res,200,{jsonrpc:'2.0',id,result:modern?{resultType:'complete',...r,_meta:{[MCP_META+'serverInfo']:SERVER_INFO}}:r});
+    const error=(code,message)=>send(res,modern&&code===-32601?404:200,{jsonrpc:'2.0',id:id??null,error:{code,message}});
+    if(id===undefined){if(!modern&&msg.method.startsWith('notifications/'))return send(res,202);reason='REQUEST_ID_REQUIRED';return send(res,400,{error:'REQUEST_ID_REQUIRED'});}
     switch(msg.method){
-     case 'initialize':{const p=msg.params?.protocolVersion;return reply({protocolVersion:VERSIONS.includes(p)?p:VERSIONS.at(-1),capabilities:{tools:{listChanged:false}},serverInfo:{name:'hostinger-manager-plus',version:VERSION},instructions:'Resolve exact authorized sites first. Never use the wrong environment. File uploads are staged privately, then explicitly approved. Provider previews are not backups. No production file writes.'});}
+     case 'initialize':{if(modern)return error(-32601,'Method not found');const p=msg.params?.protocolVersion;return reply({protocolVersion:VERSIONS.includes(p)?p:VERSIONS.at(-1),capabilities:{tools:{listChanged:false}},serverInfo:SERVER_INFO,instructions:INSTRUCTIONS});}
+     case 'server/discover':if(!modern)return error(-32601,'Method not found');return reply({supportedVersions:supported,capabilities:{tools:{listChanged:false}},instructions:INSTRUCTIONS});
      case 'ping':return reply({});
      case 'tools/list':return reply({tools:toolCatalog});
      case 'tools/call':{
@@ -135,7 +170,7 @@ export function startServer(env=process.env){
  const listen=next=>createServer(next).listen(port,'0.0.0.0',()=>console.log('Hostinger Manager Plus '+VERSION+' '+(next.ready?'configured':'setup_required')));
  if(!options.oauthEnabled)return listen(options);
  return createOAuthIssuer({env,publicUrl:options.publicUrl}).then(oauth=>{
-  const server=listen({...options,oauthHandler:oauth.handle,diagnostic:message=>console.log(message)});server.once('close',()=>oauth.close().catch(()=>{}));return server;
+  const server=listen({...options,oauthHandler:oauth.handle,modernProtocol:true,diagnostic:message=>console.log(message)});server.once('close',()=>oauth.close().catch(()=>{}));return server;
  }).catch(()=>listen({...options,ready:false,authenticate:async()=>{throw new GateError('SETUP_REQUIRED');},invoke:async()=>{throw new GateError('SETUP_REQUIRED');}}));
 }
 
