@@ -84,6 +84,30 @@ export class HostingerProvider {
  * Traverse actual API pagination; never silently stop at an arbitrary total.
  */
 export class ActiveReadProvider extends HostingerProvider {
+  // Hostinger may expose one subdomain both as a website and as a child
+  // of its parent. Coalesce only corroborated identical filesystem targets.
+  // The configured provider used by ScopedStorage is deliberately unchanged.
+  async resolve(site){
+    domain(site);
+    const all=await this.websites({includeInventoryOnly:true});
+    const exact=all.find(w=>w.domain===site);
+    need(!exact?.inventoryOnly,'SITE_NOT_FOUND_OR_AMBIGUOUS');
+    const children=[];
+    for(const w of all){
+      if(!w.inventoryOnly&&site.endsWith('.'+w.domain)){
+        children.push(...(await this.subdomains(w)).filter(x=>x.domain===site));
+      }
+    }
+    need(children.length<=1,'SITE_NOT_FOUND_OR_AMBIGUOUS');
+    if(exact&&children.length===1){
+      const child=children[0];
+      need(child.domain===exact.domain&&child.account===exact.account&&child.order===exact.order&&child.root===exact.root,'SITE_NOT_FOUND_OR_AMBIGUOUS');
+      return {...child,type:exact.type};
+    }
+    if(exact)return {...exact,parent:exact.domain,parentRoot:exact.root,relativeRoot:''};
+    need(children.length===1,'SITE_NOT_FOUND_OR_AMBIGUOUS');
+    return children[0];
+  }
   async call(route,query={},method='GET'){
     need(method==='GET','READ_ONLY_PROVIDER');
     return super.call(route,query,method);
