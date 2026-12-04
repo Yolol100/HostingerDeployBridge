@@ -7,6 +7,13 @@ import { pathToFileURL } from 'node:url';
 // Never pass an incoming ChatGPT token to Hostinger or enable generic writes.
 export const OFFICIAL_VERSION = '6.10.0';
 const INVENTORY = 'hosting_websites_list';
+const INSTALLATIONS = 'wordpress_installations_list';
+const CORE_VERSION = 'wordpress_installations_show-core-version';
+const PLUGINS = 'wordpress_plugins_list-installed';
+const THEMES = 'wordpress_themes_list-installed';
+const SUMMARY_OPS = [INSTALLATIONS, CORE_VERSION, PLUGINS, THEMES];
+const idString = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+const readMetadata = op => !op.hidden && !op.internal && op.annotations?.readOnlyHint === true && op.annotations?.destructiveHint === false;
 const PAGE_SIZE = 100;
 const MAX_PAGES = 100;
 const fail = code => { const error = new Error(code); error.code = code; throw error; };
@@ -30,7 +37,9 @@ export function catalogReceipt(operations) {
   }
   const inventory = operations.find(op => op.name === INVENTORY && !op.hidden && !op.internal && op.annotations?.readOnlyHint === true && op.annotations?.destructiveHint === false);
   check(inventory, 'UPSTREAM_INVENTORY_CHANGED');
-  return { version: OFFICIAL_VERSION, total: seen.size, visible, hidden, groups, enabled_execute: [INVENTORY], remaining_visible: visible - 1, production_writes_enabled: false };
+  const summaryAvailable = SUMMARY_OPS.every(name => operations.some(op => op.name === name && readMetadata(op)));
+  const enabled = [INVENTORY, ...(summaryAvailable ? SUMMARY_OPS : [])];
+  return { version: OFFICIAL_VERSION, total: seen.size, visible, hidden, groups, enabled_execute: enabled, remaining_visible: visible - enabled.length, production_writes_enabled: false };
 }
 
 function parseResult(response) {
@@ -47,6 +56,53 @@ export function createOfficialReadBridge({ operations, searchOperations, invoke,
   check(typeof searchOperations === 'function' && typeof invoke === 'function', 'INVALID_UPSTREAM_ADAPTER');
   check(Array.isArray(orders) && orders.length > 0 && orders.length <= 100 && orders.every(id => Number.isSafeInteger(id) && id > 0) && new Set(orders).size === orders.length, 'INVALID_ORDER_SCOPE');
   const approved = [...orders];
+  const summaryAvailable = SUMMARY_OPS.every(op => receipt.enabled_execute.includes(op));
+  const run = async (operation, params) => {
+    check(receipt.enabled_execute.includes(operation), 'UNKNOWN_OR_DISABLED_OPERATION');
+    return parseResult(await invoke('execute', { operation, params }));
+  };
+  async function exactSite(site) {
+    check(safeDomain(site), 'INVALID_SITE');
+    const matches = [];
+    for (const order of approved) {
+      let total = null, seen = 0, complete = false;
+      for (let page = 1; page <= MAX_PAGES; page++) {
+        const data = await run(INVENTORY, { order_id: order, website_types: ['wordpress'], domain: site, page, per_page: PAGE_SIZE });
+        check(object(data) && Array.isArray(data.data) && data.data.length <= PAGE_SIZE && Number.isSafeInteger(data.meta?.total) && data.meta.total >= 0 && data.meta.current_page === page, 'INVALID_UPSTREAM_INVENTORY');
+        if (total === null) total = data.meta.total;
+        check(total === data.meta.total, 'INVENTORY_CHANGED');
+        for (const row of data.data) {
+          check(object(row) && row.order_id === order && row.website_type === 'wordpress' && safeDomain(row.domain) && typeof row.is_enabled === 'boolean', 'INVENTORY_SCOPE_MISMATCH');
+          if (row.domain === site) {
+            check(row.is_enabled && idString(row.username), 'SITE_NOT_ENABLED_OR_ACCOUNT_UNVERIFIED');
+            matches.push({ site, username: row.username });
+          }
+        }
+        seen += data.data.length;
+        check(seen <= total, 'INVALID_UPSTREAM_INVENTORY');
+        if (seen === total) { complete = true; break; }
+        check(data.data.length > 0, 'INCOMPLETE_INVENTORY');
+      }
+      check(complete, 'INCOMPLETE_INVENTORY');
+    }
+    check(matches.length === 1, 'SITE_NOT_FOUND_OR_AMBIGUOUS');
+    return matches[0];
+  }
+  const label = (value, max = 256) => {
+    check(typeof value === 'string' && value.length > 0 && value.length <= max && !/[\x00-\x1f\x7f]/.test(value), 'INVALID_UPSTREAM_LABEL');
+    return value;
+  };
+  const vulnerabilityCount = value => {
+    check(value === undefined || value === null || Array.isArray(value) && value.length <= 10000, 'INVALID_UPSTREAM_VULNERABILITIES');
+    return Array.isArray(value) ? value.length : null;
+  };
+  const packages = rows => {
+    check(Array.isArray(rows) && rows.length <= 1000, 'INVALID_UPSTREAM_PACKAGES');
+    return rows.map(row => {
+      check(object(row), 'INVALID_UPSTREAM_PACKAGE');
+      return { name: label(row.name), title: typeof row.title === 'string' && row.title.length ? label(row.title) : null, version: label(row.version, 128), status: label(row.status, 64), update_reported: row.update === undefined || row.update === null ? null : Boolean(row.update), reported_vulnerabilities: vulnerabilityCount(row.vulnerabilities) };
+    });
+  };
   return async function call(name, args, actor) {
     scopes(actor);
     if (name === 'official_catalog_audit') {
@@ -59,7 +115,22 @@ export function createOfficialReadBridge({ operations, searchOperations, invoke,
       check(typeof args.query === 'string' && args.query.length <= 150 && /[a-z0-9]/i.test(args.query) && Number.isInteger(limit) && limit >= 1 && limit <= 20, 'INVALID_QUERY');
       const hits = searchOperations(operations, args.query, limit);
       check(Array.isArray(hits) && hits.length <= limit, 'INVALID_UPSTREAM_SEARCH');
-      return { operations: hits.map(op => ({ ...op, enabled_in_manager_plus: op.operation === INVENTORY, execution: op.operation === INVENTORY ? 'official_wordpress_inventory' : 'POLICY_NOT_IMPLEMENTED' })) };
+      return { operations: hits.map(op => ({ ...op, enabled_in_manager_plus: receipt.enabled_execute.includes(op.operation), execution: op.operation === INVENTORY ? 'official_wordpress_inventory' : receipt.enabled_execute.includes(op.operation) ? 'official_wordpress_site_summary' : 'POLICY_NOT_IMPLEMENTED' })) };
+    }
+    if (name === 'official_wordpress_site_summary') {
+      check(summaryAvailable, 'SUMMARY_POLICY_NOT_AVAILABLE');
+      plainArgs(args, ['site']);
+      const target = await exactSite(args.site);
+      const installs = await run(INSTALLATIONS, { username: target.username, domain: target.site });
+      check(Array.isArray(installs) && installs.length === 1, 'INSTALLATION_NOT_FOUND_OR_AMBIGUOUS');
+      const installation = installs[0];
+      check(object(installation) && installation.domain === target.site && installation.username === target.username && installation.is_valid === true && idString(installation.id), 'INSTALLATION_SCOPE_MISMATCH');
+      const params = { username: target.username, software: installation.id };
+      const core = await run(CORE_VERSION, params);
+      check(object(core), 'INVALID_UPSTREAM_CORE');
+      const plugins = packages(await run(PLUGINS, params));
+      const themes = packages(await run(THEMES, params));
+      return { site: target.site, core: { version: label(core.version, 128), reported_vulnerabilities: vulnerabilityCount(core.vulnerabilities) }, plugins, themes, source: 'official_hostinger_mcp', write_access_verified: false };
     }
     check(name === 'official_wordpress_inventory', 'UNKNOWN_OR_DISABLED_TOOL');
     plainArgs(args, []);

@@ -37,7 +37,8 @@ export const TOOLS=[
 export const OFFICIAL_TOOLS=[
  tool('official_catalog_audit','Audit official Hostinger MCP coverage','Report pinned upstream catalog and remaining execution gaps; metadata only.',object({},[])),
  tool('official_search','Search official Hostinger MCP operations','Search official catalog, including operations not enabled for execution in Manager Plus.',object({query:str,limit:{type:'integer',minimum:1,maximum:20}},['query'])),
- tool('official_wordpress_inventory','Read approved WordPress inventory using official MCP','Read all pages from configured authorized orders, WordPress only. Does not modify websites.',object({},[]))
+ tool('official_wordpress_inventory','Read approved WordPress inventory using official MCP','Read all pages from configured authorized orders, WordPress only. Does not modify websites.',object({},[])),
+ tool('official_wordpress_site_summary','Read approved WordPress installation','Resolve exact site and installation from approved provider orders. Return only core version, installed plugins and themes, statuses and vulnerability counts. No credentials, no writes.',object({site}))
 ];
 function result(data){return {content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data};}
 export function handler({provider,storage,policies,official}){

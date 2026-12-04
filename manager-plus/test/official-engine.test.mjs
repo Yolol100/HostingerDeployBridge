@@ -55,3 +55,60 @@ test('does not treat upstream errors as successful inventory', async () => {
   await assert.rejects(bridge(async()=>({isError:true,content:[]}))('official_wordpress_inventory',{},actor),/UPSTREAM_OPERATION_FAILED/);
   await assert.rejects(bridge(async()=>({content:[{type:'text',text:'invalid'}]}))('official_wordpress_inventory',{},actor),/INVALID_UPSTREAM_RESPONSE/);
 });
+
+
+const summaryNames = ['wordpress_installations_list','wordpress_installations_show-core-version','wordpress_plugins_list-installed','wordpress_themes_list-installed'];
+const summaryCatalog = [...operations,...summaryNames.map(name => ({name, topic:'wordpress', annotations:{readOnlyHint:true,destructiveHint:false}}))];
+const target = 'fixture.example.com';
+const targetRow = {order_id:1,domain:target,website_type:'wordpress',is_enabled:true,username:'test_account'};
+const installed = {domain:target,username:'test_account',id:'fixture-wp-1',is_valid:true,login:'private-login',email:'private@example.com'};
+const wrapped = data => ({content:[{type:'text',text:JSON.stringify(data)}]});
+const makeSummary = ({alter,orders=[1]}={}) => {
+  const calls=[];
+  const invoke=async(method,{operation,params})=>{
+    calls.push({method,operation,params});
+    if(alter){const changed=alter(operation,params);if(changed!==undefined)return wrapped(changed)}
+    if(operation==='hosting_websites_list') return reply(params.order_id===1?[targetRow]:[],params.page,params.order_id===1?1:0);
+    if(operation==='wordpress_installations_list')return wrapped([installed]);
+    if(operation==='wordpress_installations_show-core-version')return wrapped({version:'6.9.0',vulnerabilities:[{private:'not forwarded'}],token:'secret'});
+    if(summaryNames.includes(operation))return wrapped([{name:'fixture-package',title:'Fixture',version:'1.0.0',status:'active',update:null,vulnerabilities:[],secret:'not forwarded'}]);
+    assert.fail('unknown operation');
+  };
+  return {calls,call:createOfficialReadBridge({operations:summaryCatalog,searchOperations,invoke,orders})};
+};
+test('enables only reviewed summary operations and resolves internal site and installation identifiers',async()=>{
+  const {call,calls}=makeSummary();
+  const audit=await call('official_catalog_audit',{},actor);
+  assert.equal(audit.enabled_execute.length,5);
+  const r=await call('official_wordpress_site_summary',{site:target},actor);
+  assert.equal(r.site,target);
+  assert.deepEqual(r.core,{version:'6.9.0',reported_vulnerabilities:1});
+  assert.equal(r.plugins.length,1);assert.equal(r.themes.length,1);
+  assert.ok(!JSON.stringify(r).includes('private-login')&&!JSON.stringify(r).includes('test_account')&&!JSON.stringify(r).includes('secret')&&!JSON.stringify(r).includes('not forwarded'));
+  assert.deepEqual(calls[1].params,{username:'test_account',domain:target});
+  assert.ok(calls.slice(2).every(x=>x.params.username==='test_account'&&x.params.software==='fixture-wp-1'));
+});
+test('blocks caller-supplied identities and unknown or ambiguous installations',async()=>{
+  const {call,calls}=makeSummary();
+  await assert.rejects(call('official_wordpress_site_summary',{site:target,username:'other'},actor),/INVALID_ARGUMENTS/);
+  assert.equal(calls.length,0);
+  await assert.rejects(call('official_wordpress_site_summary',{site:'another.example.com'},actor),/SITE_NOT_FOUND_OR_AMBIGUOUS/);
+  for(const replacement of [[{...installed,username:'other'}],[{...installed,domain:'other.example.com'}],[{...installed,is_valid:false}],[installed,installed],[]]){
+    const fake=makeSummary({alter:op=>op==='wordpress_installations_list'?replacement:undefined});
+    await assert.rejects(fake.call('official_wordpress_site_summary',{site:target},actor),/INSTALLATION_(SCOPE_MISMATCH|NOT_FOUND_OR_AMBIGUOUS)/);
+    assert.equal(fake.calls.length,2);
+  }
+});
+test('summary requires reviewed read-only metadata and refuses generic provider execution',async()=>{
+  const call=bridge(()=>assert.fail('provider called'));
+  await assert.rejects(call('official_wordpress_site_summary',{site:target},actor),/SUMMARY_POLICY_NOT_AVAILABLE/);
+  const unsafe=summaryCatalog.map(o=>o.name===summaryNames[0]?{...o,annotations:{readOnlyHint:false,destructiveHint:true}}:o);
+  const gated=createOfficialReadBridge({operations:unsafe,searchOperations,invoke:()=>assert.fail('provider called'),orders:[1]});
+  await assert.rejects(gated('official_wordpress_site_summary',{site:target},actor),/SUMMARY_POLICY_NOT_AVAILABLE/);
+});
+test('rejects unexpected provider data and target collision across orders',async()=>{
+  const bad=makeSummary({alter:op=>op==='wordpress_plugins_list-installed'?[{name:'x',title:'x',version:'1',status:'active',vulnerabilities:{}}]:undefined});
+  await assert.rejects(bad.call('official_wordpress_site_summary',{site:target},actor),/INVALID_UPSTREAM_VULNERABILITIES/);
+  const collision=createOfficialReadBridge({operations:summaryCatalog,searchOperations,orders:[1,2],invoke:async(_, {params})=>reply([{...targetRow,order_id:params.order_id}],1,1)});
+  await assert.rejects(collision('official_wordpress_site_summary',{site:target},actor),/SITE_NOT_FOUND_OR_AMBIGUOUS/);
+});
