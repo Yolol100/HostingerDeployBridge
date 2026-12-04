@@ -65,10 +65,19 @@ function statefulPoolFactory(){
  };
  return pool;
 }
-function postRequest(url,headers,body){return new Promise((resolve,reject)=>{const u=new URL(url);const r=http.request(u,{method:'POST',headers:{Host:new URL(ORIGIN).host,...headers}},res=>{let s='';res.setEncoding('utf8');res.on('data',x=>s+=x);res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,body:s}));});r.on('error',reject);r.end(body);});}
-function getRequest(url,headers={}){return new Promise((resolve,reject)=>{const u=new URL(url);const r=http.request(u,{method:'GET',headers:{Host:new URL(ORIGIN).host,...headers}},res=>{let s='';res.setEncoding('utf8');res.on('data',x=>s+=x);res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,body:s}));});r.on('error',reject);r.end();});}
-function updateCookies(jar,setCookie){for(const line of setCookie??[]){const pair=line.split(';',1)[0];const [name,...rest]=pair.split('=');if(name&&rest.length)jar.set(name,rest.join('='));}}
-function cookieHeader(jar){return [...jar].map(([k,v])=>`${k}=${v}`).join('; ');}
+function postRequest(url,headers,body){return new Promise((resolve,reject)=>{const u=new URL(url);const r=http.request(u,{method:'POST',headers:{Host:new URL(ORIGIN).host,...requestHeaders(u,headers)}},res=>{let s='';res.setEncoding('utf8');res.on('data',x=>s+=x);res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,body:s}));});r.on('error',reject);r.end(body);});}
+function getRequest(url,headers={}){return new Promise((resolve,reject)=>{const u=new URL(url);const r=http.request(u,{method:'GET',headers:{Host:new URL(ORIGIN).host,...requestHeaders(u,headers)}},res=>{let s='';res.setEncoding('utf8');res.on('data',x=>s+=x);res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,body:s}));});r.on('error',reject);r.end();});}
+function updateCookies(jar,setCookie){
+ for(const line of setCookie??[]){
+  const [pair,...attributes]=line.split(';').map(x=>x.trim());const i=pair.indexOf('=');if(i<1)continue;
+  const name=pair.slice(0,i),value=pair.slice(i+1),attrs=new Map(attributes.map(x=>{const at=x.indexOf('=');return at<0?[x.toLowerCase(),true]:[x.slice(0,at).toLowerCase(),x.slice(at+1)];}));
+  const path=attrs.get('path')??'/',key=name+'\u0000'+path;
+  if(!value||Number(attrs.get('max-age'))===0){jar.delete(key);continue;}
+  jar.set(key,{name,value,path,attrs});
+ }
+}
+function cookieHeader(jar,url){const path=new URL(url,ORIGIN).pathname;return [...jar.values()].filter(c=>path===c.path||path.startsWith(c.path.endsWith('/')?c.path:c.path+'/')).sort((a,b)=>b.path.length-a.path.length).map(c=>`${c.name}=${c.value}`).join('; ');}
+function requestHeaders(url,headers){const {Cookie,...rest}=headers;return {...rest,...(Cookie instanceof Map?{Cookie:cookieHeader(Cookie,url)}:Cookie?{Cookie}:{})};}
 function localPath(location,port){const u=new URL(location,ORIGIN);return `http://127.0.0.1:${port}${u.pathname}${u.search}`;}
 
 test('OAuth issuer exposes standards metadata, PKCE S256, RFC 9207 issuer binding and a pinned public client',async t=>{
@@ -109,18 +118,22 @@ test('OAuth authorization completes GitHub login, explicit consent, PKCE token e
  const auth=new URL(ORIGIN+'/authorize');for(const [k,v] of Object.entries({client_id:OAUTH_CLIENT_ID,redirect_uri:callback,response_type:'code',scope:'hosting:read offline_access',resource:ORIGIN+'/mcp',state:'chatgpt-state-fixture',code_challenge:challenge,code_challenge_method:'S256',prompt:'consent'}))auth.searchParams.set(k,v);
  let response=await getRequest(`http://127.0.0.1:${server.address().port}${auth.pathname}${auth.search}`);updateCookies(jar,response.headers['set-cookie']);
  assert.equal(response.status,303);assert.match(new URL(response.headers.location,ORIGIN).pathname,/^\/oauth\/interaction\//);
- response=await getRequest(localPath(response.headers.location,port),{Cookie:cookieHeader(jar)});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,200);assert.match(response.body,/Doorgaan met GitHub/);
+ const interactionCookie=[...jar.values()].find(c=>c.name===issuer.provider.cookieName('interaction'));assert.ok(interactionCookie);
+ assert.equal(interactionCookie.path,'/oauth');assert.equal(interactionCookie.attrs.get('httponly'),true);assert.equal(interactionCookie.attrs.get('secure'),true);assert.equal(String(interactionCookie.attrs.get('samesite')).toLowerCase(),'lax');
+ for(const route of ['/oauth/github/start','/oauth/github/callback'])assert.match(cookieHeader(jar,ORIGIN+route),/_interaction=/);
+ for(const route of ['/mcp','/healthz','/oauth-other'])assert.doesNotMatch(cookieHeader(jar,ORIGIN+route),/(?:^|; )_interaction=/);
+ response=await getRequest(localPath(response.headers.location,port),{Cookie:jar});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,200);assert.match(response.body,/Doorgaan met GitHub/);
  const uid=response.body.match(/\/oauth\/github\/start\?uid=([^"&]+)/)?.[1];assert.ok(uid);
- response=await getRequest(`http://127.0.0.1:${server.address().port}/oauth/github/start?uid=${uid}`,{Cookie:cookieHeader(jar)});assert.equal(response.status,302);
+ response=await getRequest(`http://127.0.0.1:${server.address().port}/oauth/github/start?uid=${uid}`,{Cookie:jar});assert.equal(response.status,302);
  const githubUrl=new URL(response.headers.location);assert.equal(githubUrl.origin,'https://github.com');const githubState=githubUrl.searchParams.get('state');assert.ok(githubState);
- response=await getRequest(`http://127.0.0.1:${server.address().port}/oauth/github/callback?code=fixture-code&state=${githubState}`,{Cookie:cookieHeader(jar)});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,303);
- response=await getRequest(localPath(response.headers.location,port),{Cookie:cookieHeader(jar)});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,303);
+ response=await getRequest(`http://127.0.0.1:${server.address().port}/oauth/github/callback?code=fixture-code&state=${githubState}`,{Cookie:jar});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,303);
+ response=await getRequest(localPath(response.headers.location,port),{Cookie:jar});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,303);
  const consentUrl=localPath(response.headers.location,port),consentUid=new URL(consentUrl).pathname.split('/').at(-1);
- response=await getRequest(consentUrl,{Cookie:cookieHeader(jar)});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,200);assert.match(response.body,/hostinginformatie lezen/);
+ response=await getRequest(consentUrl,{Cookie:jar});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,200);assert.match(response.body,/hostinginformatie lezen/);
  const csrf=response.body.match(/name="csrf" value="([A-Za-z0-9_-]+)"/)?.[1];assert.ok(csrf);
  const form=new URLSearchParams({csrf,decision:'approve'}).toString();
- response=await postRequest(`http://127.0.0.1:${server.address().port}/oauth/interaction/${consentUid}`,{Cookie:cookieHeader(jar),Origin:ORIGIN,'Content-Type':'application/x-www-form-urlencoded'},form);updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,303,response.body);
- const nextUrl=localPath(response.headers.location,port);response=await getRequest(nextUrl,{Cookie:cookieHeader(jar)});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,303,response.body);
+ response=await postRequest(`http://127.0.0.1:${server.address().port}/oauth/interaction/${consentUid}`,{Cookie:jar,Origin:ORIGIN,'Content-Type':'application/x-www-form-urlencoded'},form);updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,303,response.body);
+ const nextUrl=localPath(response.headers.location,port);response=await getRequest(nextUrl,{Cookie:jar});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,303,response.body);
  const callbackUrl=new URL(response.headers.location);assert.equal(callbackUrl.origin,'https://chatgpt.com');assert.equal(callbackUrl.searchParams.get('state'),'chatgpt-state-fixture');assert.equal(callbackUrl.searchParams.get('iss'),ORIGIN);const code=callbackUrl.searchParams.get('code');assert.ok(code);
  const tokenBody=new URLSearchParams({grant_type:'authorization_code',code,redirect_uri:callback,client_id:OAUTH_CLIENT_ID,code_verifier:verifier,resource:ORIGIN+'/mcp'}).toString();
  response=await postRequest(`http://127.0.0.1:${server.address().port}/token`,{'Content-Type':'application/x-www-form-urlencoded',Accept:'application/json'},tokenBody);assert.equal(response.status,200,response.body);const token=JSON.parse(response.body);assert.equal(token.token_type,'Bearer');assert.ok(token.refresh_token);assert.ok(token.access_token);
