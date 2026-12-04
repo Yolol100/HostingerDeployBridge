@@ -76,3 +76,54 @@ export class HostingerProvider {
     return {status:'PROVIDER_CACHE_CLEAR_ACKNOWLEDGED',site:site.domain,directory:site.relativeRoot,note:'WordPress plugin cache and frontend acceptance must be checked separately.'};
   }
 }
+
+/**
+ * Owner-authorized active Web/Cloud inventory. The same existing Hostinger
+ * credential determines the accessible accounts. This provider cannot issue
+ * provider writes; ScopedStorage keeps its separate explicit order allowlist.
+ * Traverse actual API pagination; never silently stop at an arbitrary total.
+ */
+export class ActiveReadProvider extends HostingerProvider {
+  async call(route,query={},method='GET'){
+    need(method==='GET','READ_ONLY_PROVIDER');
+    return super.call(route,query,method);
+  }
+  async readAll(route,deadline){
+    const result=[];let total=null,seen=0;
+    for(let page=1;;page++){
+      need(Date.now()<deadline,'INVENTORY_DEADLINE');
+      const response=await this.call(route,{page,per_page:100});
+      need(Array.isArray(response?.data)&&response.data.length<=100&&Number.isSafeInteger(response?.meta?.total)&&response.meta.total>=0&&response.meta.current_page===page,'INVALID_ACTIVE_INVENTORY');
+      if(total===null)total=response.meta.total;
+      need(total===response.meta.total,'INVENTORY_CHANGED');
+      seen+=response.data.length;
+      need(seen<=total,'INVALID_ACTIVE_INVENTORY');
+      result.push(...response.data);
+      if(seen===total)return result;
+      need(response.data.length>0,'INCOMPLETE_ACTIVE_INVENTORY');
+    }
+  }
+  async websites({includeInventoryOnly=false}={}){
+    const deadline=Date.now()+25000;
+    const orders=await this.readAll('/orders',deadline),known=new Set(),active=new Set();
+    for(const o of orders){
+      need(Number.isSafeInteger(o?.id)&&o.id>0&&typeof o.status==='string'&&!known.has(o.id),'INVALID_ACTIVE_ORDER_INVENTORY');
+      known.add(o.id);if(o.status==='active')active.add(o.id);
+    }
+    if(active.size===0)return [];
+    const rows=await this.readAll('/websites',deadline),result=[],domains=new Set();
+    for(const w of rows){
+      need(Number.isSafeInteger(w?.order_id)&&w.order_id>0&&known.has(w.order_id),'INVENTORY_SCOPE_MISMATCH');
+      if(!active.has(w.order_id))continue;
+      need(typeof w.is_enabled==='boolean'&&typeof w.domain==='string','INVENTORY_SCOPE_MISMATCH');
+      domain(w.domain);need(!domains.has(w.domain),'AMBIGUOUS_SITE_INVENTORY');domains.add(w.domain);
+      if(!w.is_enabled||typeof w.username!=='string'||typeof w.root_directory!=='string'){
+        if(includeInventoryOnly)result.push({domain:w.domain,order:w.order_id,type:w.website_type??'unknown',inventoryOnly:true,enabled:w.is_enabled});
+        continue;
+      }
+      need(/^[A-Za-z0-9_-]{1,128}$/.test(w.username),'INVALID_ACCOUNT');
+      result.push({domain:w.domain,account:w.username,root:providerRoot(w.root_directory),order:w.order_id,type:w.website_type??'unknown'});
+    }
+    return result;
+  }
+}

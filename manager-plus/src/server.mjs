@@ -1,13 +1,13 @@
 import http from 'node:http';
 import {pathToFileURL} from 'node:url';
 import {need,GateError,obj,domain,relative,filePath,createVerifier,safeUrl} from './security.mjs';
-import {HostingerProvider} from './provider.mjs';
+import {HostingerProvider,ActiveReadProvider} from './provider.mjs';
 import {ScopedStorage,stagingPolicies} from './core.mjs';
 import {BRIDGE_TOOLS} from './bridge-protocol.mjs';
 import {createBridgeVerifier} from './bridge-verifier.mjs';
 import {createOAuthIssuer,oauthConfig} from './oauth-issuer.mjs';
 
-export const VERSION='0.3.5';
+export const VERSION='0.3.6';
 const VERSIONS=['2025-03-26','2025-06-18','2025-11-25'];
 const MODERN_VERSION='2026-07-28';
 const MCP_META='io.modelcontextprotocol/';
@@ -32,7 +32,7 @@ function tool(name,title,description,inputSchema,write=false,destructive=false,e
   return {name,title,description,inputSchema,securitySchemes,annotations:{readOnlyHint:!write,destructiveHint:destructive,idempotentHint:!write,openWorldHint:true},_meta:{securitySchemes,...extra}};
 }
 export const TOOLS=[
- tool('list_websites','Find authorized websites','Search the live Hostinger inventory within explicitly approved hosting orders. Returns up to 250 sites per page, including inventory-only platforms without file access. Use next_offset to continue; use list_subdomains for staging.',object({query:str,offset:{type:'integer',minimum:0,maximum:100000},limit:{type:'integer',minimum:1,maximum:250}},[])),
+ tool('list_websites','Find authorized websites','Search the live Hostinger inventory within explicitly approved hosting orders. Returns up to 250 sites per page, including inventory-only platforms without file access. Use next_offset to continue; use list_subdomains for staging.',object({query:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:250}},[])),
  tool('list_subdomains','Find staging subdomains','List subdomains with independent provider root mappings for an exact parent website.',object({site})),
  tool('resolve_site','Verify the exact target','Resolve a site to its current parent, relative root and allowed capabilities. Never assume a test-looking name authorizes writes.',object({site})),
  tool('list_files','Browse website files','List provider file metadata for an explicit site-relative directory. This is not binary readback.',object({site,directory:rel,offset:{type:'integer',minimum:0}},['site','directory'])),
@@ -55,7 +55,7 @@ export function handler({provider,storage,policies}){
    case 'list_websites':{
     obj(args,[],['query','offset','limit']);const q=args.query??'',offset=args.offset??0,limit=args.limit??250;
     need(typeof q==='string'&&q.length<=150,'INVALID_QUERY');
-    need(Number.isSafeInteger(offset)&&offset>=0&&offset<=100000,'INVALID_OFFSET');
+    need(Number.isSafeInteger(offset)&&offset>=0,'INVALID_OFFSET');
     need(Number.isSafeInteger(limit)&&limit>=1&&limit<=250,'INVALID_LIMIT');
     const all=await provider.websites({includeInventoryOnly:true});
     const matches=all.filter(w=>w.domain.includes(q.toLowerCase())).sort((a,b)=>a.domain<b.domain?-1:a.domain>b.domain?1:0);
@@ -153,22 +153,34 @@ export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oa
  });
  server.keepAliveTimeout=5000;server.maxConnections=100;return server;
 }
+// This release authorizes automatic read discovery only on the existing
+// central deployment, only for its single explicitly allowed GitHub owner.
+// Other deployments and multi-subject configurations retain the explicit
+// order policy. The original policy remains authoritative for every write.
+export function ownerActiveReadScope({mode,publicUrl,ownerCount,override}){
+ need(override===undefined||override==='configured'||override==='all_active','INVALID_READ_ORDER_SCOPE');
+ const eligible=mode==='hostinger-oauth'&&publicUrl==='https://ambient-red-salmon-75.hostingersite.com'&&ownerCount===1;
+ if(override==='all_active')need(eligible,'ACTIVE_READ_SCOPE_NOT_AUTHORIZED');
+ return eligible&&override!=='configured';
+}
 function envJSON(env,key,defaultValue){const raw=env[key];if(raw===undefined)return defaultValue;return JSON.parse(raw);}
 export function configure(env=process.env){
  const publicUrl=env.HMP_PUBLIC_URL;need(typeof publicUrl==='string','PUBLIC_URL_REQUIRED');const u=safeUrl(publicUrl,[new URL(publicUrl).hostname],false);need(u.pathname==='/'&&publicUrl===u.origin,'PUBLIC_URL_MUST_BE_ORIGIN');
  const mode=env.HMP_AUTH_MODE??'standalone';need(['standalone','central-gateway-read-only','hostinger-oauth'].includes(mode),'INVALID_AUTH_MODE');
- const bridge=mode==='central-gateway-read-only',hostingerOAuth=mode==='hostinger-oauth';const issuer=bridge?env.HMP_GATEWAY_ORIGIN:hostingerOAuth?publicUrl:env.HMP_OAUTH_ISSUER;let authentication;
+ const bridge=mode==='central-gateway-read-only',hostingerOAuth=mode==='hostinger-oauth';const issuer=bridge?env.HMP_GATEWAY_ORIGIN:hostingerOAuth?publicUrl:env.HMP_OAUTH_ISSUER;let authentication,ownerCount=0;
  if(bridge){need(env.HMP_ENABLE_LOCAL_WRITES!=='true'&&env.HMP_DURABLE_STATE_CONFIRMED!=='true','CENTRAL_MODE_READ_ONLY');authentication=createBridgeVerifier({issuer,backend:publicUrl,subject:env.HMP_BRIDGE_SUBJECT,kid:env.HMP_BRIDGE_KEY_ID,publicJwk:envJSON(env,'HMP_BRIDGE_PUBLIC_JWK',null)});}
  else if(hostingerOAuth){
-  const c=oauthConfig(env,publicUrl);
+  const c=oauthConfig(env,publicUrl);ownerCount=c.allowedGithubIds.size;
   const jwksUrl=new URL('/jwks',publicUrl).href;
   authentication={authenticate:createVerifier({issuer,audience:c.resource,allowedSubjects:[...c.allowedGithubIds],jwksUrl,fetchJwks:async()=>({keys:[c.publicJwk]})})};
  }
  else{const jwksUrl=env.HMP_OAUTH_JWKS_URL;need(typeof issuer==='string'&&typeof jwksUrl==='string','OAUTH_CONFIGURATION_REQUIRED');authentication={authenticate:createVerifier({issuer,audience:new URL('/mcp',publicUrl).href,allowedSubjects:envJSON(env,'HMP_ALLOWED_SUBJECTS',[]),jwksUrl})};}
- const provider=new HostingerProvider({token:env.HMP_HOSTINGER_API_TOKEN,orders:envJSON(env,'HMP_ALLOWED_ORDERS',[])});
+ const providerOptions={token:env.HMP_HOSTINGER_API_TOKEN,orders:envJSON(env,'HMP_ALLOWED_ORDERS',[])};
+ const provider=new HostingerProvider(providerOptions);
+ const readProvider=ownerActiveReadScope({mode,publicUrl,ownerCount,override:env.HMP_READ_ORDER_SCOPE})?new ActiveReadProvider(providerOptions):provider;
  const policies=stagingPolicies(envJSON(env,'HMP_STAGING_POLICIES',[]));if(bridge)need(policies.size===0,'CENTRAL_MODE_NO_STAGING_POLICIES');const downloadHosts=envJSON(env,'HMP_FILE_DOWNLOAD_HOSTS',[]);need(Array.isArray(downloadHosts)&&downloadHosts.length<=30&&downloadHosts.every(h=>typeof h==='string'&&domain(h)===h),'INVALID_DOWNLOAD_HOSTS');
  const storage=new ScopedStorage({provider,policies,stateDir:env.HMP_PRIVATE_STATE_DIR,enabled:env.HMP_ENABLE_LOCAL_WRITES==='true'&&env.HMP_DURABLE_STATE_CONFIRMED==='true',downloadHosts});
- return {publicUrl,issuer,...authentication,invoke:handler({provider,storage,policies}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{})};
+ return {publicUrl,issuer,...authentication,invoke:handler({provider:readProvider,storage,policies}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{})};
 }
 export function startServer(env=process.env){
  let options;try{options=configure(env);}catch{ // A partially configured service exposes no tools or provider access.
