@@ -7,6 +7,8 @@ import {GateError,need,obj,sha} from './security.mjs';
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const HASH=/^[a-f0-9]{64}$/;
 const TTL=7*24*60*60,MAX_RECORDS=64,MAX_BYTES=2048;
+const slotName=i=>'slot-'+i.toString(16).padStart(2,'0');
+const slotFor=id=>{const i=Number.parseInt(id.slice(0,2),16);need(i<MAX_RECORDS,'INVALID_PRIVATE_STATE_PROBE_ID');return slotName(i)};
 const same=(a,b)=>['dev','ino','mode','uid','gid','nlink','size','mtimeMs'].every(k=>a[k]===b[k]);
 const clock=()=>Math.floor(Date.now()/1000);
 async function syncDir(dir){
@@ -42,23 +44,32 @@ export function createProductionStateProbe({storage,now=clock}){
   const bound=await target(subject,args),t=now();need(Number.isSafeInteger(t),'INVALID_PRIVATE_STATE_PROBE_CLOCK');
   const dirStat=await privateDirectory(begin);
   if(begin){
-   const entries=await fs.readdir(dir);
-   need(entries.length<MAX_RECORDS&&entries.every(v=>UUID.test(v)),'PRIVATE_STATE_PROBE_CAPACITY_REQUIRES_REVIEW');
-   const id=randomUUID(),record={schema:1,id,...bound,instance,created_at:t},data=Buffer.from(JSON.stringify(record)),file=path.join(dir,id);
-   const h=await fs.open(file,FC.O_CREAT|FC.O_EXCL|FC.O_WRONLY|FC.O_NOFOLLOW,0o600);
-   try{checkRecord(await h.stat(),dirStat);await h.writeFile(data);await h.sync();checkRecord(await h.stat(),dirStat)}
-   catch{throw new GateError('PRIVATE_STATE_PROBE_WRITE_UNCERTAIN')}
-   finally{await h.close()}
-   await syncDir(dir);
-   return {status:'PRIVATE_STATE_MARKER_CREATED',probe_id:id,probe_sha256:sha(data),different_worker_instance:false,persistence_observed:false,website_changed:false,write_access_verified:false,replica_sharing_verified:false};
+   const entries=await fs.readdir(dir),slots=Array.from({length:MAX_RECORDS},(_,i)=>slotName(i));
+   need(entries.every(v=>slots.includes(v)),'UNEXPECTED_PRIVATE_STATE_PROBE_ENTRY');
+   // Exactly 64 possible files, even across concurrent processes. An incomplete
+   // write retains its occupied slot for operator review; never overwrite it.
+   for(let i=0;i<MAX_RECORDS;i++){
+    const name=slots[i];if(entries.includes(name))continue;
+    const id=name.slice(-2)+randomUUID().slice(2),file=path.join(dir,name);
+    const record={schema:1,id,...bound,instance,created_at:t},data=Buffer.from(JSON.stringify(record));
+    let h;try{h=await fs.open(file,FC.O_CREAT|FC.O_EXCL|FC.O_WRONLY|FC.O_NOFOLLOW,0o600)}
+    catch(e){if(e.code==='EEXIST')continue;throw e}
+    try{checkRecord(await h.stat(),dirStat);await h.writeFile(data);await h.sync();checkRecord(await h.stat(),dirStat)}
+    catch{throw new GateError('PRIVATE_STATE_PROBE_WRITE_UNCERTAIN')}
+    finally{await h.close()}
+    await syncDir(dir);
+    return {status:'PRIVATE_STATE_MARKER_CREATED',probe_id:id,probe_sha256:sha(data),different_worker_instance:false,persistence_observed:false,website_changed:false,write_access_verified:false,replica_sharing_verified:false};
+   }
+   throw new GateError('PRIVATE_STATE_PROBE_CAPACITY_REQUIRES_REVIEW');
   }
-  let h;try{h=await fs.open(path.join(dir,args.probe_id),FC.O_RDONLY|FC.O_NOFOLLOW)}catch(e){if(e.code==='ENOENT')throw new GateError('PRIVATE_STATE_PROBE_NOT_FOUND');throw e}
+  const file=path.join(dir,slotFor(args.probe_id));
+  let h;try{h=await fs.open(file,FC.O_RDONLY|FC.O_NOFOLLOW)}catch(e){if(e.code==='ENOENT')throw new GateError('PRIVATE_STATE_PROBE_NOT_FOUND');throw e}
   let data;
   try{
    const st=await h.stat();checkRecord(st,dirStat);
    data=Buffer.alloc(st.size+1);let n=0;
    while(n<data.length){const r=await h.read(data,n,data.length-n,n);if(!r.bytesRead)break;n+=r.bytesRead}
-   need(n===st.size&&same(st,await h.stat())&&same(st,await fs.lstat(path.join(dir,args.probe_id))),'PRIVATE_STATE_PROBE_RECORD_CHANGED');
+   need(n===st.size&&same(st,await h.stat())&&same(st,await fs.lstat(file)),'PRIVATE_STATE_PROBE_RECORD_CHANGED');
    data=data.subarray(0,n);
   }finally{await h.close()}
   need(sha(data)===args.probe_sha256,'PRIVATE_STATE_PROBE_DIGEST_MISMATCH');

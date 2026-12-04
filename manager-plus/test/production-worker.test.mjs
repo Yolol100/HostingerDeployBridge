@@ -9,6 +9,7 @@ import {generateKeyPairSync} from 'node:crypto';
 import {ProductionInventoryProvider} from '../src/production-provider.mjs';
 import {productionPolicies} from '../src/production-storage.mjs';
 import {configureProductionWorker} from '../src/production-worker.mjs';
+import {createProductionStateProbe} from '../src/production-state-probe.mjs';
 import {createProductionTransport} from '../src/production-transport.mjs';
 import {sha,GateError} from '../src/security.mjs';
 const SITE='fixture.example.test',PARENT='example.test',ACCOUNT='fixture',ORDER=17,SUB='123456';
@@ -68,7 +69,7 @@ test('configured preflight worker uses real signed HTTP boundary and refuses all
  assert.equal(observed.different_worker_instance,true);assert.equal(observed.persistence_observed,true);
  assert.equal(observed.replica_sharing_verified,false);assert.equal(observed.write_access_verified,false);assert.equal(observed.website_changed,false);
  assert.equal(await fs.readFile(file,'utf8'),'fixture baseline');
- const recordPath=path.join(stateDir,'worker-state-probes',marker.probe_id);
+ const recordPath=path.join(stateDir,'worker-state-probes','slot-'+marker.probe_id.slice(0,2));
  assert.equal((await fs.stat(recordPath)).mode&0o777,0o600);
  await fs.chmod(recordPath,0o644);
  await denied(client('production_state_probe_verify',probeArgs,actor),'UNSAFE_PRIVATE_STATE_PROBE_RECORD');
@@ -80,4 +81,23 @@ test('configured preflight worker uses real signed HTTP boundary and refuses all
  await denied(client('production_apply_file_plan',{site:SITE,path:rel,plan_id:'9f9b9f90-1111-4111-8111-111111111111',approval_sha256:'a'.repeat(64),receipt:'fixture'},actor),'WORKER_PREFLIGHT_ONLY');
  assert.equal(await fs.readFile(file,'utf8'),'fixture baseline');
  assert.throws(()=>configureProductionWorker({env:{...env,HMP_WORKER_DURABLE_STATE_CONFIRMED:'false'},providerRequest}),/WORKER_DURABLE_STATE_REQUIRED/);
+});
+
+test('private state probe strictly bounds concurrent marker creation and preserves uncertainty',async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'hmp-state-probe-cap-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));await fs.chmod(root,0o700);
+ const storage={stateDir:root,privateState:()=>fs.lstat(root),scope:async()=>({identity:'b'.repeat(64)}),preflight:async()=>({local_access_checks_passed:true,website_changed:false,write_access_verified:false})};
+ const a=createProductionStateProbe({storage,now:()=>now}),b=createProductionStateProbe({storage,now:()=>now}),args={site:SITE,path:'assets/canary.txt'};
+ // Leave two slots available, then race three worker instances across them.
+ const dir=path.join(root,'worker-state-probes');await fs.mkdir(dir,{mode:0o700});
+ for(let i=0;i<62;i++)await fs.writeFile(path.join(dir,'slot-'+i.toString(16).padStart(2,'0')),'retained marker',{mode:0o600});
+ const results=await Promise.allSettled([a,b,a].map(fn=>fn('production_state_probe_begin',args,SUB)));
+ const ok=results.filter(v=>v.status==='fulfilled'),failed=results.filter(v=>v.status==='rejected');
+ assert.equal(ok.length,2);assert.equal(failed.length,1);assert.equal(failed[0].reason.code,'PRIVATE_STATE_PROBE_CAPACITY_REQUIRES_REVIEW');
+ assert.equal((await fs.readdir(dir)).length,64);
+ assert.notEqual(ok[0].value.probe_id,ok[1].value.probe_id);
+ const marker=ok[0].value,exact={...args,probe_id:marker.probe_id,probe_sha256:marker.probe_sha256};
+ await denied(b('production_state_probe_verify',exact,'wrong-owner'),'PRIVATE_STATE_PROBE_TARGET_MISMATCH');
+ const expired=createProductionStateProbe({storage,now:()=>now+7*86400+1});
+ await denied(expired('production_state_probe_verify',exact,SUB),'PRIVATE_STATE_PROBE_EXPIRED_OR_INVALID');
+ assert.equal(await fs.readFile(path.join(dir,'slot-00'),'utf8'),'retained marker');
 });
