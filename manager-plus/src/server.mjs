@@ -7,6 +7,7 @@ import {BRIDGE_TOOLS} from './bridge-protocol.mjs';
 import {createBridgeVerifier} from './bridge-verifier.mjs';
 import {createOAuthIssuer,oauthConfig} from './oauth-issuer.mjs';
 import {configureOfficialReadBridge} from './official-engine.mjs';
+import {configureProductionFeatures,PRODUCTION_FILE_TOOLS,OFFICIAL_WRITE_TOOLS} from './production-mcp.mjs';
 
 export const VERSION='0.3.2';
 const VERSIONS=['2025-03-26','2025-06-18','2025-11-25'];
@@ -43,11 +44,13 @@ export const OFFICIAL_TOOLS=[
  tool('official_site_read','Read approved WordPress hosting configuration','Use a reviewed read action for the exact WordPress site. Never accept an account, order, installation ID or arbitrary upstream operation from the caller. Some outputs are summaries. directory/offset only for file inventory; page only for database inventory.',object({site,action:{type:'string',enum:['wordpress_installations_list_core_updates','wordpress_litespeed_cache','wordpress_ai_options','wordpress_recommended_plugins','wordpress_suggested_plugins','wordpress_available_themes','wordpress_maintenance','wordpress_object_cache','hosting_php_configuration','hosting_redirects_summary','hosting_git_summary','hosting_databases_inventory','hosting_plan_summary','hosting_datacenters','dns_records','domains_registration','domains_renewal','hosting_files_inventory']},directory:rel,offset:{type:'integer',minimum:0},page:{type:'integer',minimum:1,maximum:100}},['site','action']))
 ];
 function result(data){return {content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data};}
-export function handler({provider,storage,policies,official}){
+export function handler({provider,storage,policies,official,productionFiles,officialWrites=false}){
+ const catalog=[...TOOLS,...(official?OFFICIAL_TOOLS:[]),...(productionFiles?PRODUCTION_FILE_TOOLS:[]),...(official&&officialWrites?OFFICIAL_WRITE_TOOLS:[])];
  return async function call(name,args,actor){
-  const desc=[...TOOLS,...(official?OFFICIAL_TOOLS:[])].find(t=>t.name===name);need(desc,'UNKNOWN_TOOL');
-  need(actor?.scopes?.has('hosting:read'),'INSUFFICIENT_SCOPE');if(!desc.annotations.readOnlyHint)need(actor.scopes.has('hosting:stage'),'INSUFFICIENT_SCOPE');
-  if(official&&OFFICIAL_TOOLS.some(t=>t.name===name))return official(name,args,actor);
+  const desc=catalog.find(t=>t.name===name);need(desc,'UNKNOWN_TOOL');
+  need(desc.securitySchemes[0].scopes.every(scope=>actor?.scopes?.has(scope)),'INSUFFICIENT_SCOPE');
+  if(productionFiles&&PRODUCTION_FILE_TOOLS.some(t=>t.name===name))return productionFiles(name,args,actor);
+  if(official&&(OFFICIAL_TOOLS.some(t=>t.name===name)||officialWrites&&OFFICIAL_WRITE_TOOLS.some(t=>t.name===name)))return official(name,args,actor);
   switch(name){
    case 'list_websites':{obj(args,[],['query']);const q=args.query??'';need(typeof q==='string'&&q.length<=150,'INVALID_QUERY');const all=await provider.websites();const matches=all.filter(w=>w.domain.includes(q.toLowerCase()));return {matches:matches.slice(0,100).map(w=>({site:w.domain,type:w.type,environment:'primary_or_unclassified'})),total:matches.length,truncated:matches.length>100};}
    case 'list_subdomains':{obj(args,['site']);const w=await provider.resolve(domain(args.site));need(w.parent===w.domain,'PARENT_WEBSITE_REQUIRED');return {site:w.domain,subdomains:(await provider.subdomains(w)).map(s=>({site:s.domain,relative_root:s.relativeRoot,environment:policies.has(s.domain)?'configured_staging_candidate':'unclassified'}))};}
@@ -70,7 +73,7 @@ const MAX_BODY=256*1024;
 const HEADERS={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
 function send(res,status,value=null,extra={}){const b=value===null?null:JSON.stringify(value);res.writeHead(status,{...HEADERS,...extra,...(b===null?{}:{'Content-Type':'application/json; charset=utf-8','Content-Length':Buffer.byteLength(b)})});res.end(b??undefined);}
 async function body(req){let total=0;const chunks=[];const advertised=req.headers['content-length'];need(advertised===undefined||/^\d+$/.test(advertised)&&Number(advertised)<=MAX_BODY,'BODY_TOO_LARGE');for await(const c of req){total+=c.length;need(total<=MAX_BODY,'BODY_TOO_LARGE');chunks.push(c);}const raw=Buffer.concat(chunks);try{return {message:JSON.parse(raw),raw};}catch{throw new GateError('INVALID_JSON');}}
-export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oauthHandler,allowedOrigins=['https://chatgpt.com'],acceptedHosts=[],toolCatalog=TOOLS,validateMessage,protectedMetadata=true}){
+export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oauthHandler,allowedOrigins=['https://chatgpt.com'],acceptedHosts=[],toolCatalog=TOOLS,validateMessage,protectedMetadata=true,supportedScopes=['hosting:read','hosting:stage']}){
  const resource=new URL('/mcp',publicUrl).href,metadata=new URL('/.well-known/oauth-protected-resource/mcp',publicUrl).href;
  const host=new URL(publicUrl).host;const hosts=new Set([host,...acceptedHosts]);const origins=new Set([...allowedOrigins,new URL(publicUrl).origin]);let active=0;
  const server=http.createServer({maxHeaderSize:32768,requestTimeout:30000,headersTimeout:10000},async(req,res)=>{
@@ -78,7 +81,7 @@ export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oa
    if(!hosts.has(req.headers.host)||req.headers.origin!==undefined&&!origins.has(req.headers.origin))return send(res,403,{error:'INVALID_HOST_OR_ORIGIN'});
    if(req.url==='/healthz'&&req.method==='GET')return send(res,ready?200:503,{service:'Hostinger Manager Plus',version:VERSION,status:ready?'configured':'setup_required'});
    if((req.url==='/.well-known/oauth-protected-resource/mcp'||req.url==='/.well-known/oauth-protected-resource')&&req.method==='GET'){
-    if(!ready)return send(res,503,{error:'SETUP_REQUIRED'});if(!protectedMetadata)return send(res,404,{error:'NOT_FOUND'});return send(res,200,{resource,authorization_servers:[issuer],scopes_supported:['hosting:read','hosting:stage'],bearer_methods_supported:['header'],resource_name:'Hostinger Manager Plus'});
+    if(!ready)return send(res,503,{error:'SETUP_REQUIRED'});if(!protectedMetadata)return send(res,404,{error:'NOT_FOUND'});return send(res,200,{resource,authorization_servers:[issuer],scopes_supported:supportedScopes,bearer_methods_supported:['header'],resource_name:'Hostinger Manager Plus'});
    }
    if(req.url!=='/mcp'&&oauthHandler){await oauthHandler(req,res);return;}
    if(req.url!=='/mcp')return send(res,404,{error:'NOT_FOUND'});
@@ -95,12 +98,12 @@ export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oa
     const id=msg.id;const reply=r=>send(res,200,{jsonrpc:'2.0',id,result:r});const error=(code,message)=>send(res,200,{jsonrpc:'2.0',id:id??null,error:{code,message}});
     if(id===undefined){if(msg.method.startsWith('notifications/'))return send(res,202);return send(res,400,{error:'REQUEST_ID_REQUIRED'});}
     switch(msg.method){
-     case 'initialize':{const p=msg.params?.protocolVersion;return reply({protocolVersion:VERSIONS.includes(p)?p:VERSIONS.at(-1),capabilities:{tools:{listChanged:false}},serverInfo:{name:'hostinger-manager-plus',version:VERSION},instructions:'Resolve exact authorized sites first. Never use the wrong environment. File uploads are staged privately, then explicitly approved. Provider previews are not backups. No production file writes.'});}
+     case 'initialize':{const p=msg.params?.protocolVersion;return reply({protocolVersion:VERSIONS.includes(p)?p:VERSIONS.at(-1),capabilities:{tools:{listChanged:false}},serverInfo:{name:'hostinger-manager-plus',version:VERSION},instructions:'Resolve exact authorized sites first. Never use the wrong environment. File uploads are staged privately, then explicitly approved. Provider previews are not backups. '+(supportedScopes.includes('hosting:production')?'Production actions require a separate production scope, verified runtime, and independent exact-plan approval.':'No production file writes.')});}
      case 'ping':return reply({});
      case 'tools/list':return reply({tools:toolCatalog});
      case 'tools/call':{
       try{const p=msg.params;need(p&&typeof p.name==='string','INVALID_TOOL_CALL');need(toolCatalog.some(t=>t.name===p.name),'UNKNOWN_OR_DISABLED_TOOL');const data=await invoke(p.name,p.arguments??{},actor);return reply(result(data));}
-      catch(e){if(e.code==='INSUFFICIENT_SCOPE')return send(res,403,{error:'INSUFFICIENT_SCOPE'},{'WWW-Authenticate':'Bearer resource_metadata="'+metadata+'", scope="hosting:read hosting:stage", error="insufficient_scope"'});const reason=e instanceof GateError?e.code:'UNVERIFIED_OPERATION_FAILED';return reply({...result({status:'BLOCKED_OR_FAILED',reason}),isError:true});}
+      catch(e){if(e.code==='INSUFFICIENT_SCOPE'){const required=toolCatalog.find(t=>t.name===msg.params?.name)?.securitySchemes?.[0]?.scopes??['hosting:read'];return send(res,403,{error:'INSUFFICIENT_SCOPE'},{'WWW-Authenticate':'Bearer resource_metadata="'+metadata+'", scope="'+required.join(' ')+'", error="insufficient_scope"'});}const reason=e instanceof GateError?e.code:'UNVERIFIED_OPERATION_FAILED';return reply({...result({status:'BLOCKED_OR_FAILED',reason}),isError:true});}
      }
      default:return error(-32601,'Method not found');
     }
@@ -113,10 +116,10 @@ function envJSON(env,key,defaultValue){const raw=env[key];if(raw===undefined)ret
 export function configure(env=process.env){
  const publicUrl=env.HMP_PUBLIC_URL;need(typeof publicUrl==='string','PUBLIC_URL_REQUIRED');const u=safeUrl(publicUrl,[new URL(publicUrl).hostname],false);need(u.pathname==='/'&&publicUrl===u.origin,'PUBLIC_URL_MUST_BE_ORIGIN');
  const mode=env.HMP_AUTH_MODE??'standalone';need(['standalone','central-gateway-read-only','hostinger-oauth'].includes(mode),'INVALID_AUTH_MODE');
- const bridge=mode==='central-gateway-read-only',hostingerOAuth=mode==='hostinger-oauth';const issuer=bridge?env.HMP_GATEWAY_ORIGIN:hostingerOAuth?publicUrl:env.HMP_OAUTH_ISSUER;let authentication;
+ const bridge=mode==='central-gateway-read-only',hostingerOAuth=mode==='hostinger-oauth';const issuer=bridge?env.HMP_GATEWAY_ORIGIN:hostingerOAuth?publicUrl:env.HMP_OAUTH_ISSUER;let authentication,oauthSettings;
  if(bridge){need(env.HMP_ENABLE_LOCAL_WRITES!=='true'&&env.HMP_DURABLE_STATE_CONFIRMED!=='true','CENTRAL_MODE_READ_ONLY');authentication=createBridgeVerifier({issuer,backend:publicUrl,subject:env.HMP_BRIDGE_SUBJECT,kid:env.HMP_BRIDGE_KEY_ID,publicJwk:envJSON(env,'HMP_BRIDGE_PUBLIC_JWK',null)});}
  else if(hostingerOAuth){
-  const c=oauthConfig(env,publicUrl);
+  const c=oauthSettings=oauthConfig(env,publicUrl);
   const jwksUrl=new URL('/jwks',publicUrl).href;
   authentication={authenticate:createVerifier({issuer,audience:c.resource,allowedSubjects:[...c.allowedGithubIds],jwksUrl,fetchJwks:async()=>({keys:[c.publicJwk]})})};
  }
@@ -126,8 +129,11 @@ export function configure(env=process.env){
  const storage=new ScopedStorage({provider,policies,stateDir:env.HMP_PRIVATE_STATE_DIR,enabled:env.HMP_ENABLE_LOCAL_WRITES==='true'&&env.HMP_DURABLE_STATE_CONFIRMED==='true',downloadHosts});
  const enableOfficial=env.HMP_OFFICIAL_READ_ENABLED==='true';
  if(enableOfficial)need(hostingerOAuth,'OFFICIAL_DIRECT_OAUTH_REQUIRED');
- const official=enableOfficial?configureOfficialReadBridge({token:env.HMP_HOSTINGER_API_TOKEN,orders:provider.orders}):undefined;
- return {publicUrl,issuer,...authentication,invoke:handler({provider,storage,policies,official}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:official?{toolCatalog:[...TOOLS,...OFFICIAL_TOOLS]}:{})};
+ const production=configureProductionFeatures({env,publicUrl,hostingerOAuth,oauth:oauthSettings,provider,officialEnabled:enableOfficial});
+ const official=enableOfficial?configureOfficialReadBridge({token:env.HMP_HOSTINGER_API_TOKEN,orders:provider.orders,writeOptions:production.writeOptions??undefined}):undefined;
+ const toolCatalog=bridge?TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)):[...TOOLS,...(official?OFFICIAL_TOOLS:[]),...production.tools];
+ const supportedScopes=['hosting:read','hosting:stage',...(production.scopeEnabled?['hosting:production']:[])];
+ return {publicUrl,issuer,...authentication,invoke:handler({provider,storage,policies,official,productionFiles:production.files,officialWrites:Boolean(production.writeOptions)}),ready:true,oauthEnabled:hostingerOAuth,toolCatalog,supportedScopes,...(bridge?{protectedMetadata:false}:{})};
 }
 export function startServer(env=process.env){
  let options;try{options=configure(env);}catch{ // A partially configured service exposes no tools or provider access.

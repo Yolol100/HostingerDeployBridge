@@ -40,7 +40,10 @@ existing deployment until all acceptance criteria are independently met.
   baseline and plan digest, a separate signed owner receipt, and one-time
   plan consumption. Queued operations are not reported as successful changes;
   readback or acknowledgement-only status is explicit. The candidate write
-  gate is not registered in the deployed MCP catalog or OAuth issuer.
+  gate is available in the development MCP server only with explicit feature
+  configuration, a site/subject registry, separate production OAuth scope,
+  separate public approval key and durable state. No production deployment
+  or configuration has been enabled.
   All other operations remain denied until explicit authorization, validation
   and response handling are implemented. Generic writes are not exposed.
 
@@ -59,8 +62,8 @@ an atomic filesystem transaction: interruption retains the recovery journal
 and site lock. Directories are removed only if empty; recursive removal is not
 supported. Existing staging policies do not acquire new privileges.
 
-The production storage is deliberately not yet registered as a remote MCP
-tool and is not deployed. A candidate production dispatcher requires a separate
+The production storage has an opt-in MCP tool catalog and fixed remote worker
+routing in the development candidate, but is not deployed. A candidate production dispatcher requires a separate
 hosting:production authorization, actual runtime verification and an independent
 short-lived signed owner approval tied to the exact plan and operation. The
 owner-approval signer is not yet connected. The candidate service-to-service
@@ -95,3 +98,17 @@ Use `npm ci --ignore-scripts`, `npm run build` and `npm test` for the
 candidate's controlled test environment. Fixture tests and package metadata
 are not proof of production access. Keep all secrets and customer-specific
 runtime evidence out of the repository.
+
+## Disabled-by-default production configuration
+
+- Direct OAuth mode only. Both HMP_PRODUCTION_AUTH_ENABLED and at least one of
+  HMP_PRODUCTION_FILES_ENABLED or HMP_OFFICIAL_WRITE_ENABLED must be true.
+- File transport: HMP_PRODUCTION_ROUTES (exact site, HTTPS endpoint, subjects),
+  HMP_WORKER_SIGNING_PRIVATE_JWK and HMP_WORKER_SIGNING_KEY_ID.
+- Official writes: HMP_OFFICIAL_READ_ENABLED, HMP_OFFICIAL_WRITE_SITES (site,
+  subjects), HMP_OFFICIAL_APPROVAL_ISSUER, HMP_OFFICIAL_APPROVAL_PUBLIC_JWK,
+  HMP_OFFICIAL_APPROVAL_KEY_ID, HMP_OFFICIAL_APPROVAL_STATE_DIR and
+  HMP_DURABLE_STATE_CONFIRMED. Subject IDs must be within the OAuth allowlist.
+- New production consent is required. Old staging tokens cannot invoke these
+  actions. No signer or worker secrets should be committed. Configuration is
+  not evidence of worker ownership, a verified lease, or a valid live receipt.

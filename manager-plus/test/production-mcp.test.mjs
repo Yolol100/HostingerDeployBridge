@@ -1,0 +1,51 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import {once} from 'node:events';
+import {generateKeyPairSync} from 'node:crypto';
+import {configure,createServer,handler,TOOLS} from '../src/server.mjs';
+import {PRODUCTION_FILE_TOOLS,OFFICIAL_WRITE_TOOLS} from '../src/production-mcp.mjs';
+import {GateError} from '../src/security.mjs';
+const origin='https://manager.example.test',site='fixture.example.test';
+const key=()=>generateKeyPairSync('rsa',{modulusLength:2048});
+const login=key(),worker=key(),approval=key();
+const env={HMP_PUBLIC_URL:origin,HMP_AUTH_MODE:'hostinger-oauth',HMP_OAUTH_GITHUB_CLIENT_ID:'fixture',HMP_OAUTH_GITHUB_CLIENT_SECRET:'fixture',HMP_OAUTH_COOKIE_KEY:'x'.repeat(48),HMP_OAUTH_SIGNING_PRIVATE_JWK:JSON.stringify(login.privateKey.export({format:'jwk'})),HMP_ALLOWED_GITHUB_IDS:'[123456]',HMP_HOSTINGER_API_TOKEN:'synthetic-fixture-provider-token',HMP_ALLOWED_ORDERS:'[17]'};
+const route={site,endpoint:'https://worker.example.test/v1/production',subjects:['123456']};
+const filesEnv={...env,HMP_PRODUCTION_AUTH_ENABLED:'true',HMP_PRODUCTION_FILES_ENABLED:'true',HMP_PRODUCTION_ROUTES:JSON.stringify([route]),HMP_WORKER_SIGNING_PRIVATE_JWK:JSON.stringify(worker.privateKey.export({format:'jwk'})),HMP_WORKER_SIGNING_KEY_ID:'fixture'};
+const writeEnv={...env,HMP_PRODUCTION_AUTH_ENABLED:'true',HMP_OFFICIAL_READ_ENABLED:'true',HMP_OFFICIAL_WRITE_ENABLED:'true',HMP_OFFICIAL_WRITE_SITES:JSON.stringify([{site,subjects:['123456']}]),HMP_DURABLE_STATE_CONFIRMED:'true',HMP_OFFICIAL_APPROVAL_STATE_DIR:'/home/fixture/private-state',HMP_OFFICIAL_APPROVAL_ISSUER:'https://approval.example.test/',HMP_OFFICIAL_APPROVAL_PUBLIC_JWK:JSON.stringify(approval.publicKey.export({format:'jwk'})),HMP_OFFICIAL_APPROVAL_KEY_ID:'fixture'};
+const scopes=values=>({subject:'123456',scopes:new Set(values)});
+const stage=scopes(['hosting:read','hosting:stage']),production=scopes(['hosting:read','hosting:production']);
+const denied=(p,code)=>assert.rejects(p,e=>e instanceof GateError&&e.code===code);
+test('production tools are opt-in, use their own OAuth scope and retain legacy catalog',()=>{
+ const base=configure(env);assert.equal(base.toolCatalog.length,TOOLS.length);assert.ok(!base.supportedScopes.includes('hosting:production'));
+ const files=configure(filesEnv);assert.equal(files.toolCatalog.length,TOOLS.length+PRODUCTION_FILE_TOOLS.length);assert.ok(files.supportedScopes.includes('hosting:production'));
+ const writes=configure(writeEnv);assert.ok(writes.toolCatalog.some(t=>t.name==='official_apply_site_change'));assert.ok(!writes.toolCatalog.some(t=>t.name==='production_apply_file_plan'));
+ for(const t of [...PRODUCTION_FILE_TOOLS,...OFFICIAL_WRITE_TOOLS])assert.deepEqual(t.securitySchemes[0].scopes,['hosting:read','hosting:production']);
+ for(const change of [{...env,HMP_PRODUCTION_AUTH_ENABLED:'true'},{...filesEnv,HMP_PRODUCTION_AUTH_ENABLED:'false'},{...filesEnv,HMP_AUTH_MODE:'central-gateway-read-only'},{...filesEnv,HMP_PRODUCTION_ROUTES:JSON.stringify([{...route,subjects:['999999']}])},{...filesEnv,HMP_WORKER_SIGNING_PRIVATE_JWK:env.HMP_OAUTH_SIGNING_PRIVATE_JWK},{...writeEnv,HMP_DURABLE_STATE_CONFIRMED:'false'},{...writeEnv,HMP_OFFICIAL_APPROVAL_PUBLIC_JWK:JSON.stringify(login.publicKey.export({format:'jwk'}))}])assert.throws(()=>configure(change));
+});
+test('existing staging authority cannot invoke production tools and production authority does not grant staging writes',async()=>{
+ const calls=[];
+ const call=handler({provider:{},storage:{},policies:new Map(),official:async(...args)=>{calls.push(args);return {fixture:true}},productionFiles:async(...args)=>{calls.push(args);return {fixture:true}},officialWrites:true});
+ await denied(call('production_preflight',{site,path:'assets/test.txt'},stage),'INSUFFICIENT_SCOPE');
+ await denied(call('official_apply_site_change',{},stage),'INSUFFICIENT_SCOPE');
+ await denied(call('prepare_attachment',{},production),'INSUFFICIENT_SCOPE');
+ assert.equal(calls.length,0);
+ assert.deepEqual(await call('production_preflight',{site,path:'assets/test.txt'},production),{fixture:true});
+ assert.deepEqual(await call('official_prepare_site_change',{},production),{fixture:true});
+ assert.equal(calls.length,2);
+ await denied(handler({provider:{},storage:{},policies:new Map()})('production_preflight',{},production),'UNKNOWN_TOOL');
+});
+test('MCP discovery and insufficient-scope responses identify the precise production scope',async t=>{
+ const call=handler({provider:{},storage:{},policies:new Map(),productionFiles:async()=>({fixture:true})});
+ const s=createServer({publicUrl:origin,issuer:origin,authenticate:async header=>header==='Bearer production'?production:stage,invoke:call,toolCatalog:[...TOOLS,...PRODUCTION_FILE_TOOLS],supportedScopes:['hosting:read','hosting:stage','hosting:production']});
+ s.listen(0,'127.0.0.1');await once(s,'listening');t.after(()=>new Promise(resolve=>s.close(resolve)));
+ async function request(path,method,headers,body){return new Promise((resolve,reject)=>{const r=http.request({hostname:'127.0.0.1',port:s.address().port,path,method,headers:{Host:'manager.example.test',...headers}},res=>{const chunks=[];res.on('data',c=>chunks.push(c));res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,data:JSON.parse(Buffer.concat(chunks))}));});r.on('error',reject);r.end(body);});}
+ const meta=await request('/.well-known/oauth-protected-resource/mcp','GET',{},undefined);
+ assert.ok(meta.data.scopes_supported.includes('hosting:production'));
+ const payload=JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'production_preflight',arguments:{site,path:'assets/test.txt'}}});
+ const headers={'Content-Type':'application/json',Accept:'application/json, text/event-stream',Authorization:'Bearer stage'};
+ const blocked=await request('/mcp','POST',headers,payload);
+ assert.equal(blocked.status,403);assert.match(blocked.headers['www-authenticate'],/scope="hosting:read hosting:production"/);
+ const allowed=await request('/mcp','POST',{...headers,Authorization:'Bearer production'},payload);
+ assert.equal(allowed.status,200);assert.deepEqual(allowed.data.result.structuredContent,{fixture:true});
+});

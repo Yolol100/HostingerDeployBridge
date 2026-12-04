@@ -167,7 +167,7 @@ export function createOfficialReadBridge({ operations, searchOperations, invoke,
       return { name: label(row.name), title: typeof row.title === 'string' && row.title.length ? label(row.title) : null, version: label(row.version, 128), status: label(row.status, 64), update_reported: row.update === undefined || row.update === null ? null : Boolean(row.update), reported_vulnerabilities: vulnerabilityCount(row.vulnerabilities) };
     });
   };
-  const writeGate=writeOptions?createOfficialSiteChangeGate({operations,run,resolveSite:exactSite,resolveInstallation:exactInstallation,authorizeApproval:writeOptions.authorizeApproval,now:writeOptions.now}):null;
+  const writeGate=writeOptions?createOfficialSiteChangeGate({operations,run,resolveSite:exactSite,resolveInstallation:exactInstallation,authorizeApproval:writeOptions.authorizeApproval,authorizeSite:writeOptions.authorizeSite,now:writeOptions.now}):null;
   return async function call(name, args, actor) {
     scopes(actor);
     if(['official_prepare_site_change','official_apply_site_change','official_inspect_site_change'].includes(name)){
@@ -296,7 +296,7 @@ export function createOfficialRuntimeBridge({runtime,orders,makeTransport,writeO
   };
 }
 
-export function configureOfficialReadBridge({token,orders}){
+export function configureOfficialReadBridge({token,orders,writeOptions}){
   check(Number(process.versions.node.split('.')[0])>=24,'OFFICIAL_NODE_24_REQUIRED');
   check(typeof token==='string'&&token.length>=16&&token.length<=8192&&!/[\r\n]/.test(token),'MISSING_HOSTINGER_TOKEN');
   // Preserve startup's fail-closed package version check.
@@ -306,7 +306,7 @@ export function configureOfficialReadBridge({token,orders}){
   return async function call(name,args,actor){
     scopes(actor);
     const runtime=await loadOfficialRuntime();
-    const bridge=createOfficialRuntimeBridge({runtime,orders,makeTransport:()=>new runtime.StdioClientTransport({
+    const bridge=createOfficialRuntimeBridge({runtime,orders,writeOptions,makeTransport:()=>new runtime.StdioClientTransport({
       command:process.execPath,args:[runtime.entry,'--stdio'],
       env:{HOSTINGER_API_TOKEN:token,DEBUG:'false',API_BASE_URL:'https://developers.hostinger.com'},
       stderr:'ignore'

@@ -43,7 +43,7 @@ function fixture({pending=false,fail=false,writeEnabled=true}={}){
   }
   return {content:[{type:'text',text:JSON.stringify(result)}]};
  };
- const bridge=createOfficialReadBridge({operations:ops,searchOperations:runtime.searchOperations,invoke,orders:[order],...(writeEnabled?{writeOptions:{authorizeApproval:auth,now:()=>now}}:{})});
+ const bridge=createOfficialReadBridge({operations:ops,searchOperations:runtime.searchOperations,invoke,orders:[order],...(writeEnabled?{writeOptions:{authorizeApproval:auth,authorizeSite:({site:target,subject})=>target===site&&subject===sub,now:()=>now}}:{})});
  const prepare=(action,input)=>bridge('official_prepare_site_change',{site,action,input},actor);
  const apply=(p,receipt=approve(p.plan))=>bridge('official_apply_site_change',{plan:p.plan,approval_sha256:p.approval_sha256,receipt},actor);
  const inspect=p=>bridge('official_inspect_site_change',{plan:p.plan,approval_sha256:p.approval_sha256},actor);
@@ -104,4 +104,10 @@ test('cache purge remains acknowledgement only and uncertain failures cannot be 
  await denied(g.apply(q),'OFFICIAL_CHANGE_UNCERTAIN_INSPECT_PLAN_DO_NOT_RETRY');
  await denied(g.apply(q),'OFFICIAL_PLAN_REPLAY_OR_STORAGE_FAILURE');
  assert.equal(g.calls.filter(x=>x.operation==='wordpress_maintenance_toggle').length,1);
+});
+
+test('production official site authorization is independent of the broader read inventory',async()=>{
+ const f=fixture();
+ await denied(f.bridge('official_prepare_site_change',{site:'other.example.test',action:'maintenance',input:{enabled:true}},actor),'OFFICIAL_WRITE_SITE_NOT_AUTHORIZED');
+ assert.equal(f.calls.length,0);
 });

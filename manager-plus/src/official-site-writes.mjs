@@ -111,8 +111,8 @@ export function createOfficialApprovalVerifier({issuer,audience,publicJwk,kid,co
     return true;
   };
 }
-export function createOfficialSiteChangeGate({operations,run,resolveSite,resolveInstallation,authorizeApproval,now=clock}){
-  need([run,resolveSite,resolveInstallation,authorizeApproval].every(fn=>typeof fn==='function'),'OFFICIAL_WRITES_NOT_CONFIGURED');
+export function createOfficialSiteChangeGate({operations,run,resolveSite,resolveInstallation,authorizeApproval,authorizeSite,now=clock}){
+  need([run,resolveSite,resolveInstallation,authorizeApproval,authorizeSite].every(fn=>typeof fn==='function'),'OFFICIAL_WRITES_NOT_CONFIGURED');
   const available=new Map(reviewedOfficialWrites(operations));
   async function resolve(site){
     const target=await resolveSite(site),installation=await resolveInstallation(target);
@@ -126,6 +126,7 @@ export function createOfficialSiteChangeGate({operations,run,resolveSite,resolve
     const plan=exactPlan(args.plan),p=policy(plan.action),sub=owner(actor);
     need(plan.subject_sha256===sha(Buffer.from(sub))&&args.approval_sha256===officialPlanDigest(plan),'OFFICIAL_PLAN_OWNER_OR_DIGEST_MISMATCH');
     if(apply)need(now()>=plan.created_at-5&&now()<plan.expires_at,'OFFICIAL_PLAN_EXPIRED');
+    need(await authorizeSite({site:plan.site,subject:sub})===true,'OFFICIAL_WRITE_SITE_NOT_AUTHORIZED');
     const identity=await resolve(plan.site);need(identity.digest===plan.target_sha256,'OFFICIAL_WRITE_TARGET_CHANGED');
     return {plan,p,identity,current:await baseline(p,identity,plan.input)};
   }
@@ -133,6 +134,7 @@ export function createOfficialSiteChangeGate({operations,run,resolveSite,resolve
     const sub=owner(actor);
     if(name==='official_prepare_site_change'){
       obj(args,['site','action','input']);domain(args.site);const p=policy(args.action),input=p.input(args.input);
+      need(await authorizeSite({site:args.site,subject:sub})===true,'OFFICIAL_WRITE_SITE_NOT_AUTHORIZED');
       const identity=await resolve(args.site),before=await baseline(p,identity,input),after=p.after(before,input);
       need(p.ackOnly||!equal(before,after),'OFFICIAL_CHANGE_NOOP');
       const t=now(),plan={schema:1,id:randomUUID(),subject_sha256:sha(Buffer.from(sub)),site:args.site,action:args.action,input,target_sha256:identity.digest,before,after,created_at:t,expires_at:t+600};
