@@ -4,6 +4,7 @@ import {generateKeyPairSync} from 'node:crypto';
 import http from 'node:http';
 import Provider from 'oidc-provider';
 import {createOAuthIssuer,oauthConfig,OAUTH_CLIENT_ID} from '../src/oauth-issuer.mjs';
+import {createServer} from '../src/server.mjs';
 
 const ORIGIN='https://ambient-red-salmon-75.hostingersite.com';
 const {privateKey}=generateKeyPairSync('rsa',{modulusLength:2048});
@@ -110,7 +111,7 @@ test('OAuth authorization completes GitHub login, explicit consent, PKCE token e
  };
  const issuer=await createOAuthIssuer({env,publicUrl:ORIGIN,poolFactory:statefulPoolFactory,fetchFn,providerFactory:(c,options)=>new Provider(c.issuer,{...options,adapter:TestAdapter})});
  t.after(()=>issuer.close());
- const server=http.createServer((req,res)=>issuer.handle(req,res));server.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));t.after(()=>new Promise(r=>server.close(r)));
+ const server=createServer({publicUrl:ORIGIN,issuer:ORIGIN,authenticate:async()=>{throw Error('not authorized')},invoke:async()=>{throw Error('not used')},oauthHandler:issuer.handle});server.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));t.after(()=>new Promise(r=>server.close(r)));
  const port=server.address().port;
  const jar=new Map(),callback='https://chatgpt.com/connector_platform_oauth_redirect';
  const verifier='qwertyuiopasdfghjklzxcvbnmqwertyuiopasdfghjkl';
@@ -122,7 +123,7 @@ test('OAuth authorization completes GitHub login, explicit consent, PKCE token e
  assert.equal(interactionCookie.path,'/oauth');assert.equal(interactionCookie.attrs.get('httponly'),true);assert.equal(interactionCookie.attrs.get('secure'),true);assert.equal(String(interactionCookie.attrs.get('samesite')).toLowerCase(),'lax');
  for(const route of ['/oauth/github/start','/oauth/github/callback'])assert.match(cookieHeader(jar,ORIGIN+route),/_interaction=/);
  for(const route of ['/mcp','/healthz','/oauth-other'])assert.doesNotMatch(cookieHeader(jar,ORIGIN+route),/(?:^|; )_interaction=/);
- response=await getRequest(localPath(response.headers.location,port),{Cookie:jar});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,200);assert.match(response.body,/Doorgaan met GitHub/);
+ response=await getRequest(localPath(response.headers.location,port),{Cookie:jar});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,200);assert.match(response.body,/Doorgaan met GitHub/);assert.equal(response.headers['referrer-policy'],'no-referrer');
  const uid=response.body.match(/\/oauth\/github\/start\?uid=([^"&]+)/)?.[1];assert.ok(uid);
  response=await getRequest(`http://127.0.0.1:${server.address().port}/oauth/github/start?uid=${uid}`,{Cookie:jar});assert.equal(response.status,302);
  const githubUrl=new URL(response.headers.location);assert.equal(githubUrl.origin,'https://github.com');const githubState=githubUrl.searchParams.get('state');assert.ok(githubState);
@@ -130,9 +131,21 @@ test('OAuth authorization completes GitHub login, explicit consent, PKCE token e
  response=await getRequest(localPath(response.headers.location,port),{Cookie:jar});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,303);
  const consentUrl=localPath(response.headers.location,port),consentUid=new URL(consentUrl).pathname.split('/').at(-1);
  response=await getRequest(consentUrl,{Cookie:jar});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,200);assert.match(response.body,/hostinginformatie lezen/);
+ // A same-origin browser navigation POST sends Origin: null under no-referrer.
+ // Keep strict origin validation, and preserve the real origin for this form only.
+ assert.equal(response.headers['referrer-policy'],'same-origin');
+ const browserOrigin=response.headers['referrer-policy']==='no-referrer'?'null':ORIGIN;
  const csrf=response.body.match(/name="csrf" value="([A-Za-z0-9_-]+)"/)?.[1];assert.ok(csrf);
  const form=new URLSearchParams({csrf,decision:'approve'}).toString();
- response=await postRequest(`http://127.0.0.1:${server.address().port}/oauth/interaction/${consentUid}`,{Cookie:jar,Origin:ORIGIN,'Content-Type':'application/x-www-form-urlencoded'},form);updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,303,response.body);
+ const formUrl=`http://127.0.0.1:${server.address().port}/oauth/interaction/${consentUid}`;
+ const formHeaders={Cookie:jar,'Content-Type':'application/x-www-form-urlencoded'};
+ for(const origin of ['null','https://untrusted.example','https://chatgpt.com']){
+  const rejected=await postRequest(formUrl,{...formHeaders,Origin:origin},form);
+  assert.equal(rejected.status,403,rejected.body);
+ }
+ const wrongHost=await postRequest(formUrl,{...formHeaders,Origin:ORIGIN,Host:'untrusted.example'},form);
+ assert.equal(wrongHost.status,403,wrongHost.body);
+ response=await postRequest(formUrl,{...formHeaders,Origin:browserOrigin},form);updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,303,response.body);
  const nextUrl=localPath(response.headers.location,port);response=await getRequest(nextUrl,{Cookie:jar});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,303,response.body);
  const callbackUrl=new URL(response.headers.location);assert.equal(callbackUrl.origin,'https://chatgpt.com');assert.equal(callbackUrl.searchParams.get('state'),'chatgpt-state-fixture');assert.equal(callbackUrl.searchParams.get('iss'),ORIGIN);const code=callbackUrl.searchParams.get('code');assert.ok(code);
  const tokenBody=new URLSearchParams({grant_type:'authorization_code',code,redirect_uri:callback,client_id:OAUTH_CLIENT_ID,code_verifier:verifier,resource:ORIGIN+'/mcp'}).toString();
