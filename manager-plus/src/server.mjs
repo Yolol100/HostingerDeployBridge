@@ -6,6 +6,7 @@ import {ScopedStorage,stagingPolicies} from './core.mjs';
 import {BRIDGE_TOOLS} from './bridge-protocol.mjs';
 import {createBridgeVerifier} from './bridge-verifier.mjs';
 import {createOAuthIssuer,oauthConfig} from './oauth-issuer.mjs';
+import {configureOfficialReadBridge} from './official-engine.mjs';
 
 export const VERSION='0.3.2';
 const VERSIONS=['2025-03-26','2025-06-18','2025-11-25'];
@@ -32,11 +33,18 @@ export const TOOLS=[
  tool('file_plan_status','Read private plan status','Verify ownership and report whether an exact plan is prepared, applied, rolled back or requires recovery.',approval),
  tool('clear_staging_cache','Clear verified staging cache','Use Hostinger API to clear only the explicitly approved staging installation. WordPress plugin cache may require separate action.',object({site,confirm_site:site}),true,true)
 ];
+// Do not advertise this opt-in candidate in the default or signed read-only gateway.
+export const OFFICIAL_TOOLS=[
+ tool('official_catalog_audit','Audit official Hostinger MCP coverage','Report pinned upstream catalog and remaining execution gaps; metadata only.',object({},[])),
+ tool('official_search','Search official Hostinger MCP operations','Search official catalog, including operations not enabled for execution in Manager Plus.',object({query:str,limit:{type:'integer',minimum:1,maximum:20}},['query'])),
+ tool('official_wordpress_inventory','Read approved WordPress inventory using official MCP','Read all pages from configured authorized orders, WordPress only. Does not modify websites.',object({},[]))
+];
 function result(data){return {content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data};}
-export function handler({provider,storage,policies}){
+export function handler({provider,storage,policies,official}){
  return async function call(name,args,actor){
-  const desc=TOOLS.find(t=>t.name===name);need(desc,'UNKNOWN_TOOL');
+  const desc=[...TOOLS,...(official?OFFICIAL_TOOLS:[])].find(t=>t.name===name);need(desc,'UNKNOWN_TOOL');
   need(actor?.scopes?.has('hosting:read'),'INSUFFICIENT_SCOPE');if(!desc.annotations.readOnlyHint)need(actor.scopes.has('hosting:stage'),'INSUFFICIENT_SCOPE');
+  if(official&&OFFICIAL_TOOLS.some(t=>t.name===name))return official(name,args,actor);
   switch(name){
    case 'list_websites':{obj(args,[],['query']);const q=args.query??'';need(typeof q==='string'&&q.length<=150,'INVALID_QUERY');const all=await provider.websites();const matches=all.filter(w=>w.domain.includes(q.toLowerCase()));return {matches:matches.slice(0,100).map(w=>({site:w.domain,type:w.type,environment:'primary_or_unclassified'})),total:matches.length,truncated:matches.length>100};}
    case 'list_subdomains':{obj(args,['site']);const w=await provider.resolve(domain(args.site));need(w.parent===w.domain,'PARENT_WEBSITE_REQUIRED');return {site:w.domain,subdomains:(await provider.subdomains(w)).map(s=>({site:s.domain,relative_root:s.relativeRoot,environment:policies.has(s.domain)?'configured_staging_candidate':'unclassified'}))};}
@@ -113,7 +121,10 @@ export function configure(env=process.env){
  const provider=new HostingerProvider({token:env.HMP_HOSTINGER_API_TOKEN,orders:envJSON(env,'HMP_ALLOWED_ORDERS',[])});
  const policies=stagingPolicies(envJSON(env,'HMP_STAGING_POLICIES',[]));if(bridge)need(policies.size===0,'CENTRAL_MODE_NO_STAGING_POLICIES');const downloadHosts=envJSON(env,'HMP_FILE_DOWNLOAD_HOSTS',[]);need(Array.isArray(downloadHosts)&&downloadHosts.length<=30&&downloadHosts.every(h=>typeof h==='string'&&domain(h)===h),'INVALID_DOWNLOAD_HOSTS');
  const storage=new ScopedStorage({provider,policies,stateDir:env.HMP_PRIVATE_STATE_DIR,enabled:env.HMP_ENABLE_LOCAL_WRITES==='true'&&env.HMP_DURABLE_STATE_CONFIRMED==='true',downloadHosts});
- return {publicUrl,issuer,...authentication,invoke:handler({provider,storage,policies}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{})};
+ const enableOfficial=env.HMP_OFFICIAL_READ_ENABLED==='true';
+ if(enableOfficial)need(hostingerOAuth,'OFFICIAL_DIRECT_OAUTH_REQUIRED');
+ const official=enableOfficial?configureOfficialReadBridge({token:env.HMP_HOSTINGER_API_TOKEN,orders:provider.orders}):undefined;
+ return {publicUrl,issuer,...authentication,invoke:handler({provider,storage,policies,official}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:official?{toolCatalog:[...TOOLS,...OFFICIAL_TOOLS]}:{})};
 }
 export function startServer(env=process.env){
  let options;try{options=configure(env);}catch{ // A partially configured service exposes no tools or provider access.
