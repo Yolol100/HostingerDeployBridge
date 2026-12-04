@@ -112,3 +112,19 @@ runtime evidence out of the repository.
 - New production consent is required. Old staging tokens cannot invoke these
   actions. No signer or worker secrets should be committed. Configuration is
   not evidence of worker ownership, a verified lease, or a valid live receipt.
+
+## Worker preflight entrypoint
+
+Use src/worker-start.mjs (npm run start:worker) for a separately authorized
+worker on one existing hosting account. The candidate entrypoint is preflight
+only. Configure HMP_WORKER_PUBLIC_URL, HMP_WORKER_MANAGER_ORIGIN,
+HMP_WORKER_PRODUCTION_POLICIES, HMP_WORKER_ALLOWED_SITES,
+HMP_WORKER_HOSTINGER_API_TOKEN, HMP_WORKER_PRIVATE_STATE_DIR,
+HMP_WORKER_DURABLE_STATE_CONFIRMED, HMP_WORKER_MANAGER_PUBLIC_JWK, and
+HMP_WORKER_MANAGER_KEY_ID. All provider roots must match the full current order
+inventory. Nested registered sites, including disabled mapped sites, are excluded.
+Use signed production_preflight to verify local access without a website write.
+A configured process or a successful preflight does not prove a write canary.
+Mutations require a real independently verified exclusive-writer lease mechanism;
+the entrypoint cannot enable mutations from an environment flag alone. No live
+worker or deployment was provisioned by this candidate.

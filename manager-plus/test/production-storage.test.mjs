@@ -16,7 +16,7 @@ async function fixture(t,{liveEnabled=true,allowDelete=true,allowCreate=true,all
   const full=path.join(root,REL);await fs.writeFile(full,bytes,{mode:0o640});
   const row={site:SITE,parent:SITE,root,parentRoot:root,account:'synthetic',order:1,prefixes:['assets'],allowCreate,allowDelete,allowMove,allowDirectories,exclusiveFilesystemLease:true};
   const policies=productionPolicies([row]);
-  let record={domain:SITE,parent:SITE,root,parentRoot:root,relativeRoot:'',type:'wordpress',account:'synthetic',order:1};
+  let record={domain:SITE,parent:SITE,root,parentRoot:root,relativeRoot:'',type:'wordpress',account:'synthetic',order:1,excludedRoots:[]};
   const provider={resolve:async()=>({...record})};
   const storage=new ProductionStorage({provider,policies,stateDir,enabled:true,liveEnabled});
   const args=p=>({site:p.site,path:p.path,plan_id:p.plan_id,approval_sha256:p.approval_sha256,...(p.destination?{destination:p.destination}:{})});
@@ -150,4 +150,11 @@ test('directory rollback never removes subsequently added files and policy remai
   assert.equal(await fs.readFile(path.join(full,'later.txt'),'utf8'),'keep');
   const g=await fixture(t,{allowDirectories:false});
   await rejects(g.storage.inspectDirectory(SITE,rel),'DIRECTORY_NOT_AUTHORIZED');
+});
+
+test('production storage refuses unknown isolation and any approved prefix overlapping another site',async t=>{
+ const f=await fixture(t);
+ f.drift({excludedRoots:undefined});await rejects(f.plan(),'PRODUCTION_ROOT_ISOLATION_UNVERIFIED');
+ f.drift({excludedRoots:['assets/child']});await rejects(f.plan(),'PRODUCTION_PREFIX_OVERLAPS_OTHER_SITE');
+ f.drift({excludedRoots:['other-site']});assert.ok(await f.plan());
 });

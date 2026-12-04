@@ -25,9 +25,8 @@ export function productionPolicies(rows){
   return out;
 }
 
-// Not exposed by the current remote MCP server. Requires independently verified
-// provider mapping, a dedicated production authorization, and an exclusive local
-// filesystem lease before any real production deployment or mutation.
+// The remote worker must independently verify the provider mapping, nested
+// site isolation, private storage and an exclusive operational writer lease.
 export class ProductionStorage extends ScopedStorage{
   constructor({liveEnabled=false,...options}){
     super({...options,enabled:options.enabled===true&&liveEnabled===true});
@@ -41,6 +40,8 @@ export class ProductionStorage extends ScopedStorage{
     need(record?.domain===site&&record.type==='wordpress'&&record.parent===policy.parent&&record.root===policy.root&&record.parentRoot===policy.parentRoot&&record.account===policy.account&&record.order===policy.order,'PRODUCTION_TARGET_MAPPING_MISMATCH');
     const expected=policy.root===policy.parentRoot?'':policy.root.slice(policy.parentRoot.length+1);
     need(record.relativeRoot===expected,'PRODUCTION_TARGET_MAPPING_MISMATCH');
+    need(Array.isArray(record.excludedRoots)&&record.excludedRoots.length<=1000&&record.excludedRoots.every(v=>relative(v)===v),'PRODUCTION_ROOT_ISOLATION_UNVERIFIED');
+    need(!policy.prefixes.some(prefix=>record.excludedRoots.some(root=>within(prefix,root)||within(root,prefix))),'PRODUCTION_PREFIX_OVERLAPS_OTHER_SITE');
     if(rel!==null){filePath(rel);need(policy.prefixes.some(prefix=>within(prefix,rel)),'FILE_OUTSIDE_APPROVED_PREFIX');}
     return {site:record,policy,identity:identity(record,policy)};
   }

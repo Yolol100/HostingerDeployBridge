@@ -31,7 +31,7 @@ async function fixture(t){
  const root=path.join(temp,'public_html'),stateDir=path.join(temp,'private-state');
  await fs.mkdir(path.join(root,'assets'),{recursive:true,mode:0o755});await fs.mkdir(stateDir,{mode:0o700});
  const file=path.join(root,REL);await fs.writeFile(file,initial,{mode:0o640});
- const record={domain:SITE,parent:SITE,root,parentRoot:root,relativeRoot:'',type:'wordpress',account:'fixture',order:1};
+ const record={domain:SITE,parent:SITE,root,parentRoot:root,relativeRoot:'',type:'wordpress',account:'fixture',order:1,excludedRoots:[]};
  const storage=new ProductionStorage({provider:{resolve:async()=>record},policies:productionPolicies([{site:SITE,parent:SITE,root,parentRoot:root,account:'fixture',order:1,prefixes:['assets'],allowCreate:true,allowDelete:true,allowMove:true,allowDirectories:true,exclusiveFilesystemLease:true}]),stateDir,enabled:true,liveEnabled:true});
  const useApproval=createDurableApprovalLedger({storage,now:()=>now});
  const useTransport=createDurableApprovalLedger({storage,namespace:'transport',now:()=>now});
