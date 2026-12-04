@@ -26,6 +26,9 @@ existing deployment until all acceptance criteria are independently met.
   partially mapped products still fail closed.
   Protected paths, credential-like DNS values and connection details are omitted.
   The provider text-preview response has not been verified through this adapter.
+  A real upstream stdio handshake/inventory test uses the pinned package and a
+  loopback HTTP fixture, never live credentials. Production keeps its fixed
+  Hostinger HTTPS origin.
   Summary-only outputs are explicitly labeled. This is not full function parity.
   All other operations remain denied until explicit authorization, validation
   and response handling are implemented. Generic writes are not exposed.

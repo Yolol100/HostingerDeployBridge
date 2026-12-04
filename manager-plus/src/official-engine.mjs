@@ -235,41 +235,76 @@ export function createOfficialReadBridge({ operations, searchOperations, invoke,
 }
 
 const require = createRequire(import.meta.url);
-export function configureOfficialReadBridge({ token, orders }) {
+let runtimePromise;
+export async function loadOfficialRuntime(){
   check(Number(process.versions.node.split('.')[0]) >= 24, 'OFFICIAL_NODE_24_REQUIRED');
-  check(typeof token === 'string' && token.length >= 16 && token.length <= 8192 && !/[\r\n]/.test(token), 'MISSING_HOSTINGER_TOKEN');
-  const packagePath = require.resolve('@hostinger/mcp/package.json');
-  const pkg = JSON.parse(readFileSync(packagePath, 'utf8'));
-  check(pkg.name === '@hostinger/mcp' && pkg.version === OFFICIAL_VERSION, 'OFFICIAL_VERSION_MISMATCH');
-  const root = dirname(packagePath), entry = join(root, 'src/servers/all.js');
-  const upstreamRequire = createRequire(packagePath);
-  const load = file => import(pathToFileURL(file).href);
-  let pending;
-  return async function call(name, args, actor) {
+  if(!runtimePromise)runtimePromise=(async()=>{
+    const packagePath=require.resolve('@hostinger/mcp/package.json');
+    const pkg=JSON.parse(readFileSync(packagePath,'utf8'));
+    check(pkg.name==='@hostinger/mcp'&&pkg.version===OFFICIAL_VERSION,'OFFICIAL_VERSION_MISMATCH');
+    const root=dirname(packagePath),entry=join(root,'src/servers/all.js');
+    const upstreamRequire=createRequire(packagePath);
+    const load=file=>import(pathToFileURL(file).href);
+    const [{default:operations},{searchOperations},{Client},{StdioClientTransport}]=await Promise.all([
+      load(join(root,'src/core/tools/all.js')),
+      load(join(root,'src/core/catalog.js')),
+      load(upstreamRequire.resolve('@modelcontextprotocol/sdk/client/index.js')),
+      load(upstreamRequire.resolve('@modelcontextprotocol/sdk/client/stdio.js'))
+    ]);
+    catalogReceipt(operations);
+    return {operations,searchOperations,Client,StdioClientTransport,entry};
+  })().catch(error=>{runtimePromise=undefined;throw error});
+  return runtimePromise;
+}
+
+// One isolated process per execution session; metadata-only operations do not
+// spawn a provider process. The test seam is code-level injection, never a
+// caller parameter or environment setting that can redirect provider traffic.
+export function createOfficialRuntimeBridge({runtime,orders,makeTransport}){
+  check(typeof makeTransport==='function','INVALID_UPSTREAM_TRANSPORT');
+  return async function call(tool,input,principal){
+    scopes(principal);
+    let transport,client,connected=false;
+    let active=false;
+    const invoke=async(method,params)=>{
+      if(!connected){
+        client=new runtime.Client({name:'hostinger-manager-plus',version:'0.3.2'});
+        transport=makeTransport();
+        await client.connect(transport,{timeout:15000});
+        connected=true;
+        const list=await client.listTools({}, {timeout:15000});
+        check(Array.isArray(list.tools)&&list.tools.some(t=>t.name==='execute'),'UPSTREAM_EXECUTE_NOT_AVAILABLE');
+      }
+      active=true;
+      try{return await client.callTool({name:method,arguments:params},undefined,{timeout:15000})}
+      finally{active=false}
+    };
+    try{return await createOfficialReadBridge({operations:runtime.operations,searchOperations:runtime.searchOperations,invoke,orders})(tool,input,principal)}
+    finally{
+      if(transport&&!active){
+        if(client)await client.close().catch(()=>{});
+        // Close even if initialize failed before the client adopted transport.
+        await transport.close().catch(()=>{});
+      }
+    }
+  };
+}
+
+export function configureOfficialReadBridge({token,orders}){
+  check(Number(process.versions.node.split('.')[0])>=24,'OFFICIAL_NODE_24_REQUIRED');
+  check(typeof token==='string'&&token.length>=16&&token.length<=8192&&!/[\r\n]/.test(token),'MISSING_HOSTINGER_TOKEN');
+  // Preserve startup's fail-closed package version check.
+  const packagePath=require.resolve('@hostinger/mcp/package.json');
+  const pkg=JSON.parse(readFileSync(packagePath,'utf8'));
+  check(pkg.name==='@hostinger/mcp'&&pkg.version===OFFICIAL_VERSION,'OFFICIAL_VERSION_MISMATCH');
+  return async function call(name,args,actor){
     scopes(actor);
-    if (!pending) pending = (async () => {
-      const [{ default: operations }, { searchOperations }, { Client }, { StdioClientTransport }] = await Promise.all([
-        load(join(root, 'src/core/tools/all.js')),
-        load(join(root, 'src/core/catalog.js')),
-        load(upstreamRequire.resolve('@modelcontextprotocol/sdk/client/index.js')),
-        load(upstreamRequire.resolve('@modelcontextprotocol/sdk/client/stdio.js'))
-      ]);
-      // One process per inventory invocation; no external listener, no shell, no secrets in argv.
-      return async (tool, input, principal) => {
-        const client = new Client({ name: 'hostinger-manager-plus', version: '0.3.2' });
-        let transport, connected = false;
-        const invoke = async (method, params) => {
-          if (!connected) {
-            transport = new StdioClientTransport({ command: process.execPath, args: [entry, '--stdio'], env: { HOSTINGER_API_TOKEN: token, DEBUG: 'false', API_BASE_URL: 'https://developers.hostinger.com' }, stderr: 'ignore' });
-            await client.connect(transport, { timeout: 15000 });
-            connected = true;
-          }
-          return client.callTool({ name: method, arguments: params }, undefined, { timeout: 15000 });
-        };
-        try { return await createOfficialReadBridge({ operations, searchOperations, invoke, orders })(tool, input, principal); }
-        finally { if (transport) await client.close().catch(() => {}); }
-      };
-    })().catch(error => { pending = undefined; throw error; });
-    return (await pending)(name, args, actor);
+    const runtime=await loadOfficialRuntime();
+    const bridge=createOfficialRuntimeBridge({runtime,orders,makeTransport:()=>new runtime.StdioClientTransport({
+      command:process.execPath,args:[runtime.entry,'--stdio'],
+      env:{HOSTINGER_API_TOKEN:token,DEBUG:'false',API_BASE_URL:'https://developers.hostinger.com'},
+      stderr:'ignore'
+    })});
+    return bridge(name,args,actor);
   };
 }
