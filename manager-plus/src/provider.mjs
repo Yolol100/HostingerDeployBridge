@@ -17,7 +17,7 @@ export class HostingerProvider {
     const url=new URL(API+route);for(const [k,v] of Object.entries(query))url.searchParams.set(k,String(v));
     return this.request(url.href,{hosts:['developers.hostinger.com'],method,headers:{Authorization:'Bearer '+this.token,Accept:'application/json'},limit:4*1024*1024,statuses:method==='GET'?[200]:[200,204]});
   }
-  async websites(){
+  async websites({includeInventoryOnly=false}={}){
     const result=[];
     for(const order of this.orders){
       let total=null,seen=0,complete=false;
@@ -28,7 +28,10 @@ export class HostingerProvider {
         seen+=response.data.length;
         for(const w of response.data){
           need(w.order_id===order&&typeof w.is_enabled==='boolean'&&typeof w.domain==='string','INVENTORY_SCOPE_MISMATCH');
-          if(!w.is_enabled||typeof w.username!=='string'||typeof w.root_directory!=='string')continue;
+          if(!w.is_enabled||typeof w.username!=='string'||typeof w.root_directory!=='string'){
+            if(includeInventoryOnly){domain(w.domain);result.push({domain:w.domain,order,type:w.website_type??'unknown',inventoryOnly:true,enabled:w.is_enabled});}
+            continue;
+          }
           domain(w.domain);need(/^[A-Za-z0-9_-]{1,128}$/.test(w.username),'INVALID_ACCOUNT');
           result.push({domain:w.domain,account:w.username,root:providerRoot(w.root_directory),order,type:w.website_type??'unknown'});
         }

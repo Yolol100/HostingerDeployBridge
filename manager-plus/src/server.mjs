@@ -7,7 +7,7 @@ import {BRIDGE_TOOLS} from './bridge-protocol.mjs';
 import {createBridgeVerifier} from './bridge-verifier.mjs';
 import {createOAuthIssuer,oauthConfig} from './oauth-issuer.mjs';
 
-export const VERSION='0.3.4';
+export const VERSION='0.3.5';
 const VERSIONS=['2025-03-26','2025-06-18','2025-11-25'];
 const MODERN_VERSION='2026-07-28';
 const MCP_META='io.modelcontextprotocol/';
@@ -32,7 +32,7 @@ function tool(name,title,description,inputSchema,write=false,destructive=false,e
   return {name,title,description,inputSchema,securitySchemes,annotations:{readOnlyHint:!write,destructiveHint:destructive,idempotentHint:!write,openWorldHint:true},_meta:{securitySchemes,...extra}};
 }
 export const TOOLS=[
- tool('list_websites','Find authorized websites','Search the live Hostinger inventory within explicitly approved hosting orders. Parent sites only; use list_subdomains for staging.',object({query:str},[])),
+ tool('list_websites','Find authorized websites','Search the live Hostinger inventory within explicitly approved hosting orders. Returns up to 250 sites per page, including inventory-only platforms without file access. Use next_offset to continue; use list_subdomains for staging.',object({query:str,offset:{type:'integer',minimum:0,maximum:100000},limit:{type:'integer',minimum:1,maximum:250}},[])),
  tool('list_subdomains','Find staging subdomains','List subdomains with independent provider root mappings for an exact parent website.',object({site})),
  tool('resolve_site','Verify the exact target','Resolve a site to its current parent, relative root and allowed capabilities. Never assume a test-looking name authorizes writes.',object({site})),
  tool('list_files','Browse website files','List provider file metadata for an explicit site-relative directory. This is not binary readback.',object({site,directory:rel,offset:{type:'integer',minimum:0}},['site','directory'])),
@@ -52,7 +52,16 @@ export function handler({provider,storage,policies}){
   const desc=TOOLS.find(t=>t.name===name);need(desc,'UNKNOWN_TOOL');
   need(actor?.scopes?.has('hosting:read'),'INSUFFICIENT_SCOPE');if(!desc.annotations.readOnlyHint)need(actor.scopes.has('hosting:stage'),'INSUFFICIENT_SCOPE');
   switch(name){
-   case 'list_websites':{obj(args,[],['query']);const q=args.query??'';need(typeof q==='string'&&q.length<=150,'INVALID_QUERY');const all=await provider.websites();const matches=all.filter(w=>w.domain.includes(q.toLowerCase()));return {matches:matches.slice(0,100).map(w=>({site:w.domain,type:w.type,environment:'primary_or_unclassified'})),total:matches.length,truncated:matches.length>100};}
+   case 'list_websites':{
+    obj(args,[],['query','offset','limit']);const q=args.query??'',offset=args.offset??0,limit=args.limit??250;
+    need(typeof q==='string'&&q.length<=150,'INVALID_QUERY');
+    need(Number.isSafeInteger(offset)&&offset>=0&&offset<=100000,'INVALID_OFFSET');
+    need(Number.isSafeInteger(limit)&&limit>=1&&limit<=250,'INVALID_LIMIT');
+    const all=await provider.websites({includeInventoryOnly:true});
+    const matches=all.filter(w=>w.domain.includes(q.toLowerCase())).sort((a,b)=>a.domain<b.domain?-1:a.domain>b.domain?1:0);
+    const page=matches.slice(offset,offset+limit),next=offset+page.length,truncated=next<matches.length;
+    return {matches:page.map(w=>w.inventoryOnly?{site:w.domain,type:w.type,environment:'inventory_only',enabled:w.enabled,provider_read_available:false}:{site:w.domain,type:w.type,environment:'primary_or_unclassified'}),total:matches.length,truncated,...(truncated?{next_offset:next}:{}),...(args.offset!==undefined||args.limit!==undefined?{offset,limit}:{})};
+   }
    case 'list_subdomains':{obj(args,['site']);const w=await provider.resolve(domain(args.site));need(w.parent===w.domain,'PARENT_WEBSITE_REQUIRED');return {site:w.domain,subdomains:(await provider.subdomains(w)).map(s=>({site:s.domain,relative_root:s.relativeRoot,environment:policies.has(s.domain)?'configured_staging_candidate':'unclassified'}))};}
    case 'resolve_site':{obj(args,['site']);const r=await provider.resolve(domain(args.site));let configured=false;try{await storage.scope(r.domain);configured=true;}catch{}return {site:r.domain,parent:r.parent,relative_root:r.relativeRoot,environment:configured?'approved_staging':'primary_or_unclassified',file_write_configured:storage.enabled&&configured,local_storage_preflight:'REQUIRED_PER_FILE',provider_read_available:true,note:'Configuration is not proof of filesystem access or a successful write.'};}
    case 'list_files':{obj(args,['site','directory'],['offset']);const r=await provider.resolve(domain(args.site));return provider.listFiles(r,relative(args.directory,true),args.offset??0);}
