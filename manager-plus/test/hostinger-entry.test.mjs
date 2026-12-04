@@ -23,14 +23,14 @@ test('Hostinger-style import starts the fail-closed HTTP server without a main-m
   const finish=(error)=>{clearTimeout(timer);error?reject(error):resolve();};
   child.on('error',finish);
   child.on('exit',(code)=>finish(Error('Entry exited: '+code)));
-  child.stdout.on('data',chunk=>{output+=chunk;if(output.includes('Hostinger Manager Plus 0.3.2 setup_required'))finish();});
+  child.stdout.on('data',chunk=>{output+=chunk;if(output.includes('Hostinger Manager Plus 0.3.3 setup_required'))finish();});
  });
  const request=(path,host='backend.example.test')=>new Promise((resolve,reject)=>{
   http.get({hostname:'127.0.0.1',port,path,headers:{Host:host}},res=>{
    let body='';res.on('data',chunk=>body+=chunk);res.on('end',()=>resolve({status:res.statusCode,body:JSON.parse(body)}));
   }).on('error',reject);
  });
- assert.deepEqual(await request('/healthz'),{status:503,body:{service:'Hostinger Manager Plus',version:'0.3.2',status:'setup_required'}});
+ assert.deepEqual(await request('/healthz'),{status:503,body:{service:'Hostinger Manager Plus',version:'0.3.3',status:'setup_required'}});
  assert.equal((await request('/mcp')).status,503);
  assert.equal((await request('/healthz','other.example.test')).status,403);
 });
