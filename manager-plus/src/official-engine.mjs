@@ -2,7 +2,8 @@ import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { GateError, DOMAIN } from './security.mjs';
+import { GateError, DOMAIN, relative } from './security.mjs';
+import { providerRoot } from './provider.mjs';
 import { reviewedSitePolicies, invokeReviewedSiteRead } from './official-site-reads.mjs';
 
 // Optional first integration batch. The official CLI performs every API call.
@@ -65,21 +66,24 @@ export function createOfficialReadBridge({ operations, searchOperations, invoke,
     check(receipt.enabled_execute.includes(operation), 'UNKNOWN_OR_DISABLED_OPERATION');
     return parseResult(await invoke('execute', { operation, params }));
   };
-  async function exactSite(site) {
+  async function exactSite(site, parentOf=null) {
     check(safeDomain(site), 'INVALID_SITE');
     const matches = [];
-    for (const order of approved) {
+    check(parentOf===null||approved.includes(parentOf.order),'PARENT_SCOPE_MISMATCH');
+    for (const order of parentOf===null?approved:[parentOf.order]) {
       let total = null, seen = 0, complete = false;
       for (let page = 1; page <= MAX_PAGES; page++) {
-        const data = await run(INVENTORY, { order_id: order, website_types: ['wordpress'], domain: site, page, per_page: PAGE_SIZE });
+        const data = await run(INVENTORY, { order_id: order, ...(parentOf===null?{website_types:['wordpress']}:{ }), domain: site, page, per_page: PAGE_SIZE });
         check(object(data) && Array.isArray(data.data) && data.data.length <= PAGE_SIZE && Number.isSafeInteger(data.meta?.total) && data.meta.total >= 0 && data.meta.current_page === page, 'INVALID_UPSTREAM_INVENTORY');
         if (total === null) total = data.meta.total;
         check(total === data.meta.total, 'INVENTORY_CHANGED');
         for (const row of data.data) {
-          check(object(row) && row.order_id === order && row.website_type === 'wordpress' && safeDomain(row.domain) && typeof row.is_enabled === 'boolean', 'INVENTORY_SCOPE_MISMATCH');
+          check(object(row) && row.order_id === order && (parentOf!==null||row.website_type === 'wordpress') && safeDomain(row.domain) && typeof row.is_enabled === 'boolean', 'INVENTORY_SCOPE_MISMATCH');
           if (row.domain === site) {
             check(row.is_enabled && idString(row.username), 'SITE_NOT_ENABLED_OR_ACCOUNT_UNVERIFIED');
-            matches.push({ site, username: row.username });
+            check(parentOf===null||row.username===parentOf.username,'PARENT_SCOPE_MISMATCH');
+            check(row.parent_domain==null||row.parent_domain===''||safeDomain(row.parent_domain),'INVALID_PARENT_DOMAIN');
+            matches.push({ site, username: row.username, order: row.order_id, parent: row.parent_domain||null, root: row.root_directory??null });
           }
         }
         seen += data.data.length;
@@ -91,6 +95,16 @@ export function createOfficialReadBridge({ operations, searchOperations, invoke,
     }
     check(matches.length === 1, 'SITE_NOT_FOUND_OR_AMBIGUOUS');
     return matches[0];
+  }
+  async function exactFileTarget(target) {
+    const root=providerRoot(target.root);
+    if(target.parent===null)return {username:target.username,domain:target.site,prefix:''};
+    check(target.site.endsWith('.'+target.parent)&&target.site!==target.parent,'PARENT_SCOPE_MISMATCH');
+    const parent=await exactSite(target.parent,target);
+    const parentRoot=providerRoot(parent.root);
+    check(parent.parent===null&&parent.order===target.order&&parent.username===target.username&&root.startsWith(parentRoot+'/'),'PARENT_SCOPE_MISMATCH');
+    const prefix=relative(root.slice(parentRoot.length+1));
+    return {username:target.username,domain:parent.site,prefix};
   }
   async function exactInstallation(target) {
     const installs = await run(INSTALLATIONS, { username: target.username, domain: target.site });
@@ -143,8 +157,9 @@ export function createOfficialReadBridge({ operations, searchOperations, invoke,
       return { operations: hits.map(op => ({ ...op, enabled_in_manager_plus: receipt.enabled_execute.includes(op.operation), execution: op.operation === INVENTORY ? 'official_wordpress_inventory' : Object.entries(receipt.reviewed_site_actions).find(([,policy])=>policy.operation===op.operation)?.[0] ? 'official_site_read' : receipt.enabled_execute.includes(op.operation) ? 'official_wordpress_site_summary' : 'POLICY_NOT_IMPLEMENTED', site_read_action:Object.entries(receipt.reviewed_site_actions).find(([,policy])=>policy.operation===op.operation)?.[0]??null })) };
     }
     if (name === 'official_site_read') {
-      plainArgs(args,['site','action']);
-      return invokeReviewedSiteRead({action:args.action,site:args.site,enabled:receipt.enabled_execute,resolveSite:exactSite,resolveInstallation:exactInstallation,run});
+      plainArgs(args,['site','action','directory','offset','page']);
+      const {site,action,...options}=args;
+      return invokeReviewedSiteRead({action,site,args:options,enabled:receipt.enabled_execute,resolveSite:exactSite,resolveInstallation:exactInstallation,resolveFileTarget:exactFileTarget,run});
     }
     if (name === 'official_wordpress_site_summary') {
       check(summaryAvailable, 'SUMMARY_POLICY_NOT_AVAILABLE');

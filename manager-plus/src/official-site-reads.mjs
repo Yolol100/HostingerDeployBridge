@@ -1,4 +1,4 @@
-import { GateError } from './security.mjs';
+import { GateError, relative } from './security.mjs';
 
 const need=(ok,code)=>{if(!ok)throw new GateError(code)};
 const obj=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
@@ -19,7 +19,7 @@ function php(v){
     for(const key of ['type','value','default','max','range']){
       if(entry[key]===undefined||entry[key]===null)continue;
       need(typeof entry[key]==='string'||typeof entry[key]==='boolean'||typeof entry[key]==='number','INVALID_PHP_CONFIGURATION');
-      values[key]=typeof entry[key]==='string'?text(entry[key],256):entry[key];
+      values[key]=typeof entry[key]==='string'?(entry[key]===''?'':text(entry[key],256)):entry[key];
     }
     options[name]=values;
   }
@@ -32,6 +32,67 @@ function php(v){
   const supported=Object.keys(v.php_versions.supported);need(supported.length<=100,'INVALID_PHP_CONFIGURATION');
   return {php_version:version(v.php_version),php_version_full:version(v.php_version_full),supported_versions:supported.map(version),options,extensions,output_scope:'selected non-secret configuration'};
 }
+const schema=(required,properties)=>({required,properties});
+const pagination=schema(['username'],{username:'string',domain:'string',is_assigned:'boolean',page:'integer',per_page:'integer'});
+const databaseShape=(v,{target,page})=>{
+  need(obj(v)&&obj(v.meta)&&v.meta.current_page===page,'INVALID_DATABASE_PAGE');
+  const total=numeric(v.meta.total),returned=count(v.data,100);
+  need(returned+(page-1)*100<=total||returned===0&&total<=(page-1)*100,'INVALID_DATABASE_PAGE');
+  const databases=v.data.map(row=>{
+    need(obj(row)&&row.domain===target.site,'DATABASE_SCOPE_MISMATCH');
+    const usage=row.disk_usage_mb,limit=row.max_size_mb;
+    need(typeof usage==='number'&&Number.isFinite(usage)&&usage>=0&&typeof limit==='number'&&Number.isFinite(limit)&&limit>=0,'INVALID_DATABASE_PAGE');
+    return {name:text(row.name,128),disk_usage_mb:usage,max_size_mb:limit};
+  });
+  need(new Set(databases.map(x=>x.name)).size===databases.length,'AMBIGUOUS_DATABASE_INVENTORY');
+  return {databases,total,page,next_page:page*100<total?page+1:null};
+};
+const planShape=(v,{target})=>{
+  need(obj(v)&&obj(v.meta)&&v.meta.current_page===1&&v.meta.total===1&&Array.isArray(v.data)&&v.data.length===1,'ORDER_SCOPE_MISMATCH');
+  const row=v.data[0];need(obj(row)&&row.id===target.order&&obj(row.plan),'ORDER_SCOPE_MISMATCH');
+  return {plan:text(row.plan.name),status:text(row.status,64)};
+};
+const datacenters=v=>{count(v,100);return {datacenters:v.map(x=>{need(obj(x),'INVALID_SITE_READ_RESPONSE');return {title:text(x.title),code:text(x.code,64)}})}};
+const domainShape=(v,{target})=>{
+  need(obj(v)&&v.domain===target.site,'DOMAIN_SCOPE_MISMATCH');
+  const result={domain:target.site,status:text(v.status,64)};
+  for(const k of ['is_privacy_protection_allowed','is_privacy_protected','is_lockable','is_locked','is_grace_period','is_redemption_period','is_renewable'])if(v[k]!==undefined)result[k]=flag(v[k]);
+  for(const k of ['registered_at','expires_at','grace_period_ends_at','redemption_period_ends_at'])if(v[k]!=null&&v[k]!=='')result[k]=text(v[k],128);
+  if(obj(v.name_servers)){
+    const entries=Object.entries(v.name_servers);need(entries.length<=20,'INVALID_DOMAIN_RESPONSE');
+    result.name_servers=entries.filter(([,value])=>typeof value==='string'&&value.length>0).map(([,value])=>text(value,253));
+  }
+  return result;
+};
+const dnsShape=v=>{
+  count(v,10000);
+  return {records:v.map(x=>{
+    need(obj(x),'INVALID_DNS_RESPONSE');const type=text(x.type,32);need(/^[A-Z0-9]+$/.test(type),'INVALID_DNS_RESPONSE');
+    count(x.records,1000);
+    const publicValues=['A','AAAA','CNAME','MX','NS','CAA','SRV','PTR','HTTPS','SVCB'].includes(type);
+    return {name:text(x.name,253),type,ttl:numeric(x.ttl,2147483647),records:x.records.map(record=>{need(obj(record)&&typeof record.content==='string','INVALID_DNS_RESPONSE');return {content:publicValues?text(record.content,2048):null,content_omitted:!publicValues,is_disabled:flag(record.is_disabled)}})};
+  })};
+};
+const safeRelative=(v,allowEmpty=false)=>{try{return relative(v,allowEmpty)}catch{throw new GateError('INVALID_SITE_RELATIVE_PATH')}};
+const fileListShape=(v,{directory,full,offset})=>{
+  need(obj(v)&&v.path===full&&v.offset===offset,'FILE_LIST_SCOPE_MISMATCH');
+  const total=numeric(v.total_items),returned=count(v.items,100);
+  need(offset+returned<=total||returned===0&&offset>=total,'INVALID_FILE_PAGE');
+  const items=[],seen=new Set();let filtered=0;
+  for(const item of v.items){
+    need(obj(item)&&typeof item.name==='string'&&item.name.length<=255&&!item.name.includes('/')&&!item.name.includes('\\')&&typeof item.path==='string','FILE_LIST_SCOPE_MISMATCH');
+    const name=item.name,fullItem=[full,name].filter(Boolean).join('/');
+    need(item.path===name||item.path===fullItem,'FILE_LIST_SCOPE_MISMATCH');
+    need(!seen.has(name),'AMBIGUOUS_FILE_LIST');seen.add(name);
+    if(!['file','directory'].includes(item.type)){filtered++;continue}
+    const path=[directory,name].filter(Boolean).join('/');
+    try{relative(path)}catch{filtered++;continue}
+    const size=item.size_bytes;
+    need(size==null||Number.isSafeInteger(size)&&size>=0,'INVALID_FILE_PAGE');
+    items.push({name,path,type:item.type,size_bytes:size??null});
+  }
+  return {directory,offset,total,returned,filtered,items,next_offset:offset+returned<total&&returned>0?offset+returned:null};
+};
 // A finite reviewed list, never caller-supplied upstream routes or identities.
 // Responses are projected; raw secrets, environment variables, internal paths,
 // repository clone URLs, redirect URLs, and download links are not returned.
@@ -42,23 +103,50 @@ export const SITE_READS=Object.freeze({
   wordpress_object_cache:{name:'wordpress_object-cache_show-memcached-status',scope:'installation',shape:readStatus},
   hosting_php_configuration:{name:'hosting_php_get',scope:'site',shape:php},
   hosting_redirects_summary:{name:'hosting_redirects_list-website',scope:'site',summary:true,params:{page:1,per_page:100},shape:v=>{need(obj(v)&&obj(v.meta)&&v.meta.current_page===1,'INVALID_SITE_READ_RESPONSE');const returned=count(v.data,100),total=numeric(v.meta.total);need(returned<=total,'INVALID_SITE_READ_RESPONSE');return {total,returned,details_omitted:true}}},
-  hosting_git_summary:{name:'hosting_git_list-website-repositories',scope:'site',summary:true,shape:v=>({total:count(v),details_omitted:true})}
+  hosting_git_summary:{name:'hosting_git_list-website-repositories',scope:'site',summary:true,shape:v=>({total:count(v),details_omitted:true})},
+  hosting_databases_inventory:{name:'hosting_databases_list',scope:'site',schema:pagination,page:true,shape:databaseShape},
+  hosting_plan_summary:{name:'hosting_orders_list',scope:'order',summary:true,schema:schema([],{order_ids:'array',page:'integer',per_page:'integer'}),shape:planShape},
+  hosting_datacenters:{name:'hosting_datacenters_list',scope:'order',schema:schema(['order_id'],{order_id:'integer'}),shape:datacenters},
+  dns_records:{name:'dns_records_list',scope:'domain',schema:schema(['domain'],{domain:'string'}),shape:dnsShape},
+  domains_registration:{name:'domains_portfolio_get',scope:'domain',schema:schema(['domain'],{domain:'string'}),shape:domainShape},
+  domains_renewal:{name:'domains_portfolio_renewal-information',scope:'domain',schema:schema(['domain'],{domain:'string'}),shape:domainShape},
+  hosting_files_inventory:{name:'hosting_files_list-website-and-directories',scope:'file_root',schema:schema(['domain','username'],{domain:'string',username:'string',directory:'string',max_depth:'integer',max_items:'integer',offset:'integer'}),shape:fileListShape}
 });
 export function reviewedSitePolicies(operations){
   return Object.entries(SITE_READS).filter(([,policy])=>{
     const op=operations.find(x=>x.name===policy.name);
     if(!op||op.hidden||op.internal||op.annotations?.readOnlyHint!==true||op.annotations?.destructiveHint!==false)return false;
     const keys=policy.scope==='installation'?['software','username']:['domain','username'];
-    const schema=op.inputSchema;
-    return schema?.type==='object'&&Array.isArray(schema.required)&&JSON.stringify([...schema.required].sort())===JSON.stringify(keys)&&keys.every(k=>schema.properties?.[k]?.type==='string')&&Object.keys(policy.params??{}).every(k=>schema.properties?.[k]?.type==='integer');
+    const expected=policy.schema??{required:keys,properties:{...Object.fromEntries(keys.map(k=>[k,'string'])),...Object.fromEntries(Object.keys(policy.params??{}).map(k=>[k,'integer']))}};
+    const actual=op.inputSchema;
+    return actual?.type==='object'&&Array.isArray(actual.required)&&JSON.stringify([...actual.required].sort())===JSON.stringify([...expected.required].sort())&&Object.entries(expected.properties).every(([k,type])=>actual.properties?.[k]?.type===type);
   });
 }
-export async function invokeReviewedSiteRead({action,site,enabled,resolveSite,resolveInstallation,run}){
+export async function invokeReviewedSiteRead({action,site,args={},enabled,resolveSite,resolveInstallation,resolveFileTarget,run}){
   need(typeof action==='string'&&Object.hasOwn(SITE_READS,action),'UNKNOWN_OR_DISABLED_OPERATION');
   const policy=SITE_READS[action];
   need(enabled.includes(policy.name),'SITE_READ_POLICY_NOT_AVAILABLE');
+  need(obj(args)&&Object.keys(args).every(k=>policy.scope==='file_root'?['directory','offset'].includes(k):policy.page?k==='page':false),'INVALID_SITE_READ_ARGUMENTS');
+  const page=args.page??1;
+  need(Number.isSafeInteger(page)&&page>=1&&page<=100,'INVALID_SITE_READ_PAGE');
+  const directory=policy.scope==='file_root'?safeRelative(args.directory??'',true):'';
+  const offset=args.offset??0;
+  need(Number.isSafeInteger(offset)&&offset>=0&&offset<=100000,'INVALID_SITE_READ_OFFSET');
   const target=await resolveSite(site);
-  const identity=policy.scope==='installation'?await resolveInstallation(target):{username:target.username,domain:target.site};
+  let identity,full=directory;
+  if(policy.scope==='installation')identity=await resolveInstallation(target);
+  else if(policy.scope==='order'){
+    need(Number.isSafeInteger(target.order)&&target.order>0,'ORDER_SCOPE_MISMATCH');
+    identity=action==='hosting_plan_summary'?{order_ids:[target.order],page:1,per_page:100}:{order_id:target.order};
+  }else if(policy.scope==='domain'){
+    need(target.parent===null||target.parent===undefined,'EXACT_PRIMARY_DOMAIN_REQUIRED');
+    identity={domain:target.site};
+  }else if(policy.scope==='file_root'){
+    need(typeof resolveFileTarget==='function','FILE_ROOT_RESOLVER_REQUIRED');
+    const fileTarget=await resolveFileTarget(target);
+    full=[fileTarget.prefix,directory].filter(Boolean).join('/');
+    identity={username:fileTarget.username,domain:fileTarget.domain,directory:full,max_depth:1,max_items:100,offset};
+  }else identity={username:target.username,domain:target.site,...(policy.page?{page,per_page:100,is_assigned:true}:{})};
   const data=await run(policy.name,{...identity,...policy.params});
-  return {site:target.site,operation:policy.name,coverage:policy.summary?'summary_only':'projected_read',data:policy.shape(data),source:'official_hostinger_mcp',write_access_verified:false};
+  return {site:target.site,operation:policy.name,coverage:policy.summary?'summary_only':'projected_read',data:policy.shape(data,{target,page,directory,full,offset}),source:'official_hostinger_mcp',write_access_verified:false};
 }

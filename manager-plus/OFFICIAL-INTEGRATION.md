@@ -17,6 +17,11 @@ existing deployment until all acceptance criteria are independently met.
   summaries (installation identity, core version, installed plugins/themes).
   Seven additional reviewed actions cover core updates, LiteSpeed, maintenance,
   object cache, selected PHP configuration, and summaries of redirects and Git.
+  Additional site-bound reads cover assigned databases, hosting plan and
+  datacenters, exact primary-domain DNS/registration/renewal metadata, and
+  paginated file inventory with independent parent-root verification.
+  Protected paths, credential-like DNS values and connection details are omitted.
+  The provider text-preview response has not been verified through this adapter.
   Summary-only outputs are explicitly labeled. This is not full function parity.
   All other operations remain denied until explicit authorization, validation
   and response handling are implemented. Generic writes are not exposed.

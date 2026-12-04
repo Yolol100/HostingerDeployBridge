@@ -5,7 +5,7 @@ import {createOfficialReadBridge} from '../src/official-engine.mjs';
 import {GateError} from '../src/security.mjs';
 const rows=Object.values(SITE_READS).map(p=>({
  name:p.name,annotations:{readOnlyHint:true,destructiveHint:false},
- inputSchema:{type:'object',required:p.scope==='site'?['username','domain']:['username','software'],properties:{username:{type:'string'},[p.scope==='site'?'domain':'software']:{type:'string'},...(p.params?{page:{type:'integer'},per_page:{type:'integer'}}:{})}}
+ inputSchema:{type:'object',required:p.schema?.required??(p.scope==='site'?['username','domain']:['username','software']),properties:p.schema?Object.fromEntries(Object.entries(p.schema.properties).map(([k,type])=>[k,{type}])):{username:{type:'string'},[p.scope==='site'?'domain':'software']:{type:'string'},...(p.params?{page:{type:'integer'},per_page:{type:'integer'}}:{})}}
 }));
 const enabled=rows.map(x=>x.name),site='fixture.example.test';
 const actor={scopes:new Set(['hosting:read'])};
@@ -16,10 +16,10 @@ function setup(action,response,overrides={}){
  const run=async(op,args)=>{calls.push({op,args});return response;};
  return {calls,invoke:()=>invokeReviewedSiteRead({action,site,enabled,resolveSite:async s=>({site:s,username:'synthetic'}),resolveInstallation:async()=>installation,run,...overrides})};
 }
-test('seven reviewed site policies require the exact upstream schema and read-only metadata',()=>{
- assert.equal(reviewedSitePolicies(rows).length,7);
+test('reviewed site policies require the exact upstream schema and read-only metadata',()=>{
+ assert.equal(reviewedSitePolicies(rows).length,14);
  const changed=rows.map((x,i)=>i===0?{...x,inputSchema:{...x.inputSchema,required:['username','software','new_scope']}}:x);
- assert.equal(reviewedSitePolicies(changed).length,6);
+ assert.equal(reviewedSitePolicies(changed).length,13);
  assert.equal(reviewedSitePolicies(rows.map(x=>({...x,hidden:true}))).length,0);
  assert.equal(reviewedSitePolicies(rows.map(x=>({...x,annotations:{readOnlyHint:true,destructiveHint:true}}))).length,0);
 });
@@ -72,4 +72,59 @@ test('bridge rejects supplied account/order and resolves exact site before dispa
  const result=await bridge('official_site_read',{site,action:'hosting_git_summary'},actor);
  assert.equal(result.data.total,1);
  assert.equal(invokes[1].params.username,'synthetic');assert.equal(invokes[1].params.domain,site);
+});
+
+test('PHP settings permit empty inherited values observed in real provider responses',async()=>{
+ const f=setup('hosting_php_configuration',{php_version:'8.5',php_version_full:'8.5.1',php_versions:{supported:{'8.5':'8.5'}},options:{max_execution_time:{value:'',default:'30'},'session.cookie_samesite':{value:'',default:''}},extensions:{core:{state:'build-in'}}});
+ const r=await f.invoke();assert.equal(r.data.options.max_execution_time.value,'');assert.equal(r.data.options['session.cookie_samesite'].default,'');
+});
+test('database inventory is site-bound and excludes connection details',async()=>{
+ const f=setup('hosting_databases_inventory',{data:[{domain:site,name:'fixture_db',user:'secret-user',host:'private-host',disk_usage_mb:2.5,max_size_mb:512}],meta:{total:1,current_page:1}});
+ const r=await f.invoke();assert.deepEqual(r.data.databases,[{name:'fixture_db',disk_usage_mb:2.5,max_size_mb:512}]);
+ assert.deepEqual(f.calls[0].args,{username:'synthetic',domain:site,page:1,per_page:100,is_assigned:true});
+ await denied(setup('hosting_databases_inventory',{data:[{domain:'other.example.test',name:'x',disk_usage_mb:1,max_size_mb:1}],meta:{total:1,current_page:1}}).invoke(),'DATABASE_SCOPE_MISMATCH');
+});
+test('order and datacenter operations use only resolved order identity',async()=>{
+ const resolveSite=async()=>({site,username:'synthetic',order:123,parent:null});
+ const f=setup('hosting_plan_summary',{data:[{id:123,plan:{name:'Cloud Professional'},status:'active',client_id:456}],meta:{current_page:1,total:1}},{resolveSite});
+ const r=await f.invoke();assert.deepEqual(r.data,{plan:'Cloud Professional',status:'active'});assert.deepEqual(f.calls[0].args,{order_ids:[123],page:1,per_page:100});
+ await denied(setup('hosting_plan_summary',{data:[{id:456}],meta:{current_page:1,total:1}},{resolveSite}).invoke(),'ORDER_SCOPE_MISMATCH');
+ const g=setup('hosting_datacenters',[{title:'Fixture',code:'test',coordinates:{lat:1,lon:2}}],{resolveSite});
+ assert.deepEqual((await g.invoke()).data,{datacenters:[{title:'Fixture',code:'test'}]});assert.deepEqual(g.calls[0].args,{order_id:123});
+});
+test('DNS and domain details stay on exact approved primary domain and redact verification data',async()=>{
+ const f=setup('dns_records',[{name:'@',type:'A',ttl:3600,records:[{content:'192.0.2.1',is_disabled:false}]},{name:'@',type:'TXT',ttl:300,records:[{content:'private-token',is_disabled:false}]}]);
+ const r=await f.invoke();assert.equal(r.data.records[0].records[0].content,'192.0.2.1');assert.equal(r.data.records[1].records[0].content,null);
+ const g=setup('domains_registration',{domain:site,status:'active',is_locked:true,domain_contacts:{owner_id:123},contact_verification:{email:{status:'private'}}});
+ assert.deepEqual((await g.invoke()).data,{domain:site,status:'active',is_locked:true});
+ await denied(setup('domains_renewal',{domain:'other.example.test',status:'active'}).invoke(),'DOMAIN_SCOPE_MISMATCH');
+ const h=setup('dns_records',[],{resolveSite:async()=>({site,username:'synthetic',parent:'example.test'})});
+ await denied(h.invoke(),'EXACT_PRIMARY_DOMAIN_REQUIRED');assert.equal(h.calls.length,0);
+});
+test('file inventory translates provider-relative listing, filters protected and unsafe entries, and preserves pagination',async()=>{
+ const f=setup('hosting_files_inventory',{path:'stage/wp-content',offset:0,total_items:4,items:[{name:'style.css',path:'style.css',type:'file',size_bytes:10},{name:'wp-config.php',path:'wp-config.php',type:'file',size_bytes:20},{name:'themes',path:'themes',type:'directory',size_bytes:0},{name:'outside',path:'outside',type:'symlink',size_bytes:0}]},{args:{directory:'wp-content'},resolveFileTarget:async()=>({username:'synthetic',domain:'example.test',prefix:'stage'})});
+ const r=await f.invoke();assert.deepEqual(r.data.items.map(x=>x.path),['wp-content/style.css','wp-content/themes']);assert.equal(r.data.filtered,2);
+ assert.deepEqual(f.calls[0].args,{username:'synthetic',domain:'example.test',directory:'stage/wp-content',max_depth:1,max_items:100,offset:0});
+ await denied(setup('hosting_files_inventory',{}, {args:{directory:'../other'}}).invoke(),'INVALID_SITE_RELATIVE_PATH');
+ const g=setup('hosting_files_inventory',{path:'stage',offset:0,total_items:1,items:[{name:'file.txt',path:'../other/file.txt',type:'file',size_bytes:1}]},{resolveFileTarget:async()=>({username:'synthetic',domain:'example.test',prefix:'stage'})});
+ await denied(g.invoke(),'FILE_LIST_SCOPE_MISMATCH');
+});
+test('file inventory independently resolves exact parent mapping, rejects cross-account parent',async()=>{
+ const inventory={name:'hosting_websites_list',annotations:{readOnlyHint:true,destructiveHint:false}};
+ const primary='example.test',sub='stage.example.test',root='/home/synthetic/domains/example.test/public_html';
+ const calls=[];
+ let parentAccount='synthetic';
+ const bridge=createOfficialReadBridge({operations:[inventory,...rows],orders:[1],searchOperations:()=>[],invoke:async(_,input)=>{
+  calls.push(input);
+  let data;
+  if(input.operation==='hosting_websites_list'){
+   const isSub=input.params.domain===sub;
+   data={data:[{domain:input.params.domain,website_type:'wordpress',order_id:1,username:isSub?'synthetic':parentAccount,is_enabled:true,parent_domain:isSub?primary:null,root_directory:isSub?root+'/stage':root}],meta:{total:1,current_page:1}};
+  }else data={path:'stage',offset:0,total_items:1,items:[{name:'index.php',path:'index.php',type:'file',size_bytes:8}]};
+  return {content:[{type:'text',text:JSON.stringify(data)}]};
+ }});
+ const result=await bridge('official_site_read',{site:sub,action:'hosting_files_inventory'},actor);
+ assert.equal(result.data.items[0].path,'index.php');assert.equal(calls[2].params.domain,primary);assert.equal(calls[2].params.directory,'stage');
+ parentAccount='other';
+ await denied(bridge('official_site_read',{site:sub,action:'hosting_files_inventory'},actor),'PARENT_SCOPE_MISMATCH');
 });
