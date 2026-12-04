@@ -17,9 +17,9 @@ function setup(action,response,overrides={}){
  return {calls,invoke:()=>invokeReviewedSiteRead({action,site,enabled,resolveSite:async s=>({site:s,username:'synthetic'}),resolveInstallation:async()=>installation,run,...overrides})};
 }
 test('reviewed site policies require the exact upstream schema and read-only metadata',()=>{
- assert.equal(reviewedSitePolicies(rows).length,25);
+ assert.equal(reviewedSitePolicies(rows).length,27);
  const changed=rows.map((x,i)=>i===0?{...x,inputSchema:{...x.inputSchema,required:['username','software','new_scope']}}:x);
- assert.equal(reviewedSitePolicies(changed).length,24);
+ assert.equal(reviewedSitePolicies(changed).length,26);
  assert.equal(reviewedSitePolicies(rows.map(x=>({...x,hidden:true}))).length,0);
  assert.equal(reviewedSitePolicies(rows.map(x=>({...x,annotations:{readOnlyHint:true,destructiveHint:true}}))).length,0);
 });
@@ -258,4 +258,35 @@ test('plugin directory search has bounded query, projected results and no instal
  const r=await f.invoke();assert.deepEqual(r.data,{query:'fixture plugin',results:[{slug:'fixture-plugin',title:'Fixture'}],scope:'public_wordpress_directory',installation_status_verified:false});assert.deepEqual(f.calls[0].args,{search:'fixture plugin'});
  for(const q of ['ab','https://invalid.test','a'.repeat(81),' fixture'])await denied(setup('wordpress_plugin_search',v,{args:{query:q}}).invoke(),'INVALID_PLUGIN_SEARCH');
  await denied(setup('wordpress_plugin_search',[...v,...v],{args:{query:'fixture'}}).invoke(),'AMBIGUOUS_PLUGIN_DIRECTORY_RESPONSE');
+});
+
+test('DNS snapshots list historical IDs and times without exposing reason or arbitrary metadata',async()=>{
+ const v=[{id:5,created_at:'2026-01-03T10:00:00Z',reason:'private-provider-detail'}];
+ const f=setup('dns_snapshots_inventory',v);
+ assert.deepEqual((await f.invoke()).data,{snapshots:[{id:5,created_at:'2026-01-03T10:00:00Z'}]});
+ assert.deepEqual(f.calls[0].args,{domain:site});
+ await denied(setup('dns_snapshots_inventory',[...v,...v]).invoke(),'AMBIGUOUS_DNS_SNAPSHOT');
+ await denied(setup('dns_snapshots_inventory',[{id:0,created_at:v[0].created_at}]).invoke(),'INVALID_DNS_SNAPSHOT_ID');
+ await denied(setup('dns_snapshots_inventory',[{id:5,created_at:'invalid date'}]).invoke(),'INVALID_DNS_SNAPSHOT_DATE');
+});
+test('historical DNS records require a current exact-site inventory match and redact protected values',async()=>{
+ const created_at='2026-01-03T10:00:00Z',id=5,calls=[];
+ let listed=[{id,created_at}],response={id,created_at,reason:'private reason',snapshot:[{name:'@',type:'A',ttl:3600,records:[{content:'192.0.2.1',is_disabled:false}]},{name:'@',type:'TXT',ttl:300,records:[{content:'private-token',is_disabled:false}]}]};
+ const run=async(op,params)=>{calls.push({op,params});return op==='dns_snapshots_list'?listed:response};
+ const invoke=(args={snapshot_id:id},overrides={})=>invokeReviewedSiteRead({action:'dns_snapshot_records',site,args,enabled,resolveSite:async()=>({site,username:'synthetic',parent:null}),run,...overrides});
+ const result=await invoke();
+ assert.deepEqual(calls,[{op:'dns_snapshots_list',params:{domain:site}},{op:'dns_snapshots_get',params:{domain:site,snapshotId:id}}]);
+ assert.equal(result.data.records[0].records[0].content,'192.0.2.1');
+ assert.equal(result.data.records[1].records[0].content,null);
+ assert.ok(!JSON.stringify(result).includes('private'));
+ calls.length=0;
+ await denied(invoke({snapshot_id:12}),'DNS_SNAPSHOT_NOT_FOUND_FOR_SITE');assert.equal(calls.length,1);
+ calls.length=0;
+ await denied(invoke({snapshot_id:id,domain:'other.example.test'}),'INVALID_SITE_READ_ARGUMENTS');
+ await denied(invoke({snapshot_id:'5'}),'INVALID_DNS_SNAPSHOT_ID');
+ await denied(invoke({snapshot_id:id},{resolveSite:async()=>({site,parent:'example.test'})}),'EXACT_PRIMARY_DOMAIN_REQUIRED');
+ await denied(invoke({snapshot_id:id},{enabled:enabled.filter(x=>x!=='dns_snapshots_list')}),'SITE_READ_POLICY_NOT_AVAILABLE');
+ assert.equal(calls.length,0);
+ response={...response,id:6};await denied(invoke(),'DNS_SNAPSHOT_SCOPE_MISMATCH');
+ response={...response,id,created_at:'2026-01-04T10:00:00Z'};await denied(invoke(),'DNS_SNAPSHOT_SCOPE_MISMATCH');
 });

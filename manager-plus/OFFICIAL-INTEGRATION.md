@@ -41,6 +41,11 @@ existing deployment until all acceptance criteria are independently met.
   projects slug/title only, with no installation claim. Remote database rules
   may include unassigned databases; the WooCommerce boolean endpoint uses a
   substring domain filter. Neither is exposed as an exact site read.
+  Historical DNS snapshot inventory and selected record inspection are scoped
+  to an exact approved primary domain. A snapshot ID must first appear in
+  that domain's current inventory, and its ID and timestamp must match on
+  readback. Historical TXT and other non-allowlisted record values remain
+  redacted. Snapshot reasons are omitted. No DNS restoration is enabled.
   Partial provider errors are represented without exposing error text.
   Disabled registered sites remain excluded from a parent site's file scope.
   Catalog results expose only slug, title, and whether a plan upgrade is

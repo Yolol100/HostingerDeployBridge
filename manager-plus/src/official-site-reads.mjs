@@ -74,6 +74,20 @@ const dnsShape=v=>{
     return {name:text(x.name,253),type,ttl:numeric(x.ttl,2147483647),records:x.records.map(record=>{need(obj(record)&&typeof record.content==='string','INVALID_DNS_RESPONSE');return {content:publicValues?text(record.content,2048):null,content_omitted:!publicValues,is_disabled:flag(record.is_disabled)}})};
   })};
 };
+const snapshotId=v=>{need(Number.isSafeInteger(v)&&v>0,'INVALID_DNS_SNAPSHOT_ID');return v};
+const snapshotDate=v=>{need(typeof v==='string'&&v.length>=10&&v.length<=64&&/^\d{4}-\d{2}-\d{2}(?:[T ][0-9:.+Z-]+)?$/.test(v)&&Number.isFinite(Date.parse(v)),'INVALID_DNS_SNAPSHOT_DATE');return v};
+function snapshotList(v){
+  count(v,10000);const seen=new Set();
+  return {snapshots:v.map(row=>{
+    need(obj(row),'INVALID_DNS_SNAPSHOT_RESPONSE');
+    const id=snapshotId(row.id);need(!seen.has(id),'AMBIGUOUS_DNS_SNAPSHOT');seen.add(id);
+    return {id,created_at:snapshotDate(row.created_at)};
+  })};
+}
+function snapshotDetail(v,{snapshot}){
+  need(obj(v)&&obj(snapshot)&&v.id===snapshot.id&&snapshotDate(v.created_at)===snapshot.created_at,'DNS_SNAPSHOT_SCOPE_MISMATCH');
+  return {id:snapshot.id,created_at:snapshot.created_at,...dnsShape(v.snapshot)};
+}
 const safeRelative=(v,allowEmpty=false)=>{try{return relative(v,allowEmpty)}catch{throw new GateError('INVALID_SITE_RELATIVE_PATH')}};
 const isExcluded=(value,roots)=>roots.some(root=>value===root||value.startsWith(root+'/'));
 const fileListShape=(v,{directory,full,offset,excludedRoots=[]})=>{
@@ -220,6 +234,8 @@ export const SITE_READS=Object.freeze({
   hosting_databases_inventory:{name:'hosting_databases_list',scope:'site',schema:pagination,page:true,shape:databaseShape},
   hosting_plan_summary:{name:'hosting_orders_list',scope:'order',summary:true,schema:schema([],{order_ids:'array',page:'integer',per_page:'integer'}),shape:planShape},
   hosting_datacenters:{name:'hosting_datacenters_list',scope:'order',schema:schema(['order_id'],{order_id:'integer'}),shape:datacenters},
+  dns_snapshots_inventory:{name:'dns_snapshots_list',scope:'domain',schema:schema(['domain'],{domain:'string'}),shape:snapshotList},
+  dns_snapshot_records:{name:'dns_snapshots_get',scope:'dns_snapshot',schema:schema(['domain','snapshotId'],{domain:'string',snapshotId:'integer'}),dependsOn:'dns_snapshots_list',shape:snapshotDetail},
   dns_records:{name:'dns_records_list',scope:'domain',schema:schema(['domain'],{domain:'string'}),shape:dnsShape},
   domains_registration:{name:'domains_portfolio_get',scope:'domain',schema:schema(['domain'],{domain:'string'}),shape:domainShape},
   domains_renewal:{name:'domains_portfolio_renewal-information',scope:'domain',schema:schema(['domain'],{domain:'string'}),shape:domainShape},
@@ -239,18 +255,19 @@ export async function invokeReviewedSiteRead({action,site,args={},enabled,resolv
   need(typeof action==='string'&&Object.hasOwn(SITE_READS,action),'UNKNOWN_OR_DISABLED_OPERATION');
   const policy=SITE_READS[action];
   need(enabled.includes(policy.name),'SITE_READ_POLICY_NOT_AVAILABLE');
-  const allowedArgs=policy.scope==='file_root'?['directory','offset']:policy.page?['page']:policy.scope==='site_dns'?['record_type']:policy.scope==='plugin_search'?['query']:[];
+  const allowedArgs=policy.scope==='file_root'?['directory','offset']:policy.page?['page']:policy.scope==='site_dns'?['record_type']:policy.scope==='plugin_search'?['query']:policy.scope==='dns_snapshot'?['snapshot_id']:[];
   need(obj(args)&&Object.keys(args).every(k=>allowedArgs.includes(k)),'INVALID_SITE_READ_ARGUMENTS');
   const recordType=args.record_type??'A',query=args.query;
   if(policy.scope==='site_dns')need(['A','AAAA'].includes(recordType),'INVALID_PROPAGATION_RECORD_TYPE');
   if(policy.scope==='plugin_search')need(typeof query==='string'&&query===query.trim()&&/^[A-Za-z0-9][A-Za-z0-9 _-]{2,79}$/.test(query),'INVALID_PLUGIN_SEARCH');
+  const requestedSnapshot=policy.scope==='dns_snapshot'?snapshotId(args.snapshot_id):null;
   const page=args.page??1;
   need(Number.isSafeInteger(page)&&page>=1&&page<=100,'INVALID_SITE_READ_PAGE');
   const directory=policy.scope==='file_root'?safeRelative(args.directory??'',true):'';
   const offset=args.offset??0;
   need(Number.isSafeInteger(offset)&&offset>=0&&offset<=100000,'INVALID_SITE_READ_OFFSET');
   const target=await resolveSite(site);
-  let identity,installation,full=directory,excludedRoots=[];
+  let identity,installation,snapshot,full=directory,excludedRoots=[];
   if(policy.scope==='installation')identity=await resolveInstallation(target);
   else if(policy.scope==='installation_validity'){
     installation=await resolveInstallation(target,{requireValid:false});
@@ -270,6 +287,13 @@ export async function invokeReviewedSiteRead({action,site,args={},enabled,resolv
     identity={order_id:target.order,domain:target.site};
   }else if(policy.scope==='site_domain'){
     identity={domain:target.site};
+  }else if(policy.scope==='dns_snapshot'){
+    need(target.parent===null||target.parent===undefined,'EXACT_PRIMARY_DOMAIN_REQUIRED');
+    need(enabled.includes(policy.dependsOn),'SITE_READ_POLICY_NOT_AVAILABLE');
+    const inventory=snapshotList(await run(policy.dependsOn,{domain:target.site}));
+    snapshot=inventory.snapshots.find(row=>row.id===requestedSnapshot);
+    need(snapshot,'DNS_SNAPSHOT_NOT_FOUND_FOR_SITE');
+    identity={domain:target.site,snapshotId:snapshot.id};
   }else if(policy.scope==='domain'){
     need(target.parent===null||target.parent===undefined,'EXACT_PRIMARY_DOMAIN_REQUIRED');
     identity={domain:target.site};
@@ -283,5 +307,5 @@ export async function invokeReviewedSiteRead({action,site,args={},enabled,resolv
     identity={username:fileTarget.username,domain:fileTarget.domain,directory:full,max_depth:1,max_items:100,offset};
   }else identity={username:target.username,domain:target.site,...(policy.page?{page,per_page:100,is_assigned:true}:{})};
   const data=await run(policy.name,{...identity,...policy.params});
-  return {site:target.site,operation:policy.name,coverage:policy.summary?'summary_only':'projected_read',data:policy.shape(data,{target,page,directory,full,offset,excludedRoots,installation,recordType,query}),source:'official_hostinger_mcp',write_access_verified:false};
+  return {site:target.site,operation:policy.name,coverage:policy.summary?'summary_only':'projected_read',data:policy.shape(data,{target,page,directory,full,offset,excludedRoots,installation,recordType,query,snapshot}),source:'official_hostinger_mcp',write_access_verified:false};
 }

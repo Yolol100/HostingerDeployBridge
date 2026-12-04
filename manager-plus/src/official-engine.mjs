@@ -42,7 +42,8 @@ export function catalogReceipt(operations) {
   const inventory = operations.find(op => op.name === INVENTORY && !op.hidden && !op.internal && op.annotations?.readOnlyHint === true && op.annotations?.destructiveHint === false);
   check(inventory, 'UPSTREAM_INVENTORY_CHANGED');
   const summaryAvailable = SUMMARY_OPS.every(name => operations.some(op => op.name === name && readMetadata(op)));
-  const reviewed = reviewedSitePolicies(operations).filter(([,policy]) => !['installation','installation_validity'].includes(policy.scope) || summaryAvailable);
+  const reviewedBase = reviewedSitePolicies(operations).filter(([,policy]) => !['installation','installation_validity'].includes(policy.scope) || summaryAvailable);
+  const reviewed = reviewedBase.filter(([,policy])=>!policy.dependsOn||reviewedBase.some(([,dependency])=>dependency.name===policy.dependsOn));
   const enabled = [INVENTORY, ...(summaryAvailable ? SUMMARY_OPS : []), ...reviewed.map(([,policy])=>policy.name)];
   const reviewed_site_actions = Object.fromEntries(reviewed.map(([action,policy])=>[action,{operation:policy.name,coverage:policy.summary?'summary_only':'projected_read'}]));
   const reviewed_write_actions=Object.fromEntries(reviewedOfficialWrites(operations).filter(([,p])=>summaryAvailable&&enabled.includes(p.read)).map(([action,p])=>[action,{operation:p.write,asynchronous:p.async===true,cache_ack_only:p.ackOnly===true}]));
@@ -216,7 +217,7 @@ export function createOfficialReadBridge({ operations, searchOperations, invoke,
       return { operations: hits.map(op => ({ ...op, ...operationCoverage(op.operation,actor) })) };
     }
     if (name === 'official_site_read') {
-      plainArgs(args,['site','action','directory','offset','page','record_type','query']);
+      plainArgs(args,['site','action','directory','offset','page','record_type','query','snapshot_id']);
       const {site,action,...options}=args;
       return invokeReviewedSiteRead({action,site,args:options,enabled:receipt.enabled_execute,resolveSite:exactSite,resolveInstallation:exactInstallation,resolveFileTarget:exactFileTarget,run});
     }
