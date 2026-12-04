@@ -27,8 +27,8 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
-          node-version: '22'
-      - run: npm ci --ignore-scripts --offline --no-audit --no-fund
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run build
       - run: node --check gateway/handler.mjs && node --check gateway/worker.mjs && node --check auth-extension/resource-policy.mjs
       - run: npm test
