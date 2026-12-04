@@ -24,6 +24,10 @@ existing deployment until all acceptance criteria are independently met.
   Builder/Horizons product is excluded only when all filesystem mapping fields
   are explicitly null, as observed in the provider inventory. Unknown or
   partially mapped products still fail closed.
+  Additional projected reads cover AI option status (including unknown/null),
+  recommended plugins, and order-scoped suggested plugins and available themes.
+  Catalog results expose only slug, title, and whether a plan upgrade is
+  required; they neither install packages nor change subscription plans.
   Protected paths, credential-like DNS values and connection details are omitted.
   The provider text-preview response has not been verified through this adapter.
   A real upstream stdio handshake/inventory test uses the pinned package and a

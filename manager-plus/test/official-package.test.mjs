@@ -17,8 +17,8 @@ test('actual pinned upstream package supplies complete visible catalog',async()=
   assert.equal(pkg.name,'@hostinger/mcp');assert.equal(pkg.version,OFFICIAL_VERSION);
   const receipt=catalogReceipt(operations);
   assert.equal(receipt.total,469);assert.equal(receipt.visible,424);
-  assert.equal(receipt.hidden,45);assert.equal(receipt.enabled_execute.length,19);
-  assert.equal(receipt.remaining_visible,405);assert.equal(receipt.production_writes_enabled,false);
+  assert.equal(receipt.hidden,45);assert.equal(receipt.enabled_execute.length,23);
+  assert.equal(receipt.remaining_visible,401);assert.equal(receipt.production_writes_enabled,false);
   const found=await call('official_search',{query:'list websites',limit:10},actor);
   assert.ok(found.operations.some(op=>op.operation==='hosting_websites_list'&&op.enabled_in_manager_plus));
 });
@@ -29,7 +29,7 @@ test('all visible operations have a reconciled stable coverage record and no liv
     all.push(...page.operations);offset=page.next_offset;
   }while(offset!==null);
   assert.equal(all.length,424);assert.equal(new Set(all.map(op=>op.operation)).size,424);
-  assert.equal(all.filter(op=>op.candidate_status==='CANDIDATE_POLICY_AVAILABLE').length,19);
+  assert.equal(all.filter(op=>op.candidate_status==='CANDIDATE_POLICY_AVAILABLE').length,23);
   assert.ok(all.every(op=>op.live_execution_verified===false));
   assert.deepEqual(all.map(op=>op.operation),operations.filter(op=>!op.hidden&&!op.internal).map(op=>op.name).sort());
   await assert.rejects(call('official_catalog_coverage',{offset:425},actor),/INVALID_COVERAGE_PAGE/);

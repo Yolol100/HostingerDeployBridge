@@ -95,12 +95,35 @@ const fileListShape=(v,{directory,full,offset,excludedRoots=[]})=>{
   }
   return {directory,offset,total,returned,filtered,items,next_offset:offset+returned<total&&returned>0?offset+returned:null};
 };
+const nullableFlag=v=>v===null?null:flag(v);
+const aiOptions=v=>{
+  need(obj(v)&&Object.hasOwn(v,'is_llmstxt_enabled')&&Object.hasOwn(v,'is_web2agent_enabled'),'INVALID_SITE_READ_RESPONSE');
+  return {is_llmstxt_enabled:nullableFlag(v.is_llmstxt_enabled),is_web2agent_enabled:nullableFlag(v.is_web2agent_enabled)};
+};
+const catalogItems=rows=>{
+  count(rows,1000);
+  return rows.map(row=>{
+    need(obj(row),'INVALID_SITE_READ_RESPONSE');
+    return {slug:text(row.slug),title:text(row.title,256),is_plan_upgrade_needed:flag(row.is_plan_upgrade_needed)};
+  });
+};
+const suggestedPlugins=v=>{
+  count(v,100);
+  return {groups:v.map(row=>{
+    need(obj(row),'INVALID_SITE_READ_RESPONSE');
+    return {website_type:text(row.website_type,64),plugins:catalogItems(row.plugins)};
+  })};
+};
 // A finite reviewed list, never caller-supplied upstream routes or identities.
 // Responses are projected; raw secrets, environment variables, internal paths,
 // repository clone URLs, redirect URLs, and download links are not returned.
 export const SITE_READS=Object.freeze({
   wordpress_installations_list_core_updates:{name:'wordpress_installations_list-core-updates',scope:'installation',shape:v=>{count(v,100);return {updates:v.map(x=>{need(obj(x),'INVALID_SITE_READ_RESPONSE');return {version:version(x.version),type:text(x.type,64)}})}}},
   wordpress_litespeed_cache:{name:'wordpress_litespeed-cache_show-lite-speed-status',scope:'installation',shape:v=>{need(obj(v),'INVALID_SITE_READ_RESPONSE');return {is_installed:flag(v.is_installed),is_active:flag(v.is_active)}}},
+  wordpress_ai_options:{name:'wordpress_ai-tools_show-option-status',scope:'installation',shape:aiOptions},
+  wordpress_recommended_plugins:{name:'wordpress_plugins_list',scope:'installation',shape:v=>({plugins:catalogItems(v)})},
+  wordpress_suggested_plugins:{name:'wordpress_plugins_list-suggested',scope:'order',schema:schema([],{order_id:'integer'}),shape:suggestedPlugins},
+  wordpress_available_themes:{name:'wordpress_themes_list',scope:'order',schema:schema([],{order_id:'integer'}),shape:v=>({themes:catalogItems(v)})},
   wordpress_maintenance:{name:'wordpress_maintenance_show-status',scope:'installation',shape:readStatus},
   wordpress_object_cache:{name:'wordpress_object-cache_show-memcached-status',scope:'installation',shape:readStatus},
   hosting_php_configuration:{name:'hosting_php_get',scope:'site',shape:php},

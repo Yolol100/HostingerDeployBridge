@@ -17,9 +17,9 @@ function setup(action,response,overrides={}){
  return {calls,invoke:()=>invokeReviewedSiteRead({action,site,enabled,resolveSite:async s=>({site:s,username:'synthetic'}),resolveInstallation:async()=>installation,run,...overrides})};
 }
 test('reviewed site policies require the exact upstream schema and read-only metadata',()=>{
- assert.equal(reviewedSitePolicies(rows).length,14);
+ assert.equal(reviewedSitePolicies(rows).length,18);
  const changed=rows.map((x,i)=>i===0?{...x,inputSchema:{...x.inputSchema,required:['username','software','new_scope']}}:x);
- assert.equal(reviewedSitePolicies(changed).length,13);
+ assert.equal(reviewedSitePolicies(changed).length,17);
  assert.equal(reviewedSitePolicies(rows.map(x=>({...x,hidden:true}))).length,0);
  assert.equal(reviewedSitePolicies(rows.map(x=>({...x,annotations:{readOnlyHint:true,destructiveHint:true}}))).length,0);
 });
@@ -172,4 +172,29 @@ test('only the explicitly unmapped Horizons product is excluded from filesystem 
  managed={...managed,website_type:'horizons',root_directory:root+'/managed'};
  await denied(bridge('official_site_read',{site:primary,action:'hosting_files_inventory'},actor),'INCOMPLETE_FILE_ROOT_INVENTORY');
  assert.equal(calls.filter(x=>x.operation==='hosting_files_list-website-and-directories').length,1);
+});
+
+test('AI option read preserves unknown null values and rejects missing or malformed status',async()=>{
+ const f=setup('wordpress_ai_options',{is_llmstxt_enabled:null,is_web2agent_enabled:false,secret:'private'});
+ assert.deepEqual((await f.invoke()).data,{is_llmstxt_enabled:null,is_web2agent_enabled:false});
+ assert.deepEqual(f.calls[0].args,installation);
+ await denied(setup('wordpress_ai_options',{is_llmstxt_enabled:true}).invoke(),'INVALID_SITE_READ_RESPONSE');
+ await denied(setup('wordpress_ai_options',{is_llmstxt_enabled:'true',is_web2agent_enabled:false}).invoke(),'INVALID_SITE_READ_RESPONSE');
+});
+test('recommended plugin and order-bound catalogs expose only reviewed package fields',async()=>{
+ const item={slug:'fixture-plugin',title:'Fixture',is_plan_upgrade_needed:false,link:'https://private.invalid',description:'private'};
+ const projected={slug:'fixture-plugin',title:'Fixture',is_plan_upgrade_needed:false};
+ const f=setup('wordpress_recommended_plugins',[item]);
+ assert.deepEqual((await f.invoke()).data,{plugins:[projected]});
+ assert.deepEqual(f.calls[0].args,installation);
+ const resolveSite=async()=>({site,username:'synthetic',order:123,parent:null});
+ const g=setup('wordpress_suggested_plugins',[{website_type:'business',plugins:[item]}],{resolveSite});
+ assert.deepEqual((await g.invoke()).data,{groups:[{website_type:'business',plugins:[projected]}]});
+ assert.deepEqual(g.calls[0].args,{order_id:123});
+ const h=setup('wordpress_available_themes',[item],{resolveSite});
+ assert.deepEqual((await h.invoke()).data,{themes:[projected]});
+ assert.deepEqual(h.calls[0].args,{order_id:123});
+ await denied(setup('wordpress_available_themes',[item],{resolveSite,args:{order_id:456}}).invoke(),'INVALID_SITE_READ_ARGUMENTS');
+ await denied(setup('wordpress_available_themes',[item],{resolveSite:async()=>({site,username:'synthetic'})}).invoke(),'ORDER_SCOPE_MISMATCH');
+ await denied(setup('wordpress_recommended_plugins',[{...item,is_plan_upgrade_needed:'false'}]).invoke(),'INVALID_SITE_READ_RESPONSE');
 });
