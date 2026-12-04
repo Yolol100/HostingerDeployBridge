@@ -5,6 +5,7 @@ import http from 'node:http';
 import Provider from 'oidc-provider';
 import {createOAuthIssuer,oauthConfig,OAUTH_CLIENT_ID} from '../src/oauth-issuer.mjs';
 import {createServer} from '../src/server.mjs';
+import {createVerifier} from '../src/security.mjs';
 
 const ORIGIN='https://ambient-red-salmon-75.hostingersite.com';
 const {privateKey}=generateKeyPairSync('rsa',{modulusLength:2048});
@@ -111,7 +112,8 @@ test('OAuth authorization completes GitHub login, explicit consent, PKCE token e
  };
  const issuer=await createOAuthIssuer({env,publicUrl:ORIGIN,poolFactory:statefulPoolFactory,fetchFn,providerFactory:(c,options)=>new Provider(c.issuer,{...options,adapter:TestAdapter})});
  t.after(()=>issuer.close());
- const server=createServer({publicUrl:ORIGIN,issuer:ORIGIN,authenticate:async()=>{throw Error('not authorized')},invoke:async()=>{throw Error('not used')},oauthHandler:issuer.handle});server.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));t.after(()=>new Promise(r=>server.close(r)));
+ const authenticate=createVerifier({issuer:ORIGIN,audience:ORIGIN+'/mcp',allowedSubjects:['123456'],jwksUrl:ORIGIN+'/jwks',fetchJwks:async()=>({keys:[issuer.config.publicJwk]})});
+ const server=createServer({publicUrl:ORIGIN,issuer:ORIGIN,authenticate,invoke:async(name,args,actor)=>({name,args,subject_verified:actor.subject==='123456'}),oauthHandler:issuer.handle});server.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));t.after(()=>new Promise(r=>server.close(r)));
  const port=server.address().port;
  const jar=new Map(),callback='https://chatgpt.com/connector_platform_oauth_redirect';
  const verifier='qwertyuiopasdfghjklzxcvbnmqwertyuiopasdfghjkl';
@@ -151,6 +153,20 @@ test('OAuth authorization completes GitHub login, explicit consent, PKCE token e
  const tokenBody=new URLSearchParams({grant_type:'authorization_code',code,redirect_uri:callback,client_id:OAUTH_CLIENT_ID,code_verifier:verifier,resource:ORIGIN+'/mcp'}).toString();
  response=await postRequest(`http://127.0.0.1:${server.address().port}/token`,{'Content-Type':'application/x-www-form-urlencoded',Accept:'application/json'},tokenBody);assert.equal(response.status,200,response.body);const token=JSON.parse(response.body);assert.equal(token.token_type,'Bearer');assert.ok(token.refresh_token);assert.ok(token.access_token);
  const claims=JSON.parse(Buffer.from(token.access_token.split('.')[1],'base64url').toString('utf8'));assert.equal(claims.iss,ORIGIN);assert.equal(claims.aud,ORIGIN+'/mcp');assert.equal(claims.sub,'123456');assert.ok(claims.scope.includes('hosting:read'));assert.ok(claims.scope.includes('hosting:stage'));
+ const mcpUrl='http://127.0.0.1:'+port+'/mcp';
+ const mcp=async(access,method,id=1,params={})=>postRequest(mcpUrl,{'Content-Type':'application/json',Accept:'application/json, text/event-stream',Authorization:'Bearer '+access,'MCP-Protocol-Version':'2025-11-25'},JSON.stringify({jsonrpc:'2.0',id,method,params}));
+ for(const access of [token.access_token]){
+  const initialized=await mcp(access,'initialize',1,{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'fixture',version:'1.0'}});
+  assert.equal(initialized.status,200,'issued token rejected at initialize');assert.equal(JSON.parse(initialized.body).result.protocolVersion,'2025-11-25');
+  const listed=await mcp(access,'tools/list',2);
+  assert.equal(listed.status,200,'issued token rejected at tools/list');assert.ok(JSON.parse(listed.body).result.tools.some(t=>t.name==='list_websites'));
+  assert.equal((await mcp(access,'tools/call',3,{name:'list_websites',arguments:{}})).status,200);
+ }
+ assert.equal((await mcp('invalid-fixture-token','tools/list')).status,401);
+ const refreshBody=new URLSearchParams({grant_type:'refresh_token',refresh_token:token.refresh_token,client_id:OAUTH_CLIENT_ID,resource:ORIGIN+'/mcp'}).toString();
+ const refreshed=await postRequest('http://127.0.0.1:'+port+'/token',{'Content-Type':'application/x-www-form-urlencoded',Accept:'application/json'},refreshBody);
+ assert.equal(refreshed.status,200,'standard refresh rejected');const rt=JSON.parse(refreshed.body);
+ assert.ok(rt.access_token);assert.equal((await mcp(rt.access_token,'tools/list',4)).status,200,'refreshed token rejected at tools/list');
  assert.deepEqual(upstream.map(x=>x.url),['https://github.com/login/oauth/access_token','https://api.github.com/user']);
 });
 
