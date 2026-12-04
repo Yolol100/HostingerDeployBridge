@@ -52,9 +52,15 @@ The production storage is deliberately not yet registered as a remote MCP
 tool and is not deployed. A candidate production dispatcher requires a separate
 hosting:production authorization, actual runtime verification and an independent
 short-lived signed owner approval tied to the exact plan and operation. The
-signer and service-to-service transport are not yet connected. A candidate
-persistent replay ledger uses private POSIX storage with exclusive creation
-and fsync. Sharing that durable state across real worker instances remains
+owner-approval signer is not yet connected. The candidate service-to-service
+transport uses a fixed HTTPS endpoint and site/subject registry, distinct
+short-lived body-bound signed transport assertions, an independent approval
+key, and separate durable replay ledgers. Its dedicated HTTP handler is not
+registered on the deployed MCP server. A real loopback worker test exercises
+private file deletion, readback, and rollback. The persistent replay ledgers
+use private POSIX storage with exclusive creation and fsync. The transport uses the existing pinned HTTPS client without redirects; a lost
+mutation response requires plan-status reconciliation, never automatic retry.
+Sharing that durable state across real worker instances remains
 an acceptance requirement. A plan hash alone is never sufficient production approval. Existing OAuth scopes must not silently authorize
 production writes. A per-hosting-user HTTPS service, dedicated production
 authorization, cross-account scope isolation and real provider permissions

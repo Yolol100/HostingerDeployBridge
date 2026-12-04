@@ -13,9 +13,10 @@ async function syncDirectory(dir){
 // Backed by the existing production storage's verified private state directory.
 // Every replica must use the same durable filesystem. This implementation does
 // not prove that Hostinger mounts that filesystem or provides an exclusive lease.
-export function createDurableApprovalLedger({storage,maxRecords=4096,now=()=>Math.floor(Date.now()/1000)}){
+export function createDurableApprovalLedger({storage,namespace='approval',maxRecords=4096,now=()=>Math.floor(Date.now()/1000)}){
   need(storage&&typeof storage.privateState==='function'&&typeof storage.stateDir==='string'&&path.isAbsolute(storage.stateDir)&&Number.isSafeInteger(maxRecords)&&maxRecords>=1&&maxRecords<=100000,'INVALID_APPROVAL_LEDGER_CONFIG');
-  const root=storage.stateDir,dir=path.join(root,'production-approvals');
+  need(['approval','transport'].includes(namespace),'INVALID_APPROVAL_LEDGER_NAMESPACE');
+  const root=storage.stateDir,dir=path.join(root,namespace==='approval'?'production-approvals':'production-transport-receipts');
   return async function consume(record){
     obj(record,['id','expiresAt','receiptSha256']);
     const t=now();
