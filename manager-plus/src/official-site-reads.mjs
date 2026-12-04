@@ -164,11 +164,45 @@ const setupStatus=(v,{target})=>{
     return {status:row.status};
   })};
 };
+const installationValidity=(v,{installation})=>{
+  need(Array.isArray(v)&&v.length===1&&obj(v[0])&&v[0].software_id===installation.software,'INSTALLATION_SCOPE_MISMATCH');
+  return {is_valid:flag(v[0].is_valid),force_refresh:false};
+};
+const propagationShape=(v,{target,recordType})=>{
+  need(obj(v)&&obj(v.authoritative)&&typeof v.authoritative.zone==='string'&&DOMAIN.test(v.authoritative.zone)&&(target.site===v.authoritative.zone||target.site.endsWith('.'+v.authoritative.zone)),'DNS_SCOPE_MISMATCH');
+  const family=recordType==='A'?4:6;
+  function records(values){
+    count(values,1000);need(values.every(x=>typeof x==='string'&&isIP(x)===family),'INVALID_DNS_RESPONSE');return values;
+  }
+  count(v.authoritative.nameservers,100);count(v.vantage_points,200);
+  const auth=v.authoritative.nameservers.map(row=>{
+    need(obj(row),'INVALID_DNS_RESPONSE');
+    return {records:records(row.records),ttl:numeric(row.ttl,2147483647)};
+  });
+  const points=v.vantage_points.map(row=>{
+    need(obj(row),'INVALID_DNS_RESPONSE');
+    return {has_records:records(row.records).length>0,is_propagated:flag(row.is_propagated)};
+  });
+  const hasRecords=auth.some(x=>x.records.length>0);
+  return {record_type:recordType,authoritative_zone:v.authoritative.zone,authoritative_records:[...new Set(auth.flatMap(x=>x.records))].sort(),nameservers_checked:auth.length,ttl_seconds:auth.map(x=>x.ttl),vantage_points_checked:points.length,vantage_points_propagated:points.filter(x=>x.is_propagated).length,vantage_points_with_records:points.filter(x=>x.has_records).length,all_reported_propagated:hasRecords&&points.length>0&&points.every(x=>x.is_propagated&&x.has_records),website_availability_verified:false};
+};
+const pluginSearchShape=(v,{query})=>{
+  count(v,1000);
+  const results=v.map(row=>{
+    need(obj(row)&&typeof row.slug==='string'&&/^[a-z0-9][a-z0-9_-]{0,127}$/.test(row.slug),'INVALID_PLUGIN_DIRECTORY_RESPONSE');
+    return {slug:row.slug,title:text(row.title,256)};
+  });
+  need(new Set(results.map(x=>x.slug)).size===results.length,'AMBIGUOUS_PLUGIN_DIRECTORY_RESPONSE');
+  return {query,results,scope:'public_wordpress_directory',installation_status_verified:false};
+};
 // A finite reviewed list, never caller-supplied upstream routes or identities.
 // Responses are projected; raw secrets, environment variables, internal paths,
 // repository clone URLs, redirect URLs, and download links are not returned.
 export const SITE_READS=Object.freeze({
   wordpress_installations_list_core_updates:{name:'wordpress_installations_list-core-updates',scope:'installation',shape:v=>{count(v,100);return {updates:v.map(x=>{need(obj(x),'INVALID_SITE_READ_RESPONSE');return {version:version(x.version),type:text(x.type,64)}})}}},
+  wordpress_installation_validity:{name:'wordpress_installations_check-if-are-valid',scope:'installation_validity',schema:schema(['username','software_ids'],{username:'string',software_ids:'array',force:'boolean'}),shape:installationValidity},
+  wordpress_plugin_search:{name:'wordpress_plugins_search',scope:'plugin_search',schema:schema(['search'],{search:'string'}),shape:pluginSearchShape},
+  dns_propagation:{name:'dns_propagation_check-record',scope:'site_dns',schema:schema(['domain','type'],{domain:'string',type:'string'}),shape:propagationShape},
   wordpress_litespeed_cache:{name:'wordpress_litespeed-cache_show-lite-speed-status',scope:'installation',shape:v=>{need(obj(v),'INVALID_SITE_READ_RESPONSE');return {is_installed:flag(v.is_installed),is_active:flag(v.is_active)}}},
   wordpress_ai_options:{name:'wordpress_ai-tools_show-option-status',scope:'installation',shape:aiOptions},
   wordpress_recommended_plugins:{name:'wordpress_plugins_list',scope:'installation',shape:v=>({plugins:catalogItems(v)})},
@@ -205,16 +239,27 @@ export async function invokeReviewedSiteRead({action,site,args={},enabled,resolv
   need(typeof action==='string'&&Object.hasOwn(SITE_READS,action),'UNKNOWN_OR_DISABLED_OPERATION');
   const policy=SITE_READS[action];
   need(enabled.includes(policy.name),'SITE_READ_POLICY_NOT_AVAILABLE');
-  need(obj(args)&&Object.keys(args).every(k=>policy.scope==='file_root'?['directory','offset'].includes(k):policy.page?k==='page':false),'INVALID_SITE_READ_ARGUMENTS');
+  const allowedArgs=policy.scope==='file_root'?['directory','offset']:policy.page?['page']:policy.scope==='site_dns'?['record_type']:policy.scope==='plugin_search'?['query']:[];
+  need(obj(args)&&Object.keys(args).every(k=>allowedArgs.includes(k)),'INVALID_SITE_READ_ARGUMENTS');
+  const recordType=args.record_type??'A',query=args.query;
+  if(policy.scope==='site_dns')need(['A','AAAA'].includes(recordType),'INVALID_PROPAGATION_RECORD_TYPE');
+  if(policy.scope==='plugin_search')need(typeof query==='string'&&query===query.trim()&&/^[A-Za-z0-9][A-Za-z0-9 _-]{2,79}$/.test(query),'INVALID_PLUGIN_SEARCH');
   const page=args.page??1;
   need(Number.isSafeInteger(page)&&page>=1&&page<=100,'INVALID_SITE_READ_PAGE');
   const directory=policy.scope==='file_root'?safeRelative(args.directory??'',true):'';
   const offset=args.offset??0;
   need(Number.isSafeInteger(offset)&&offset>=0&&offset<=100000,'INVALID_SITE_READ_OFFSET');
   const target=await resolveSite(site);
-  let identity,full=directory,excludedRoots=[];
+  let identity,installation,full=directory,excludedRoots=[];
   if(policy.scope==='installation')identity=await resolveInstallation(target);
-  else if(policy.scope==='order'){
+  else if(policy.scope==='installation_validity'){
+    installation=await resolveInstallation(target,{requireValid:false});
+    identity={username:installation.username,software_ids:[installation.software],force:false};
+  }else if(policy.scope==='site_dns'){
+    identity={domain:target.site,type:recordType};
+  }else if(policy.scope==='plugin_search'){
+    identity={search:query};
+  }else if(policy.scope==='order'){
     need(Number.isSafeInteger(target.order)&&target.order>0,'ORDER_SCOPE_MISMATCH');
     identity=action==='hosting_plan_summary'?{order_ids:[target.order],page:1,per_page:100}:{order_id:target.order};
   }else if(policy.scope==='account'){
@@ -238,5 +283,5 @@ export async function invokeReviewedSiteRead({action,site,args={},enabled,resolv
     identity={username:fileTarget.username,domain:fileTarget.domain,directory:full,max_depth:1,max_items:100,offset};
   }else identity={username:target.username,domain:target.site,...(policy.page?{page,per_page:100,is_assigned:true}:{})};
   const data=await run(policy.name,{...identity,...policy.params});
-  return {site:target.site,operation:policy.name,coverage:policy.summary?'summary_only':'projected_read',data:policy.shape(data,{target,page,directory,full,offset,excludedRoots}),source:'official_hostinger_mcp',write_access_verified:false};
+  return {site:target.site,operation:policy.name,coverage:policy.summary?'summary_only':'projected_read',data:policy.shape(data,{target,page,directory,full,offset,excludedRoots,installation,recordType,query}),source:'official_hostinger_mcp',write_access_verified:false};
 }

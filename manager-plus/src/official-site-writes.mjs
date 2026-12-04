@@ -47,6 +47,10 @@ function plugin(enabled){
 const policies=Object.freeze({
  maintenance:toggle('wordpress_maintenance_show-status','wordpress_maintenance_toggle','/maintenance/toggle','disabled','enabled'),
  object_cache:toggle('wordpress_object-cache_show-memcached-status','wordpress_object-cache_toggle-memcached','/memcached/toggle','inactive','active'),
+ llmstxt: {read:'wordpress_ai-tools_show-option-status',write:'wordpress_ai-tools_set-option-status',method:'PATCH',route:'/hostinger-plugins/ai-option/status',destructive:true,params:{option:'string',enable:'boolean'},
+    input:args=>{obj(args,['enabled']);return {enabled:bool(args.enabled)}},
+    state:data=>{need(object(data)&&typeof data.is_llmstxt_enabled==='boolean','LLMSTXT_BASELINE_UNKNOWN');return {enabled:data.is_llmstxt_enabled}},
+    after:(_,input)=>({enabled:input.enabled}),call:input=>({option:'llmstxt',enable:input.enabled})},
  plugin_activate:plugin(true),
  plugin_deactivate:plugin(false),
  theme_activate:{read:'wordpress_themes_list-installed',write:'wordpress_themes_activate',method:'POST',route:'/themes/activate',destructive:false,async:true,params:{theme:'string'},

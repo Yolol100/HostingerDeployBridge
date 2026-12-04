@@ -17,9 +17,9 @@ function setup(action,response,overrides={}){
  return {calls,invoke:()=>invokeReviewedSiteRead({action,site,enabled,resolveSite:async s=>({site:s,username:'synthetic'}),resolveInstallation:async()=>installation,run,...overrides})};
 }
 test('reviewed site policies require the exact upstream schema and read-only metadata',()=>{
- assert.equal(reviewedSitePolicies(rows).length,22);
+ assert.equal(reviewedSitePolicies(rows).length,25);
  const changed=rows.map((x,i)=>i===0?{...x,inputSchema:{...x.inputSchema,required:['username','software','new_scope']}}:x);
- assert.equal(reviewedSitePolicies(changed).length,21);
+ assert.equal(reviewedSitePolicies(changed).length,24);
  assert.equal(reviewedSitePolicies(rows.map(x=>({...x,hidden:true}))).length,0);
  assert.equal(reviewedSitePolicies(rows.map(x=>({...x,annotations:{readOnlyHint:true,destructiveHint:true}}))).length,0);
 });
@@ -232,4 +232,30 @@ test('cron inventory is account summary only and setup polling does not infer re
  const h=setup('hosting_website_setup_status',[{domain:site,order_id:123,status:'running',error:{message:'private'}}],{resolveSite});
  assert.deepEqual((await h.invoke()).data.setups,[{status:'running'}]);
  await denied(setup('hosting_website_setup_status',[{domain:'other.example.test',status:'running'}],{resolveSite}).invoke(),'SETUP_SCOPE_MISMATCH');
+});
+
+test('validity diagnostic accepts only exact resolved installation, including broken state, without force refresh',async()=>{
+ const resolveInstallation=async(target,opts)=>{assert.deepEqual(opts,{requireValid:false});return installation};
+ const f=setup('wordpress_installation_validity',[{software_id:installation.software,is_valid:false,secret:'private'}],{resolveInstallation});
+ const r=await f.invoke();assert.deepEqual(r.data,{is_valid:false,force_refresh:false});
+ assert.deepEqual(f.calls[0].args,{username:installation.username,software_ids:[installation.software],force:false});
+ await denied(setup('wordpress_installation_validity',[{software_id:'different',is_valid:true}],{resolveInstallation}).invoke(),'INSTALLATION_SCOPE_MISMATCH');
+ await denied(setup('wordpress_installation_validity',[],{resolveInstallation}).invoke(),'INSTALLATION_SCOPE_MISMATCH');
+});
+test('DNS propagation distinguishes no records, partial propagation and site availability',async()=>{
+ const v={authoritative:{zone:'example.test',nameservers:[{records:['192.0.2.1'],ttl:300}]},vantage_points:[{records:['192.0.2.1'],is_propagated:true},{records:[],is_propagated:false}]};
+ const f=setup('dns_propagation',v,{args:{record_type:'A'}});
+ const r=await f.invoke();assert.equal(r.data.all_reported_propagated,false);assert.equal(r.data.vantage_points_propagated,1);assert.equal(r.data.website_availability_verified,false);assert.deepEqual(f.calls[0].args,{domain:site,type:'A'});
+ const empty={authoritative:{zone:'example.test',nameservers:[{records:[],ttl:0}]},vantage_points:[{records:[],is_propagated:true}]};
+ assert.equal((await setup('dns_propagation',empty).invoke()).data.all_reported_propagated,false);
+ await denied(setup('dns_propagation',v,{args:{record_type:'TXT'}}).invoke(),'INVALID_PROPAGATION_RECORD_TYPE');
+ await denied(setup('dns_propagation',{...v,authoritative:{...v.authoritative,zone:'other.test'}}).invoke(),'DNS_SCOPE_MISMATCH');
+ await denied(setup('dns_propagation',v,{args:{record_type:'AAAA'}}).invoke(),'INVALID_DNS_RESPONSE');
+});
+test('plugin directory search has bounded query, projected results and no installation claim',async()=>{
+ const v=[{slug:'fixture-plugin',title:'Fixture',icons:{svg:'private'},description:'untrusted'}];
+ const f=setup('wordpress_plugin_search',v,{args:{query:'fixture plugin'}});
+ const r=await f.invoke();assert.deepEqual(r.data,{query:'fixture plugin',results:[{slug:'fixture-plugin',title:'Fixture'}],scope:'public_wordpress_directory',installation_status_verified:false});assert.deepEqual(f.calls[0].args,{search:'fixture plugin'});
+ for(const q of ['ab','https://invalid.test','a'.repeat(81),' fixture'])await denied(setup('wordpress_plugin_search',v,{args:{query:q}}).invoke(),'INVALID_PLUGIN_SEARCH');
+ await denied(setup('wordpress_plugin_search',[...v,...v],{args:{query:'fixture'}}).invoke(),'AMBIGUOUS_PLUGIN_DIRECTORY_RESPONSE');
 });

@@ -15,9 +15,9 @@ function approve(plan,overrides={}){
  const p=Buffer.from(JSON.stringify({iss:issuer,aud:audience,sub,scope:'hosting:official:approve',site:plan.site,action:plan.action,plan_id:plan.id,approval_sha256:officialPlanDigest(plan),iat:now,exp:now+60,jti:randomUUID(),...overrides})).toString('base64url');
  return h+'.'+p+'.'+sign('RSA-SHA256',Buffer.from(h+'.'+p),signing.privateKey).toString('base64url');
 }
-function fixture({pending=false,fail=false,writeEnabled=true}={}){
+function fixture({pending=false,fail=false,writeEnabled=true,initialLlmstxt=false}={}){
  const used=new Set(),calls=[];
- let maintenance=false,cache=false,pluginActive=false,themeActive='old-theme',version='1.0.0',currentSoftware=software;
+ let maintenance=false,cache=false,llmstxt=initialLlmstxt,pluginActive=false,themeActive='old-theme',version='1.0.0',currentSoftware=software;
  const auth=createOfficialApprovalVerifier({issuer,audience,publicJwk:signing.publicKey.export({format:'jwk'}),kid:'fixture-key',now:()=>now,consume:async r=>{if(used.has(r.id))return false;used.add(r.id);return true}});
  const invoke=async(_,input)=>{
   const {operation,params}=input;calls.push({operation,params});let result;
@@ -25,6 +25,7 @@ function fixture({pending=false,fail=false,writeEnabled=true}={}){
   else if(operation==='wordpress_installations_list')result=[{domain:site,username,id:currentSoftware,is_valid:true}];
   else if(operation==='wordpress_maintenance_show-status')result={status:maintenance?'enabled':'disabled'};
   else if(operation==='wordpress_object-cache_show-memcached-status')result={status:cache?'active':'inactive'};
+  else if(operation==='wordpress_ai-tools_show-option-status')result={is_llmstxt_enabled:llmstxt,is_web2agent_enabled:null};
   else if(operation==='wordpress_plugins_list-installed')result=[{name:'fixture-plugin',version,status:pluginActive?'active':'inactive'}];
   else if(operation==='wordpress_themes_list-installed')result=['old-theme','new-theme'].map(name=>({name,version:'1.0.0',status:themeActive===name?'active':'inactive'}));
   else if(operation==='wordpress_litespeed-cache_show-lite-speed-status')result={is_installed:true,is_active:true};
@@ -34,6 +35,7 @@ function fixture({pending=false,fail=false,writeEnabled=true}={}){
    if(!pending){
     if(operation==='wordpress_maintenance_toggle')maintenance=params.enabled;
     else if(operation==='wordpress_object-cache_toggle-memcached')cache=params.enabled;
+    else if(operation==='wordpress_ai-tools_set-option-status'){assert.equal(params.option,'llmstxt');llmstxt=params.enable;}
     else if(operation==='wordpress_plugins_activate')pluginActive=true;
     else if(operation==='wordpress_plugins_deactivate')pluginActive=false;
     else if(operation==='wordpress_themes_activate')themeActive=params.theme;
@@ -49,10 +51,10 @@ function fixture({pending=false,fail=false,writeEnabled=true}={}){
  const inspect=p=>bridge('official_inspect_site_change',{plan:p.plan,approval_sha256:p.approval_sha256},actor);
  return {bridge,prepare,apply,inspect,calls,used,driftVersion:()=>{version='2.0.0'},driftIdentity:()=>{currentSoftware='different-wp'},activate:()=>{pluginActive=true}};
 }
-test('actual official catalog provides six reviewed write policies with exact methods and paths',()=>{
- assert.equal(reviewedOfficialWrites(ops).length,6);
+test('actual official catalog provides seven reviewed write policies with exact methods and paths',()=>{
+ assert.equal(reviewedOfficialWrites(ops).length,7);
  const changed=ops.map(op=>op.name==='wordpress_maintenance_toggle'?{...op,path:'/wrong'}:op);
- assert.equal(reviewedOfficialWrites(changed).length,5);
+ assert.equal(reviewedOfficialWrites(changed).length,6);
 });
 test('reviewed official writes require production scope and an explicitly configured approval gate',async()=>{
  const f=fixture({writeEnabled:false});
@@ -133,4 +135,15 @@ test('catalog metadata distinguishes reviewed writes from live permission and di
  assert.equal(deniedRead.enabled_in_manager_plus,false);
  assert.equal(deniedRead.execution,'OFFICIAL_WRITE_AUTHORIZATION_REQUIRED');
  assert.equal(f.calls.length,0);
+});
+
+test('llms.txt option requires known baseline, exact approved state and excludes web2agent',async()=>{
+ const f=fixture(),p=await f.prepare('llmstxt',{enabled:true});
+ assert.equal(p.plan.before.enabled,false);assert.equal(p.plan.after.enabled,true);
+ assert.equal((await f.apply(p)).readback_verified,true);
+ assert.deepEqual(f.calls.find(x=>x.operation==='wordpress_ai-tools_set-option-status').params,{username,software,option:'llmstxt',enable:true});
+ const inverse=await f.prepare('llmstxt',{enabled:false});assert.equal((await f.apply(inverse)).readback_verified,true);
+ const unknown=fixture({initialLlmstxt:null});await denied(unknown.prepare('llmstxt',{enabled:true}),'LLMSTXT_BASELINE_UNKNOWN');
+ await denied(f.prepare('llmstxt',{enabled:true,option:'web2agent'}),'INVALID_ARGUMENTS');
+ assert.equal(unknown.calls.filter(x=>x.operation==='wordpress_ai-tools_set-option-status').length,0);
 });

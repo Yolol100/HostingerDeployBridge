@@ -35,7 +35,7 @@ export const PRODUCTION_FILE_TOOLS=Object.freeze([
 ]);
 const changePlan=object({schema:{type:'integer',const:1},id:str,subject_sha256:str,site,action:str,input:{type:'object'},target_sha256:str,before:{type:'object'},after:{type:['object','null']},created_at:{type:'integer'},expires_at:{type:'integer'}});
 export const OFFICIAL_WRITE_TOOLS=Object.freeze([
- tool('official_prepare_site_change','Prepare official WordPress change','Create an exact baseline-bound plan through the official engine; no provider mutation. Only reviewed actions are accepted.',object({site,action:{type:'string',enum:['maintenance','object_cache','plugin_activate','plugin_deactivate','theme_activate','litespeed_purge']},input:{type:'object'}}),true),
+ tool('official_prepare_site_change','Prepare official WordPress change','Create an exact baseline-bound plan through the official engine; no provider mutation. Only reviewed actions are accepted.',object({site,action:{type:'string',enum:['maintenance','object_cache','llmstxt','plugin_activate','plugin_deactivate','theme_activate','litespeed_purge']},input:{type:'object'}}),true),
  tool('official_inspect_site_change','Inspect official WordPress change','Check current provider state; does not prove which actor made a change.',object({plan:changePlan,approval_sha256:str})),
  tool('official_apply_site_change','Apply independently approved official change','Requires a separate signed owner receipt. Queued jobs and acknowledgement-only responses are not verified changes.',object({plan:changePlan,approval_sha256:str,receipt:str}),true,true)
 ]);

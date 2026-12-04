@@ -112,3 +112,19 @@ test('rejects unexpected provider data and target collision across orders',async
   const collision=createOfficialReadBridge({operations:summaryCatalog,searchOperations,orders:[1,2],invoke:async(_, {params})=>reply([{...targetRow,order_id:params.order_id}],1,1)});
   await assert.rejects(collision('official_wordpress_site_summary',{site:target},actor),/SITE_NOT_FOUND_OR_AMBIGUOUS/);
 });
+
+test('diagnostic resolves a broken installation without enabling the ordinary summary or arbitrary software IDs',async()=>{
+ const diagnostic={name:'wordpress_installations_check-if-are-valid',annotations:{readOnlyHint:true,destructiveHint:false},inputSchema:{type:'object',properties:{username:{type:'string'},software_ids:{type:'array'},force:{type:'boolean'}},required:['username','software_ids']}};
+ const calls=[];
+ const call=createOfficialReadBridge({operations:[...summaryCatalog,diagnostic],searchOperations,orders:[1],invoke:async(_,{operation,params})=>{
+  calls.push({operation,params});
+  if(operation==='hosting_websites_list')return reply([targetRow],1,1);
+  if(operation==='wordpress_installations_list')return wrapped([{...installed,is_valid:false}]);
+  if(operation===diagnostic.name)return wrapped([{software_id:installed.id,is_valid:false}]);
+  assert.fail('Unexpected provider operation');
+ }});
+ const result=await call('official_site_read',{site:target,action:'wordpress_installation_validity'},actor);
+ assert.equal(result.data.is_valid,false);assert.deepEqual(calls.at(-1).params,{username:installed.username,software_ids:[installed.id],force:false});
+ await assert.rejects(call('official_wordpress_site_summary',{site:target},actor),/INSTALLATION_SCOPE_MISMATCH/);
+ await assert.rejects(call('official_site_read',{site:target,action:'wordpress_installation_validity',software_ids:['other']},actor),/INVALID_ARGUMENTS/);
+});

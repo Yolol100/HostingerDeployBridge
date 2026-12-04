@@ -17,10 +17,10 @@ test('actual pinned upstream package supplies complete visible catalog',async()=
   assert.equal(pkg.name,'@hostinger/mcp');assert.equal(pkg.version,OFFICIAL_VERSION);
   const receipt=catalogReceipt(operations);
   assert.equal(receipt.total,469);assert.equal(receipt.visible,424);
-  assert.equal(receipt.hidden,45);assert.equal(receipt.enabled_execute.length,27);
-  assert.equal(receipt.remaining_visible,397);assert.equal(receipt.production_writes_enabled,false);
-  assert.equal(receipt.reviewed_read_count,27);assert.equal(receipt.reviewed_write_count,6);
-  assert.equal(receipt.remaining_without_candidate_policy,391);
+  assert.equal(receipt.hidden,45);assert.equal(receipt.enabled_execute.length,30);
+  assert.equal(receipt.remaining_visible,394);assert.equal(receipt.production_writes_enabled,false);
+  assert.equal(receipt.reviewed_read_count,30);assert.equal(receipt.reviewed_write_count,7);
+  assert.equal(receipt.remaining_without_candidate_policy,387);
   const found=await call('official_search',{query:'list websites',limit:10},actor);
   assert.ok(found.operations.some(op=>op.operation==='hosting_websites_list'&&op.enabled_in_manager_plus));
 });
@@ -31,9 +31,9 @@ test('all visible operations have a reconciled stable coverage record and no liv
     all.push(...page.operations);offset=page.next_offset;
   }while(offset!==null);
   assert.equal(all.length,424);assert.equal(new Set(all.map(op=>op.operation)).size,424);
-  assert.equal(all.filter(op=>op.candidate_status==='CANDIDATE_POLICY_AVAILABLE').length,27);
-  assert.equal(all.filter(op=>op.candidate_status==='CANDIDATE_WRITE_POLICY_NOT_EXPOSED').length,6);
-  assert.equal(all.filter(op=>op.candidate_status==='POLICY_NOT_IMPLEMENTED').length,391);
+  assert.equal(all.filter(op=>op.candidate_status==='CANDIDATE_POLICY_AVAILABLE').length,30);
+  assert.equal(all.filter(op=>op.candidate_status==='CANDIDATE_WRITE_POLICY_NOT_EXPOSED').length,7);
+  assert.equal(all.filter(op=>op.candidate_status==='POLICY_NOT_IMPLEMENTED').length,387);
   const write=all.find(op=>op.operation==='wordpress_maintenance_toggle');
   assert.equal(write.execution_mode,'approved_change');assert.equal(write.site_write_action,'maintenance');
   assert.equal(write.requires_site_and_owner_approval,true);assert.equal(write.enabled_in_manager_plus,false);

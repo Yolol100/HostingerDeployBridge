@@ -34,6 +34,13 @@ existing deployment until all acceptance criteria are independently met.
   cache status; extra domains without filesystem paths; account-level cron
   counts without commands; and exact-site setup status within the provider's
   last-24-hour window. An empty setup result is not proof of readiness.
+  Exact-installation validity diagnostics may identify an invalid installation
+  without granting it ordinary read/write access. DNS propagation supports
+  only A/AAAA records for the exact approved site, and never asserts website
+  availability. Public plugin-directory search uses a bounded query and
+  projects slug/title only, with no installation claim. Remote database rules
+  may include unassigned databases; the WooCommerce boolean endpoint uses a
+  substring domain filter. Neither is exposed as an exact site read.
   Partial provider errors are represented without exposing error text.
   Disabled registered sites remain excluded from a parent site's file scope.
   Catalog results expose only slug, title, and whether a plan upgrade is
@@ -44,9 +51,10 @@ existing deployment until all acceptance criteria are independently met.
   loopback HTTP fixture, never live credentials. Production keeps its fixed
   Hostinger HTTPS origin.
   Summary-only outputs are explicitly labeled. This is not full function parity.
-  Six reviewed official write candidates cover maintenance and object-cache
+  Seven reviewed official write candidates cover maintenance and object-cache
   toggles, plugin activation/deactivation, theme activation, and LiteSpeed
-  purge. They use the official engine, exact site/installation identity,
+  purge, and the llms.txt option only (unknown/null baselines fail closed;
+  web2agent is not enabled by this policy). They use the official engine, exact site/installation identity,
   baseline and plan digest, a separate signed owner receipt, and one-time
   plan consumption. Queued operations are not reported as successful changes;
   readback or acknowledgement-only status is explicit. The candidate write
