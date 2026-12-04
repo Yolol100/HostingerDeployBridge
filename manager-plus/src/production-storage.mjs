@@ -32,6 +32,12 @@ export class ProductionStorage extends ScopedStorage{
     super({...options,enabled:options.enabled===true&&liveEnabled===true});
     this.liveEnabled=liveEnabled===true;
   }
+  async privateState(){
+    const state=this.stateDir;
+    need(typeof state==='string'&&!state.split('/').some(x=>['hbuilds','nodejs','public_html','htdocs','www','public'].includes(x.toLowerCase())),'STATE_DIRECTORY_IN_MANAGED_OR_PUBLIC_ROOT');
+    need([...this.policies.values()].every(p=>!within(p.parentRoot,state)&&!within(state,p.parentRoot)&&!within(p.root,state)&&!within(state,p.root)),'OVERLAPPING_STATE_AND_SITE');
+    return super.privateState();
+  }
   async scope(site,rel=null){
     need(this.liveEnabled&&this.enabled,'PRODUCTION_WRITES_NOT_ENABLED');
     const policy=this.policies.get(domain(site));

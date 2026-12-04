@@ -159,6 +159,17 @@ HMP_WORKER_MANAGER_KEY_ID. All provider roots must match the full current order
 inventory. Nested registered sites, including disabled mapped sites, are excluded.
 Use signed production_preflight to verify local access without a website write.
 A configured process or a successful preflight does not prove a write canary.
+Use production_state_probe_begin for an exact permitted file path to write
+a private fsynced marker; record its ID and digest in private evidence.
+After a controlled worker restart, call production_state_probe_verify with
+the same subject, site, path, ID and digest. The marker is bound to the
+provider mapping and exact path, and a different initialized worker instance
+must observe the same bytes before persistence_observed is true. This is
+not proof of a host reboot, shared replica state, an exclusive writer lease,
+or website write access. Markers are private, capped at 64 and valid for seven
+days; retain them for controlled review, not automatic deletion. The worker
+rejects state directories inside managed build folders or approved site roots.
+No actual provider worker restart was performed in development.
 Mutations require a real independently verified exclusive-writer lease mechanism.
 The mutation-capable worker library requires an acquireExclusiveLease adapter
 that returns a request-bound lease handle (target_sha256, assertHeld, release).

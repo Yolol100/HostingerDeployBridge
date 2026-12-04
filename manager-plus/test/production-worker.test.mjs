@@ -45,8 +45,8 @@ test('configured preflight worker uses real signed HTTP boundary and refuses all
   const u=new URL(raw);assert.equal(u.hostname,'developers.hostinger.com');assert.equal(u.pathname,'/api/hosting/v1/websites');assert.equal(u.searchParams.get('order_id'),String(ORDER));assert.equal(options.method,'GET');
   return {data:[row(SITE,root)],meta:{current_page:1,total:1}};
  };
- const configured=configureProductionWorker({env,providerRequest,now:()=>now});
- const s=configured.server;s.listen(0,'127.0.0.1');await once(s,'listening');t.after(()=>new Promise(resolve=>s.close(resolve)));
+ let configured=configureProductionWorker({env,providerRequest,now:()=>now});
+ let s=configured.server;s.listen(0,'127.0.0.1');await once(s,'listening');t.after(()=>new Promise(resolve=>s.close(resolve)));
  const request=async(url,opts)=>new Promise((resolve,reject)=>{
    assert.equal(url,endpoint);
    const r=http.request({hostname:'127.0.0.1',port:s.address().port,path:'/v1/production',method:'POST',headers:{...opts.headers,Host:'worker.example.test'}},res=>{const chunks=[];res.on('data',c=>chunks.push(c));res.on('end',()=>res.statusCode===200?resolve(Buffer.concat(chunks)):reject(new GateError('UPSTREAM_HTTP_'+res.statusCode)));});r.on('error',reject);r.end(opts.body);
@@ -55,6 +55,24 @@ test('configured preflight worker uses real signed HTTP boundary and refuses all
  const rel='assets/canary.txt',r=await client('production_preflight',{site:SITE,path:rel},actor);
  assert.equal(r.baseline_sha256,sha(Buffer.from('fixture baseline')));assert.equal(r.write_access_verified,false);
  assert.equal((await client('production_read_exact_text',{site:SITE,path:rel},actor)).content,'fixture baseline');
+ const marker=await client('production_state_probe_begin',{site:SITE,path:rel},actor);
+ assert.equal(marker.status,'PRIVATE_STATE_MARKER_CREATED');assert.equal(marker.persistence_observed,false);
+ const probeArgs={site:SITE,path:rel,probe_id:marker.probe_id,probe_sha256:marker.probe_sha256};
+ assert.equal((await client('production_state_probe_verify',probeArgs,actor)).persistence_observed,false);
+ await denied(client('production_state_probe_verify',{...probeArgs,probe_sha256:'a'.repeat(64)},actor),'PRIVATE_STATE_PROBE_DIGEST_MISMATCH');
+ await denied(client('production_state_probe_verify',{...probeArgs,path:'assets/other.txt'},actor),'PRIVATE_STATE_PROBE_TARGET_MISMATCH');
+ await new Promise(resolve=>s.close(resolve));
+ configured=configureProductionWorker({env,providerRequest,now:()=>now});
+ s=configured.server;s.listen(0,'127.0.0.1');await once(s,'listening');
+ const observed=await client('production_state_probe_verify',probeArgs,actor);
+ assert.equal(observed.different_worker_instance,true);assert.equal(observed.persistence_observed,true);
+ assert.equal(observed.replica_sharing_verified,false);assert.equal(observed.write_access_verified,false);assert.equal(observed.website_changed,false);
+ assert.equal(await fs.readFile(file,'utf8'),'fixture baseline');
+ const recordPath=path.join(stateDir,'worker-state-probes',marker.probe_id);
+ assert.equal((await fs.stat(recordPath)).mode&0o777,0o600);
+ await fs.chmod(recordPath,0o644);
+ await denied(client('production_state_probe_verify',probeArgs,actor),'UNSAFE_PRIVATE_STATE_PROBE_RECORD');
+ await fs.chmod(recordPath,0o600);
  await denied(client('production_prepare_delete',{site:SITE,path:rel,expected_sha256:r.baseline_sha256},actor),'WORKER_PREFLIGHT_ONLY');
  assert.equal(await fs.readFile(file,'utf8'),'fixture baseline');
  assert.throws(()=>configureProductionWorker({env:{...env,HMP_WORKER_MODE:'mutations'},providerRequest}),/WORKER_EXCLUSIVE_LEASE_PROVIDER_REQUIRED/);

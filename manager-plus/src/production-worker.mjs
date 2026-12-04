@@ -5,10 +5,11 @@ import {ProductionInventoryProvider} from './production-provider.mjs';
 import {ProductionStorage,productionPolicies} from './production-storage.mjs';
 import {createProductionApprovalVerifier,createProductionDispatcher} from './production-actions.mjs';
 import {createDurableApprovalLedger} from './production-approval-ledger.mjs';
+import {createProductionStateProbe} from './production-state-probe.mjs';
 import {createProductionWorkerVerifier,createProductionWorkerHandler,PRODUCTION_PATH} from './production-transport.mjs';
 
 const parse=(env,key,fallback)=>env[key]===undefined?fallback:JSON.parse(env[key]);
-const PREFLIGHT_ACTIONS=new Set(['production_preflight','production_read_exact_text','production_inspect_directory']);
+const PREFLIGHT_ACTIONS=new Set(['production_preflight','production_read_exact_text','production_inspect_directory','production_state_probe_begin','production_state_probe_verify']);
 function origin(raw){
  let u;try{u=new URL(raw)}catch{throw new GateError('INVALID_WORKER_ORIGIN')}
  safeUrl(raw,[u.hostname],false);need(u.origin===raw,'INVALID_WORKER_ORIGIN');return u.origin;
@@ -41,7 +42,7 @@ export function configureProductionWorker({env=process.env,providerRequest,acqui
    need(publicJwk?.n&&publicJwk.n!==transportKey?.n,'APPROVAL_KEY_MUST_BE_SEPARATE');
    authorizeApproval=createProductionApprovalVerifier({issuer:env.HMP_WORKER_APPROVAL_ISSUER,audience,publicJwk,kid:env.HMP_WORKER_APPROVAL_KEY_ID,consume:createDurableApprovalLedger({storage,now}),now});
  }
- const dispatch=createProductionDispatcher({storage,authorizeApproval,acquireExclusiveLease:async target=>{
+ const dispatch=createProductionDispatcher({storage,authorizeApproval,stateProbe:createProductionStateProbe({storage,now}),acquireExclusiveLease:async target=>{
    need(mode==='mutations','WORKER_PREFLIGHT_ONLY');
    // The adapter must hold the real environmental lease until release.
    return await acquireExclusiveLease(target);

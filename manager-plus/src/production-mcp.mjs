@@ -19,6 +19,8 @@ const dirApproval=object({...directoryPlan.properties,receipt:str});
 const file=object({download_url:str,file_id:str,mime_type:str,file_name:str},['download_url','file_id']);
 export const PRODUCTION_FILE_TOOLS=Object.freeze([
  tool('production_preflight','Verify authorized production filesystem','Check the exact configured site and file. No website change; preflight alone is not verified write access.',target),
+ tool('production_state_probe_begin','Create private state persistence marker','Write a bounded private marker outside website files. No website mutation; does not verify durability.',target,true),
+ tool('production_state_probe_verify','Verify private state persistence marker','Check the exact marker in a different worker instance after a controlled restart. Does not establish shared-replica storage, lease or website write access.',object({site,path:rel,probe_id:str,probe_sha256:str})),
  tool('production_read_exact_text','Read exact production text','Read original UTF-8 bytes and digest from an authorized worker.',target),
  tool('production_inspect_directory','Inspect production directory','Read empty-directory state and exact baseline digest.',target),
  tool('production_prepare_attachment','Prepare production attachment','Prepare a private verified plan for creation or replacement; does not write website files.',object({site,path:rel,operation:{type:'string',enum:['create','replace']},file}),true,false,{'openai/fileParams':['file']}),

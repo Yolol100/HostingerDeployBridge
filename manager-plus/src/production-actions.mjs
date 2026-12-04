@@ -101,10 +101,17 @@ async function withProductionLease(acquireExclusiveLease,target,work){
   }
 }
 // Runtime identity is checked again inside the held lease before approval.
-export function createProductionDispatcher({storage,authorizeApproval,verifyRuntime,acquireExclusiveLease}){
+export function createProductionDispatcher({storage,authorizeApproval,verifyRuntime,acquireExclusiveLease,stateProbe}){
   need(storage&&typeof storage==='object'&&typeof authorizeApproval==='function'&&typeof verifyRuntime==='function','PRODUCTION_SERVICE_NOT_CONFIGURED');
   return async function dispatch(action,args,actor){
     const subject=owner(actor);
+    if(action==='production_state_probe_begin'||action==='production_state_probe_verify'){
+      need(typeof stateProbe==='function','PRIVATE_STATE_PROBE_NOT_CONFIGURED');
+      obj(args,action==='production_state_probe_begin'?['site','path']:['site','path','probe_id','probe_sha256']);
+      domain(args.site);filePath(args.path);
+      need(await verifyRuntime(Object.freeze({subject,action,site:args.site,path:args.path}))===true,'PRODUCTION_RUNTIME_NOT_VERIFIED');
+      return stateProbe(action,args,subject);
+    }
     need(typeof action==='string'&&(Object.hasOwn(READ_ACTIONS,action)||Object.hasOwn(PREPARE_ACTIONS,action)||Object.hasOwn(MUTATION_ACTIONS,action)),'UNKNOWN_PRODUCTION_ACTION');
     const isMutation=Object.hasOwn(MUTATION_ACTIONS,action),isPrepare=Object.hasOwn(PREPARE_ACTIONS,action);
     let payload=args,receipt;

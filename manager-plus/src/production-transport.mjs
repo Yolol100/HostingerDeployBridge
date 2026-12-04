@@ -7,7 +7,7 @@ const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const SUBJECT=/^[A-Za-z0-9_.:@-]{1,128}$/;
 const KID=/^[A-Za-z0-9_-]{1,64}$/;
 const ACTIONS=Object.freeze([
- 'production_preflight','production_read_exact_text','production_inspect_directory',
+ 'production_preflight','production_read_exact_text','production_inspect_directory','production_state_probe_begin','production_state_probe_verify',
  'production_file_plan_status','production_directory_plan_status',
  'production_prepare_attachment','production_prepare_text','production_prepare_delete',
  'production_prepare_move','production_prepare_directory','production_apply_file_plan',
@@ -92,7 +92,7 @@ export function createProductionTransport({issuer,privateJwk,kid,routes,request=
     }catch(error){
       // A lost or invalid response does not establish whether a write ran.
       // Never retry a mutation automatically; query its exact plan status.
-      throw new GateError(mutating(action)?'PRODUCTION_TRANSPORT_UNCERTAIN_CHECK_PLAN_STATUS':safeError(error));
+      throw new GateError(mutating(action)?'PRODUCTION_TRANSPORT_UNCERTAIN_CHECK_PLAN_STATUS':action==='production_state_probe_begin'?'PRIVATE_STATE_PROBE_OUTCOME_UNCERTAIN':safeError(error));
     }
     if(!data.ok)throw new GateError(data.error);
     return data.result;
