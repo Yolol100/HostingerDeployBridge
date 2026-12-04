@@ -10,9 +10,10 @@
   "scripts": {
     "start": "node src/start.mjs",
     "test": "node --test test/*.test.mjs",
-  "build": "node --check src/official-engine.mjs && node --check src/server.mjs && node --check src/core.mjs && node --check src/security.mjs && node --check src/provider.mjs && node --check src/bridge-protocol.mjs && node --check src/bridge-verifier.mjs && node --check src/mysql-oauth-adapter.mjs && node --check src/oauth-issuer.mjs && node --check src/start.mjs"
+    "build": "node --check src/official-engine.mjs && node --check src/server.mjs && node --check src/core.mjs && node --check src/security.mjs && node --check src/provider.mjs && node --check src/bridge-protocol.mjs && node --check src/bridge-verifier.mjs && node --check src/mysql-oauth-adapter.mjs && node --check src/oauth-issuer.mjs && node --check src/start.mjs"
   },
   "dependencies": {
+    "@hostinger/mcp": "6.10.0",
     "mysql2": "3.26.1",
     "oidc-provider": "9.16.0"
   }
