@@ -22,9 +22,10 @@ export function createDurableApprovalLedger({storage,maxRecords=4096,now=()=>Mat
     need(typeof record.id==='string'&&UUID.test(record.id)&&typeof record.receiptSha256==='string'&&HASH.test(record.receiptSha256)&&Number.isSafeInteger(t)&&Number.isSafeInteger(record.expiresAt)&&record.expiresAt>t&&record.expiresAt<=t+125,'INVALID_APPROVAL_LEDGER_RECORD');
     need(storage.stateDir===root&&typeof process.getuid==='function'&&process.getuid()!==0,'APPROVAL_LEDGER_PRIVATE_RUNTIME_REQUIRED');
     const state=await storage.privateState();
-    try{await fs.mkdir(dir,{mode:0o700});await syncDirectory(root)}catch(e){if(e.code!=='EEXIST')throw e}
+    try{await fs.mkdir(dir,{mode:0o700})}catch(e){if(e.code!=='EEXIST')throw e}
     const stat=await fs.lstat(dir);
     need(stat.isDirectory()&&!stat.isSymbolicLink()&&stat.uid===process.getuid()&&(stat.mode&0o077)===0&&stat.dev===state.dev&&await fs.realpath(dir)===dir,'UNSAFE_APPROVAL_LEDGER');
+    await syncDirectory(root);
     const entries=await fs.readdir(dir);
     need(entries.every(name=>UUID.test(name)),'UNEXPECTED_APPROVAL_LEDGER_ENTRY');
     if(entries.includes(record.id))return false;

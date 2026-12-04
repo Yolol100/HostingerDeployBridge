@@ -98,13 +98,45 @@ export function createOfficialReadBridge({ operations, searchOperations, invoke,
   }
   async function exactFileTarget(target) {
     const root=providerRoot(target.root);
-    if(target.parent===null)return {username:target.username,domain:target.site,prefix:''};
-    check(target.site.endsWith('.'+target.parent)&&target.site!==target.parent,'PARENT_SCOPE_MISMATCH');
-    const parent=await exactSite(target.parent,target);
-    const parentRoot=providerRoot(parent.root);
-    check(parent.parent===null&&parent.order===target.order&&parent.username===target.username&&root.startsWith(parentRoot+'/'),'PARENT_SCOPE_MISMATCH');
-    const prefix=relative(root.slice(parentRoot.length+1));
-    return {username:target.username,domain:parent.site,prefix};
+    let parentSite=target.site,prefix='';
+    if(target.parent!==null){
+      check(target.site.endsWith('.'+target.parent)&&target.site!==target.parent,'PARENT_SCOPE_MISMATCH');
+      const parent=await exactSite(target.parent,target);
+      const parentRoot=providerRoot(parent.root);
+      check(parent.parent===null&&parent.order===target.order&&parent.username===target.username&&root.startsWith(parentRoot+'/'),'PARENT_SCOPE_MISMATCH');
+      prefix=relative(root.slice(parentRoot.length+1));parentSite=parent.site;
+    }
+    // A primary site's web root can contain another registered site. Resolve
+    // the complete current order, without a WordPress filter, before listing
+    // files so a different installation cannot be reached through its parent.
+    const seen=new Set(),excludedRoots=[];
+    let total=null,matched=0,complete=false;
+    for(let page=1;page<=MAX_PAGES;page++){
+      const data=await run(INVENTORY,{order_id:target.order,page,per_page:PAGE_SIZE});
+      check(object(data)&&Array.isArray(data.data)&&data.data.length<=PAGE_SIZE&&Number.isSafeInteger(data.meta?.total)&&data.meta.total>=0&&data.meta.current_page===page,'INCOMPLETE_FILE_ROOT_INVENTORY');
+      if(total===null)total=data.meta.total;
+      check(total===data.meta.total,'INVENTORY_CHANGED');
+      for(const row of data.data){
+        check(object(row)&&row.order_id===target.order&&safeDomain(row.domain)&&typeof row.is_enabled==='boolean'&&!seen.has(row.domain),'INCOMPLETE_FILE_ROOT_INVENTORY');
+        seen.add(row.domain);
+        if(!row.is_enabled)continue;
+        check(idString(row.username),'INCOMPLETE_FILE_ROOT_INVENTORY');
+        if(row.username!==target.username)continue;
+        const otherRoot=providerRoot(row.root_directory);
+        if(row.domain===target.site){
+          check(otherRoot===root&&row.website_type==='wordpress'&&(row.parent_domain||null)===target.parent,'FILE_ROOT_INVENTORY_CHANGED');
+          matched++;continue;
+        }
+        check(otherRoot!==root,'AMBIGUOUS_FILE_ROOT');
+        if(root.startsWith(otherRoot+'/'))check(row.domain===parentSite&&target.parent!==null&&prefix===root.slice(otherRoot.length+1),'UNEXPECTED_FILE_ROOT_ANCESTOR');
+        else if(otherRoot.startsWith(root+'/'))excludedRoots.push(relative(otherRoot.slice(root.length+1)));
+      }
+      check(seen.size<=total,'INCOMPLETE_FILE_ROOT_INVENTORY');
+      if(seen.size===total){complete=true;break;}
+      check(data.data.length>0,'INCOMPLETE_FILE_ROOT_INVENTORY');
+    }
+    check(complete&&matched===1,'INCOMPLETE_FILE_ROOT_INVENTORY');
+    return {username:target.username,domain:parentSite,prefix,excludedRoots:[...new Set(excludedRoots)].sort()};
   }
   async function exactInstallation(target) {
     const installs = await run(INSTALLATIONS, { username: target.username, domain: target.site });

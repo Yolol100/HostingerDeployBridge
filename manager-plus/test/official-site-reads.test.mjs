@@ -118,13 +118,36 @@ test('file inventory independently resolves exact parent mapping, rejects cross-
   calls.push(input);
   let data;
   if(input.operation==='hosting_websites_list'){
-   const isSub=input.params.domain===sub;
-   data={data:[{domain:input.params.domain,website_type:'wordpress',order_id:1,username:isSub?'synthetic':parentAccount,is_enabled:true,parent_domain:isSub?primary:null,root_directory:isSub?root+'/stage':root}],meta:{total:1,current_page:1}};
+   const record=domain=>({domain,website_type:'wordpress',order_id:1,username:domain===sub?'synthetic':parentAccount,is_enabled:true,parent_domain:domain===sub?primary:null,root_directory:domain===sub?root+'/stage':root});
+   const dataRows=input.params.domain?[record(input.params.domain)]:[record(primary),record(sub)];
+   data={data:dataRows,meta:{total:dataRows.length,current_page:1}};
   }else data={path:'stage',offset:0,total_items:1,items:[{name:'index.php',path:'index.php',type:'file',size_bytes:8}]};
   return {content:[{type:'text',text:JSON.stringify(data)}]};
  }});
  const result=await bridge('official_site_read',{site:sub,action:'hosting_files_inventory'},actor);
- assert.equal(result.data.items[0].path,'index.php');assert.equal(calls[2].params.domain,primary);assert.equal(calls[2].params.directory,'stage');
+ assert.equal(result.data.items[0].path,'index.php');assert.equal(calls[3].params.domain,primary);assert.equal(calls[3].params.directory,'stage');
  parentAccount='other';
  await denied(bridge('official_site_read',{site:sub,action:'hosting_files_inventory'},actor),'PARENT_SCOPE_MISMATCH');
+});
+
+test('file inventory excludes other registered site roots, including non-WordPress sites',async()=>{
+ const inventory={name:'hosting_websites_list',annotations:{readOnlyHint:true,destructiveHint:false}};
+ const primary='example.test',child='child.example.test',root='/home/synthetic/domains/example.test/public_html';
+ const calls=[];
+ let childRoot=root+'/child',childType='other';
+ const record=(domain,type,root_directory,parent_domain)=>({domain,website_type:type,order_id:1,username:'synthetic',is_enabled:true,parent_domain,root_directory});
+ const bridge=createOfficialReadBridge({operations:[inventory,...rows],orders:[1],searchOperations:()=>[],invoke:async(_,input)=>{
+  calls.push(input);let data;
+  if(input.operation==='hosting_websites_list'){
+    const all=[record(primary,'wordpress',root,null),record(child,childType,childRoot,primary)];
+    const dataRows=input.params.domain?all.filter(x=>x.domain===input.params.domain):all;
+    data={data:dataRows,meta:{total:dataRows.length,current_page:1}};
+  }else data={path:'',offset:0,total_items:2,items:[{name:'index.php',path:'index.php',type:'file',size_bytes:8},{name:'child',path:'child',type:'directory',size_bytes:0}]};
+  return {content:[{type:'text',text:JSON.stringify(data)}]};
+ }});
+ const result=await bridge('official_site_read',{site:primary,action:'hosting_files_inventory'},actor);
+ assert.deepEqual(result.data.items.map(x=>x.name),['index.php']);assert.equal(result.data.filtered,1);
+ await denied(bridge('official_site_read',{site:primary,action:'hosting_files_inventory',directory:'child/wp-content'},actor),'NESTED_WEBSITE_ROOT_EXCLUDED');
+ assert.equal(calls.filter(x=>x.operation==='hosting_files_list-website-and-directories').length,1);
+ childRoot=root;await denied(bridge('official_site_read',{site:primary,action:'hosting_files_inventory'},actor),'AMBIGUOUS_FILE_ROOT');
 });

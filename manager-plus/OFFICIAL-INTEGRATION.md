@@ -19,7 +19,8 @@ existing deployment until all acceptance criteria are independently met.
   object cache, selected PHP configuration, and summaries of redirects and Git.
   Additional site-bound reads cover assigned databases, hosting plan and
   datacenters, exact primary-domain DNS/registration/renewal metadata, and
-  paginated file inventory with independent parent-root verification.
+  paginated file inventory with independent parent-root verification and complete
+  order-level isolation from nested registered website roots.
   Protected paths, credential-like DNS values and connection details are omitted.
   The provider text-preview response has not been verified through this adapter.
   Summary-only outputs are explicitly labeled. This is not full function parity.

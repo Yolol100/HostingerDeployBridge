@@ -74,7 +74,8 @@ const dnsShape=v=>{
   })};
 };
 const safeRelative=(v,allowEmpty=false)=>{try{return relative(v,allowEmpty)}catch{throw new GateError('INVALID_SITE_RELATIVE_PATH')}};
-const fileListShape=(v,{directory,full,offset})=>{
+const isExcluded=(value,roots)=>roots.some(root=>value===root||value.startsWith(root+'/'));
+const fileListShape=(v,{directory,full,offset,excludedRoots=[]})=>{
   need(obj(v)&&v.path===full&&v.offset===offset,'FILE_LIST_SCOPE_MISMATCH');
   const total=numeric(v.total_items),returned=count(v.items,100);
   need(offset+returned<=total||returned===0&&offset>=total,'INVALID_FILE_PAGE');
@@ -87,6 +88,7 @@ const fileListShape=(v,{directory,full,offset})=>{
     if(!['file','directory'].includes(item.type)){filtered++;continue}
     const path=[directory,name].filter(Boolean).join('/');
     try{relative(path)}catch{filtered++;continue}
+    if(isExcluded(path,excludedRoots)){filtered++;continue}
     const size=item.size_bytes;
     need(size==null||Number.isSafeInteger(size)&&size>=0,'INVALID_FILE_PAGE');
     items.push({name,path,type:item.type,size_bytes:size??null});
@@ -133,7 +135,7 @@ export async function invokeReviewedSiteRead({action,site,args={},enabled,resolv
   const offset=args.offset??0;
   need(Number.isSafeInteger(offset)&&offset>=0&&offset<=100000,'INVALID_SITE_READ_OFFSET');
   const target=await resolveSite(site);
-  let identity,full=directory;
+  let identity,full=directory,excludedRoots=[];
   if(policy.scope==='installation')identity=await resolveInstallation(target);
   else if(policy.scope==='order'){
     need(Number.isSafeInteger(target.order)&&target.order>0,'ORDER_SCOPE_MISMATCH');
@@ -144,9 +146,12 @@ export async function invokeReviewedSiteRead({action,site,args={},enabled,resolv
   }else if(policy.scope==='file_root'){
     need(typeof resolveFileTarget==='function','FILE_ROOT_RESOLVER_REQUIRED');
     const fileTarget=await resolveFileTarget(target);
+    excludedRoots=fileTarget.excludedRoots??[];
+    need(Array.isArray(excludedRoots)&&excludedRoots.every(root=>safeRelative(root)===root),'INCOMPLETE_FILE_ROOT_INVENTORY');
+    need(!isExcluded(directory,excludedRoots),'NESTED_WEBSITE_ROOT_EXCLUDED');
     full=[fileTarget.prefix,directory].filter(Boolean).join('/');
     identity={username:fileTarget.username,domain:fileTarget.domain,directory:full,max_depth:1,max_items:100,offset};
   }else identity={username:target.username,domain:target.site,...(policy.page?{page,per_page:100,is_assigned:true}:{})};
   const data=await run(policy.name,{...identity,...policy.params});
-  return {site:target.site,operation:policy.name,coverage:policy.summary?'summary_only':'projected_read',data:policy.shape(data,{target,page,directory,full,offset}),source:'official_hostinger_mcp',write_access_verified:false};
+  return {site:target.site,operation:policy.name,coverage:policy.summary?'summary_only':'projected_read',data:policy.shape(data,{target,page,directory,full,offset,excludedRoots}),source:'official_hostinger_mcp',write_access_verified:false};
 }
