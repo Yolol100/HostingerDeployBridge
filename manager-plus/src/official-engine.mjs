@@ -102,6 +102,27 @@ export function createOfficialReadBridge({ operations, searchOperations, invoke,
     check(matches.length === 1, 'SITE_NOT_FOUND_OR_AMBIGUOUS');
     return matches[0];
   }
+  // Upstream domain-only custom operations use a global findWebsite
+  // lookup. Verify that lookup cannot select another account's same domain.
+  async function assertUnambiguousProviderDomain(target){
+    let total=null,seen=0,matches=0,complete=false;
+    for(let page=1;page<=MAX_PAGES;page++){
+      const data=await run(INVENTORY,{domain:target.site,page,per_page:PAGE_SIZE});
+      check(object(data)&&Array.isArray(data.data)&&data.data.length<=PAGE_SIZE&&Number.isSafeInteger(data.meta?.total)&&data.meta.total>=0&&data.meta.current_page===page,'OFFICIAL_DOMAIN_RESOLUTION_UNVERIFIED');
+      if(total===null)total=data.meta.total;
+      check(total===data.meta.total,'OFFICIAL_DOMAIN_RESOLUTION_UNVERIFIED');
+      for(const row of data.data){
+        check(object(row)&&typeof row.domain==='string'&&safeDomain(row.domain.toLowerCase()),'OFFICIAL_DOMAIN_RESOLUTION_UNVERIFIED');
+        if(row.domain.toLowerCase()!==target.site.toLowerCase())continue;
+        matches++;
+        check(row.domain===target.site&&row.order_id===target.order&&row.username===target.username&&row.website_type==='wordpress'&&row.is_enabled===true&&(row.parent_domain||null)===target.parent&&(row.root_directory??null)===target.root,'OFFICIAL_DOMAIN_RESOLUTION_UNVERIFIED');
+      }
+      seen+=data.data.length;check(seen<=total,'OFFICIAL_DOMAIN_RESOLUTION_UNVERIFIED');
+      if(seen===total){complete=true;break;}
+      check(data.data.length>0,'OFFICIAL_DOMAIN_RESOLUTION_UNVERIFIED');
+    }
+    check(complete&&matches===1,'OFFICIAL_DOMAIN_RESOLUTION_UNVERIFIED');
+  }
   async function exactFileTarget(target) {
     const root=providerRoot(target.root);
     let parentSite=target.site,prefix='';
@@ -171,7 +192,7 @@ export function createOfficialReadBridge({ operations, searchOperations, invoke,
       return { name: label(row.name), title: typeof row.title === 'string' && row.title.length ? label(row.title) : null, version: label(row.version, 128), status: label(row.status, 64), update_reported: row.update === undefined || row.update === null ? null : Boolean(row.update), reported_vulnerabilities: vulnerabilityCount(row.vulnerabilities) };
     });
   };
-  const writeGate=writeOptions?createOfficialSiteChangeGate({operations,run,resolveSite:exactSite,resolveInstallation:exactInstallation,authorizeApproval:writeOptions.authorizeApproval,authorizeSite:writeOptions.authorizeSite,now:writeOptions.now}):null;
+  const writeGate=writeOptions?createOfficialSiteChangeGate({operations,run,resolveSite:exactSite,resolveInstallation:exactInstallation,assertUnambiguousProviderDomain,authorizeApproval:writeOptions.authorizeApproval,authorizeSite:writeOptions.authorizeSite,now:writeOptions.now}):null;
   const readsByOperation=new Map(Object.entries(receipt.reviewed_site_actions).map(([action,p])=>[p.operation,{action,coverage:p.coverage}]));
   const writesByOperation=new Map(Object.entries(receipt.reviewed_write_actions).map(([action,p])=>[p.operation,action]));
   const canPrepareWrite=actor=>Boolean(writeGate)&&actor.scopes?.has('hosting:production')===true;
@@ -219,7 +240,11 @@ export function createOfficialReadBridge({ operations, searchOperations, invoke,
     if (name === 'official_site_read') {
       plainArgs(args,['site','action','directory','offset','page','record_type','query','snapshot_id']);
       const {site,action,...options}=args;
-      return invokeReviewedSiteRead({action,site,args:options,enabled:receipt.enabled_execute,resolveSite:exactSite,resolveInstallation:exactInstallation,resolveFileTarget:exactFileTarget,run});
+      return invokeReviewedSiteRead({action,site,args:options,enabled:receipt.enabled_execute,resolveSite:async requested=>{
+          const target=await exactSite(requested);
+          if(['hosting_website_settings','hosting_website_domains'].includes(action))await assertUnambiguousProviderDomain(target);
+          return target;
+        },resolveInstallation:exactInstallation,resolveFileTarget:exactFileTarget,run});
     }
     if (name === 'official_wordpress_site_summary') {
       check(summaryAvailable, 'SUMMARY_POLICY_NOT_AVAILABLE');

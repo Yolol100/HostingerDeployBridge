@@ -56,10 +56,21 @@ existing deployment until all acceptance criteria are independently met.
   loopback HTTP fixture, never live credentials. Production keeps its fixed
   Hostinger HTTPS origin.
   Summary-only outputs are explicitly labeled. This is not full function parity.
-  Seven reviewed official write candidates cover maintenance and object-cache
+  Nine reviewed official write candidates cover maintenance and object-cache
   toggles, plugin activation/deactivation, theme activation, and LiteSpeed
   purge, and the llms.txt option only (unknown/null baselines fail closed;
-  web2agent is not enabled by this policy). They use the official engine, exact site/installation identity,
+  web2agent is not enabled by this policy), single-setting hosting changes
+  (cache, cacheless mode, CDN or HTTPS redirect), and exact-domain server/CDN
+  cache purge. The pinned custom handlers receive only the resolved domain
+  and one setting or an explicit purge scope. Global provider inventory is
+  independently reconciled against the approved site/order/account before
+  domain-only operations; duplicate or incomplete matches fail closed.
+  Complete settings baselines and exact acknowledgement/readback are
+  required; enabling HTTPS redirect requires active SSL. Configuration
+  readback does not establish DNS propagation or frontend health. Purge
+  remains acknowledgement-only. Concurrent external provider changes cannot
+  be made atomic by the read-before-write check. No live mutations were
+  performed for these candidates. They use the official engine, exact site/installation identity,
   baseline and plan digest, a separate signed owner receipt, and one-time
   plan consumption. Queued operations are not reported as successful changes;
   readback or acknowledgement-only status is explicit. The candidate write

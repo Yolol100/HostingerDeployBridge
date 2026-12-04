@@ -15,13 +15,29 @@ function approve(plan,overrides={}){
  const p=Buffer.from(JSON.stringify({iss:issuer,aud:audience,sub,scope:'hosting:official:approve',site:plan.site,action:plan.action,plan_id:plan.id,approval_sha256:officialPlanDigest(plan),iat:now,exp:now+60,jti:randomUUID(),...overrides})).toString('base64url');
  return h+'.'+p+'.'+sign('RSA-SHA256',Buffer.from(h+'.'+p),signing.privateKey).toString('base64url');
 }
-function fixture({pending=false,fail=false,writeEnabled=true,initialLlmstxt=false}={}){
+function fixture({pending=false,fail=false,writeEnabled=true,initialLlmstxt=false,initialSSL='active',initialCDN=true,badAck=false,domainCollision=false}={}){
  const used=new Set(),calls=[];
  let maintenance=false,cache=false,llmstxt=initialLlmstxt,pluginActive=false,themeActive='old-theme',version='1.0.0',currentSoftware=software;
+ let settings={ssl_status:initialSSL,httpsRedirect:false,cdn:initialCDN,cache:false,cachelessMode:false},collision=domainCollision;
  const auth=createOfficialApprovalVerifier({issuer,audience,publicJwk:signing.publicKey.export({format:'jwk'}),kid:'fixture-key',now:()=>now,consume:async r=>{if(used.has(r.id))return false;used.add(r.id);return true}});
  const invoke=async(_,input)=>{
   const {operation,params}=input;calls.push({operation,params});let result;
-  if(operation==='hosting_websites_list')result={data:[{domain:site,username,order_id:order,website_type:'wordpress',is_enabled:true}],meta:{total:1,current_page:1}};
+  if(operation==='hosting_websites_list'){
+    const row={domain:site,username,order_id:order,website_type:'wordpress',is_enabled:true};
+    const data=collision&&params.order_id===undefined?[row,{...row,username:'other_account',order_id:999}]:[row];
+    result={data,meta:{total:data.length,current_page:1}};
+  }else if(operation==='hosting_websites_get-settings'){
+    assert.deepEqual(params,{domain:site});
+    result={domain:site,ssl:{status:settings.ssl_status,is_https_redirect_enabled:settings.httpsRedirect},cdn:{is_enabled:settings.cdn},cache:{is_enabled:settings.cache,is_cacheless_mode_enabled:settings.cachelessMode}};
+  }else if(operation==='hosting_websites_update-settings'){
+    assert.equal(params.domain,site);const {domain:_,...changes}=params;
+    assert.equal(Object.keys(changes).length,1);
+    if(!pending)settings={...settings,...changes};
+    result={domain:site,applied:badAck?{}:changes,failed:null,skipped:[]};
+  }else if(operation==='hosting_cache_clear'){
+    assert.deepEqual(Object.keys(params).sort(),['domain','scope']);
+    result={domain:site,cleared:badAck?'unexpected':params.scope,directory:null,response:{success:true}};
+  }
   else if(operation==='wordpress_installations_list')result=[{domain:site,username,id:currentSoftware,is_valid:true}];
   else if(operation==='wordpress_maintenance_show-status')result={status:maintenance?'enabled':'disabled'};
   else if(operation==='wordpress_object-cache_show-memcached-status')result={status:cache?'active':'inactive'};
@@ -49,12 +65,12 @@ function fixture({pending=false,fail=false,writeEnabled=true,initialLlmstxt=fals
  const prepare=(action,input)=>bridge('official_prepare_site_change',{site,action,input},actor);
  const apply=(p,receipt=approve(p.plan))=>bridge('official_apply_site_change',{plan:p.plan,approval_sha256:p.approval_sha256,receipt},actor);
  const inspect=p=>bridge('official_inspect_site_change',{plan:p.plan,approval_sha256:p.approval_sha256},actor);
- return {bridge,prepare,apply,inspect,calls,used,driftVersion:()=>{version='2.0.0'},driftIdentity:()=>{currentSoftware='different-wp'},activate:()=>{pluginActive=true}};
+ return {bridge,prepare,apply,inspect,calls,used,driftVersion:()=>{version='2.0.0'},driftIdentity:()=>{currentSoftware='different-wp'},activate:()=>{pluginActive=true},collide:()=>{collision=true},driftSettings:()=>{settings={...settings,cachelessMode:!settings.cachelessMode}}};
 }
-test('actual official catalog provides seven reviewed write policies with exact methods and paths',()=>{
- assert.equal(reviewedOfficialWrites(ops).length,7);
+test('actual official catalog provides nine reviewed write policies with exact methods, paths or pinned custom handlers',()=>{
+ assert.equal(reviewedOfficialWrites(ops).length,9);
  const changed=ops.map(op=>op.name==='wordpress_maintenance_toggle'?{...op,path:'/wrong'}:op);
- assert.equal(reviewedOfficialWrites(changed).length,6);
+ assert.equal(reviewedOfficialWrites(changed).length,8);
 });
 test('reviewed official writes require production scope and an explicitly configured approval gate',async()=>{
  const f=fixture({writeEnabled:false});
@@ -146,4 +162,60 @@ test('llms.txt option requires known baseline, exact approved state and excludes
  const unknown=fixture({initialLlmstxt:null});await denied(unknown.prepare('llmstxt',{enabled:true}),'LLMSTXT_BASELINE_UNKNOWN');
  await denied(f.prepare('llmstxt',{enabled:true,option:'web2agent'}),'INVALID_ARGUMENTS');
  assert.equal(unknown.calls.filter(x=>x.operation==='wordpress_ai-tools_set-option-status').length,0);
+});
+
+test('hosting settings apply exactly one signed setting and verify complete provider readback',async()=>{
+ const f=fixture();
+ for(const [setting,enabled] of [['cache',true],['cachelessMode',true],['httpsRedirect',true],['cdn',false]]){
+   const p=await f.prepare('hosting_settings',{setting,enabled});
+   assert.equal(p.plan.after[setting],enabled);
+   assert.equal(f.calls.filter(x=>x.operation==='hosting_websites_update-settings').length,['cache','cachelessMode','httpsRedirect','cdn'].indexOf(setting));
+   const result=await f.apply(p);assert.equal(result.readback_verified,true);
+   assert.deepEqual(f.calls.filter(x=>x.operation==='hosting_websites_update-settings').at(-1).params,{domain:site,[setting]:enabled});
+ }
+ const inverse=await f.prepare('hosting_settings',{setting:'cdn',enabled:true});
+ assert.equal((await f.apply(inverse)).readback_verified,true);
+ await denied(f.prepare('hosting_settings',{setting:'cache',enabled:true}),'OFFICIAL_CHANGE_NOOP');
+ await denied(f.prepare('hosting_settings',{setting:'cache',enabled:true,cdn:false}),'INVALID_ARGUMENTS');
+ await denied(f.prepare('hosting_settings',{setting:'arbitrary',enabled:true}),'INVALID_HOSTING_SETTING');
+});
+test('domain-only custom operations fail closed on global account collisions and baseline drift',async()=>{
+ const f=fixture({domainCollision:true});
+ await denied(f.prepare('hosting_settings',{setting:'cache',enabled:true}),'OFFICIAL_DOMAIN_RESOLUTION_UNVERIFIED');
+ await denied(f.bridge('official_site_read',{site,action:'hosting_website_settings'},actor),'OFFICIAL_DOMAIN_RESOLUTION_UNVERIFIED');
+ assert.equal(f.calls.filter(x=>x.operation==='hosting_websites_get-settings'||x.operation==='hosting_websites_update-settings').length,0);
+ const g=fixture(),p=await g.prepare('hosting_settings',{setting:'cache',enabled:true});g.collide();
+ await denied(g.apply(p),'OFFICIAL_DOMAIN_RESOLUTION_UNVERIFIED');assert.equal(g.used.size,0);
+ const h=fixture(),q=await h.prepare('hosting_settings',{setting:'cache',enabled:true});h.driftSettings();
+ await denied(h.apply(q),'OFFICIAL_WRITE_BASELINE_CHANGED');assert.equal(h.used.size,0);
+});
+test('hosting HTTPS changes require active SSL; asynchronous configuration and uncertain acknowledgements are not verified success',async()=>{
+ const f=fixture({initialSSL:'expired'});
+ await denied(f.prepare('hosting_settings',{setting:'httpsRedirect',enabled:true}),'HOSTING_ACTIVE_SSL_REQUIRED');
+ const pending=fixture({pending:true}),p=await pending.prepare('hosting_settings',{setting:'cachelessMode',enabled:true});
+ const result=await pending.apply(p);assert.equal(result.status,'OFFICIAL_JOB_ACKNOWLEDGED_PENDING_READBACK');assert.equal(result.readback_verified,false);
+ const broken=fixture({badAck:true}),q=await broken.prepare('hosting_settings',{setting:'cache',enabled:true});
+ await denied(broken.apply(q),'OFFICIAL_CHANGE_UNCERTAIN_INSPECT_PLAN_DO_NOT_RETRY');
+ await denied(broken.apply(q),'OFFICIAL_WRITE_BASELINE_CHANGED');
+ assert.equal(broken.calls.filter(x=>x.operation==='hosting_websites_update-settings').length,1);
+});
+test('hosting cache purge uses exact scope, requires CDN when selected and never claims verified purge',async()=>{
+ const f=fixture();
+ for(const scope of ['all','cdn']){
+  const p=await f.prepare('hosting_cache_purge',{scope});
+  assert.equal((await f.apply(p)).status,'PROVIDER_ACKNOWLEDGED_CACHE_PURGE_NOT_VERIFIED');
+  assert.equal((await f.inspect(p)).status,'CACHE_PURGE_NOT_INFERABLE_FROM_STATUS');
+  await denied(f.apply(p),'OFFICIAL_PLAN_REPLAY_OR_STORAGE_FAILURE');
+ }
+ await denied(f.prepare('hosting_cache_purge',{scope:'all',directory:'other'}),'INVALID_ARGUMENTS');
+ await denied(fixture({initialCDN:false}).prepare('hosting_cache_purge',{scope:'cdn'}),'HOSTING_CDN_NOT_ENABLED');
+ const broken=fixture({badAck:true}),q=await broken.prepare('hosting_cache_purge',{scope:'all'});
+ await denied(broken.apply(q),'OFFICIAL_CHANGE_UNCERTAIN_INSPECT_PLAN_DO_NOT_RETRY');
+});
+test('custom write policies reject handler or schema drift',()=>{
+ for(const changed of [
+   ops.map(x=>x.name==='hosting_websites_update-settings'?{...x,handlerMethod:'different'}:x),
+   ops.map(x=>x.name==='hosting_cache_clear'?{...x,inputSchema:{...x.inputSchema,properties:{...x.inputSchema.properties,unexpected:{type:'string'}}}}:x)
+ ])assert.equal(reviewedOfficialWrites(changed).length,8);
+ assert.equal(reviewedOfficialWrites(ops.map(x=>x.name==='hosting_websites_get-settings'?{...x,handlerMethod:'different'}:x)).length,7);
 });

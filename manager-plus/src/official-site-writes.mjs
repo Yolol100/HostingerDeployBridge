@@ -44,7 +44,31 @@ function plugin(enabled){
     state:(data,input)=>{const row=packages(data).find(x=>x.name===input.plugin);need(row,'OFFICIAL_PACKAGE_NOT_INSTALLED');return row},
     after:before=>({...before,status:enabled?'active':'inactive'}),call:input=>input};
 }
+const settingsKeys=['cache','cachelessMode','cdn','httpsRedirect'];
+function hostingState(data,input,identity){
+  need(object(data)&&data.domain===identity.site,'OFFICIAL_WRITE_SCOPE_MISMATCH');
+  const {ssl,cdn,cache}=data;
+  need(object(ssl)&&object(cdn)&&object(cache)&&![ssl,cdn,cache].some(v=>Object.hasOwn(v,'error'))&&['active','installing','waiting_for_retry','failed','expired','not_installed'].includes(ssl.status),'HOSTING_SETTINGS_BASELINE_UNKNOWN');
+  need([ssl.is_https_redirect_enabled,cdn.is_enabled,cache.is_enabled,cache.is_cacheless_mode_enabled].every(v=>typeof v==='boolean'),'HOSTING_SETTINGS_BASELINE_UNKNOWN');
+  if(input.setting==='httpsRedirect'&&input.enabled===true)need(ssl.status==='active','HOSTING_ACTIVE_SSL_REQUIRED');
+  if(input.scope==='cdn')need(cdn.is_enabled===true,'HOSTING_CDN_NOT_ENABLED');
+  return {ssl_status:ssl.status,httpsRedirect:ssl.is_https_redirect_enabled,cdn:cdn.is_enabled,cache:cache.is_enabled,cachelessMode:cache.is_cacheless_mode_enabled};
+}
 const policies=Object.freeze({
+ hosting_settings:{
+  read:'hosting_websites_get-settings',write:'hosting_websites_update-settings',customHandler:'handleHostingWebsitesUpdateSettings',destructive:true,async:true,
+  required:['domain'],params:{domain:'string',cache:'boolean',cachelessMode:'boolean',cdn:'boolean',httpsRedirect:'boolean'},
+  input:args=>{obj(args,['setting','enabled']);need(settingsKeys.includes(args.setting),'INVALID_HOSTING_SETTING');return {setting:args.setting,enabled:bool(args.enabled)}},
+  state:hostingState,after:(before,input)=>({...before,[input.setting]:input.enabled}),call:input=>({[input.setting]:input.enabled}),
+  acknowledge:(response,input,identity)=>object(response)&&response.domain===identity.site&&object(response.applied)&&equal(response.applied,{[input.setting]:input.enabled})&&response.failed===null&&Array.isArray(response.skipped)&&response.skipped.length===0
+ },
+ hosting_cache_purge:{
+  read:'hosting_websites_get-settings',write:'hosting_cache_clear',customHandler:'handleHostingCacheClear',destructive:true,ackOnly:true,
+  required:['domain'],params:{domain:'string',scope:'string',directory:'string'},
+  input:args=>{obj(args,['scope']);need(['all','cdn'].includes(args.scope),'INVALID_HOSTING_CACHE_SCOPE');return {scope:args.scope}},
+  state:hostingState,after:()=>null,call:input=>({scope:input.scope}),
+  acknowledge:(response,input,identity)=>object(response)&&response.domain===identity.site&&response.cleared===input.scope&&response.directory===null&&Object.hasOwn(response,'response')&&response.response!==false&&(!object(response.response)||response.response.success!==false&&!Object.hasOwn(response.response,'error'))
+ },
  maintenance:toggle('wordpress_maintenance_show-status','wordpress_maintenance_toggle','/maintenance/toggle','disabled','enabled'),
  object_cache:toggle('wordpress_object-cache_show-memcached-status','wordpress_object-cache_toggle-memcached','/memcached/toggle','inactive','active'),
  llmstxt: {read:'wordpress_ai-tools_show-option-status',write:'wordpress_ai-tools_set-option-status',method:'PATCH',route:'/hostinger-plugins/ai-option/status',destructive:true,params:{option:'string',enable:'boolean'},
@@ -69,10 +93,15 @@ const policies=Object.freeze({
 export function reviewedOfficialWrites(operations){
   return Object.entries(policies).filter(([,p])=>{
     const op=operations.find(x=>x.name===p.write),read=operations.find(x=>x.name===p.read);
-    if(!op||op.hidden||op.internal||op.custom||op.method!==p.method||op.path!==WP+p.route||op.annotations?.readOnlyHint!==false||op.annotations?.destructiveHint!==p.destructive)return false;
+    if(!op||op.hidden||op.internal||op.annotations?.readOnlyHint!==false||op.annotations?.destructiveHint!==p.destructive)return false;
+    if(p.customHandler){
+      if(op.custom!==true||op.handlerMethod!==p.customHandler||op.method!==''||op.path!=='')return false;
+    }else if(op.custom||op.method!==p.method||op.path!==WP+p.route)return false;
     if(!read||read.hidden||read.internal||read.annotations?.readOnlyHint!==true||read.annotations?.destructiveHint!==false)return false;
-    const expected={username:'string',software:'string',...p.params},schema=op.inputSchema;
-    return schema?.type==='object'&&Array.isArray(schema.required)&&JSON.stringify([...schema.required].sort())===JSON.stringify(Object.keys(expected).sort())&&Object.entries(expected).every(([k,type])=>schema.properties?.[k]?.type===type);
+    if(p.customHandler&&(read.custom!==true||read.handlerMethod!=='handleHostingWebsitesGetSettings'||read.method!==''||read.path!==''))return false;
+    const expected=p.customHandler?p.params:{username:'string',software:'string',...p.params},schema=op.inputSchema;
+    if(p.customHandler&&Object.keys(schema?.properties??{}).length!==Object.keys(expected).length)return false;
+    return schema?.type==='object'&&Array.isArray(schema.required)&&JSON.stringify([...schema.required].sort())===JSON.stringify([...(p.required??Object.keys(expected))].sort())&&Object.entries(expected).every(([k,type])=>schema.properties?.[k]?.type===type);
   });
 }
 function exactPlan(plan){
@@ -115,15 +144,19 @@ export function createOfficialApprovalVerifier({issuer,audience,publicJwk,kid,co
     return true;
   };
 }
-export function createOfficialSiteChangeGate({operations,run,resolveSite,resolveInstallation,authorizeApproval,authorizeSite,now=clock}){
+export function createOfficialSiteChangeGate({operations,run,resolveSite,resolveInstallation,assertUnambiguousProviderDomain,authorizeApproval,authorizeSite,now=clock}){
   need([run,resolveSite,resolveInstallation,authorizeApproval,authorizeSite].every(fn=>typeof fn==='function'),'OFFICIAL_WRITES_NOT_CONFIGURED');
   const available=new Map(reviewedOfficialWrites(operations));
-  async function resolve(site){
+  async function resolve(site,p){
     const target=await resolveSite(site),installation=await resolveInstallation(target);
     need(target.site===site&&Number.isSafeInteger(target.order)&&target.order>0&&typeof target.username==='string'&&typeof installation.software==='string'&&installation.username===target.username,'OFFICIAL_WRITE_SCOPE_MISMATCH');
-    return {params:installation,digest:officialPlanDigest({site,order:target.order,username:target.username,software:installation.software,parent:target.parent??null,root:target.root??null})};
+    if(p.customHandler){
+      need(typeof assertUnambiguousProviderDomain==='function','OFFICIAL_DOMAIN_RESOLUTION_UNVERIFIED');
+      await assertUnambiguousProviderDomain(target);
+    }
+    return {site,params:p.customHandler?{domain:site}:installation,digest:officialPlanDigest({site,order:target.order,username:target.username,software:installation.software,parent:target.parent??null,root:target.root??null})};
   }
-  async function baseline(p,identity,input){return p.state(await run(p.read,identity.params),input)}
+  async function baseline(p,identity,input){return p.state(await run(p.read,identity.params),input,identity)}
   function policy(action){need(typeof action==='string'&&available.has(action),'OFFICIAL_WRITE_POLICY_NOT_AVAILABLE');return available.get(action)}
   async function load(args,actor,apply){
     obj(args,apply?['plan','approval_sha256','receipt']:['plan','approval_sha256']);
@@ -131,7 +164,7 @@ export function createOfficialSiteChangeGate({operations,run,resolveSite,resolve
     need(plan.subject_sha256===sha(Buffer.from(sub))&&args.approval_sha256===officialPlanDigest(plan),'OFFICIAL_PLAN_OWNER_OR_DIGEST_MISMATCH');
     if(apply)need(now()>=plan.created_at-5&&now()<plan.expires_at,'OFFICIAL_PLAN_EXPIRED');
     need(await authorizeSite({site:plan.site,subject:sub})===true,'OFFICIAL_WRITE_SITE_NOT_AUTHORIZED');
-    const identity=await resolve(plan.site);need(identity.digest===plan.target_sha256,'OFFICIAL_WRITE_TARGET_CHANGED');
+    const identity=await resolve(plan.site,p);need(identity.digest===plan.target_sha256,'OFFICIAL_WRITE_TARGET_CHANGED');
     return {plan,p,identity,current:await baseline(p,identity,plan.input)};
   }
   return async function call(name,args,actor){
@@ -139,7 +172,7 @@ export function createOfficialSiteChangeGate({operations,run,resolveSite,resolve
     if(name==='official_prepare_site_change'){
       obj(args,['site','action','input']);domain(args.site);const p=policy(args.action),input=p.input(args.input);
       need(await authorizeSite({site:args.site,subject:sub})===true,'OFFICIAL_WRITE_SITE_NOT_AUTHORIZED');
-      const identity=await resolve(args.site),before=await baseline(p,identity,input),after=p.after(before,input);
+      const identity=await resolve(args.site,p),before=await baseline(p,identity,input),after=p.after(before,input);
       need(p.ackOnly||!equal(before,after),'OFFICIAL_CHANGE_NOOP');
       const t=now(),plan={schema:1,id:randomUUID(),subject_sha256:sha(Buffer.from(sub)),site:args.site,action:args.action,input,target_sha256:identity.digest,before,after,created_at:t,expires_at:t+600};
       exactPlan(plan);
@@ -154,10 +187,17 @@ export function createOfficialSiteChangeGate({operations,run,resolveSite,resolve
     // The plan is consumed before provider execution. An uncertain outcome is
     // never retried automatically, even when the official API is asynchronous.
     try{
+      if(p.customHandler){
+        // The upstream custom handler resolves a domain across the entire
+        // provider account. Recheck exact uniqueness and baseline immediately
+        // before invocation; never rely solely on approved-order inventory.
+        const fresh=await resolve(plan.site,p);
+        need(fresh.digest===plan.target_sha256&&equal(await baseline(p,fresh,plan.input),plan.before),'OFFICIAL_WRITE_BASELINE_CHANGED');
+      }
       const response=await run(p.write,{...identity.params,...p.call(plan.input)});
-      need(response===null||object(response)&&response.success!==false&&response.error===undefined,'OFFICIAL_WRITE_NOT_ACKNOWLEDGED');
+      need(p.acknowledge?p.acknowledge(response,plan.input,identity):response===null||object(response)&&response.success!==false&&response.error===undefined,'OFFICIAL_WRITE_NOT_ACKNOWLEDGED');
       if(p.ackOnly)return {status:'PROVIDER_ACKNOWLEDGED_CACHE_PURGE_NOT_VERIFIED',site:plan.site,plan_id:plan.id,readback_verified:false};
-      const afterIdentity=await resolve(plan.site);need(afterIdentity.digest===plan.target_sha256,'OFFICIAL_WRITE_TARGET_CHANGED');
+      const afterIdentity=await resolve(plan.site,p);need(afterIdentity.digest===plan.target_sha256,'OFFICIAL_WRITE_TARGET_CHANGED');
       const observed=await baseline(p,afterIdentity,plan.input);
       if(equal(observed,plan.after))return {status:'OFFICIAL_EXPECTED_STATE_VERIFIED',site:plan.site,plan_id:plan.id,current:observed,readback_verified:true};
       if(p.async&&equal(observed,plan.before))return {status:'OFFICIAL_JOB_ACKNOWLEDGED_PENDING_READBACK',site:plan.site,plan_id:plan.id,current:observed,readback_verified:false};
