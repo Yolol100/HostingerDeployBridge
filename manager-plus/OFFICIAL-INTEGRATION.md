@@ -42,7 +42,11 @@ and site lock. Directories are removed only if empty; recursive removal is not
 supported. Existing staging policies do not acquire new privileges.
 
 The production storage is deliberately not yet registered as a remote MCP
-tool and is not deployed. Existing OAuth scopes must not silently authorize
+tool and is not deployed. A candidate production dispatcher requires a separate
+hosting:production authorization, actual runtime verification and an independent
+short-lived signed owner approval tied to the exact plan and operation. The
+signer, persistent replay ledger and service-to-service transport are not yet
+connected. A plan hash alone is never sufficient production approval. Existing OAuth scopes must not silently authorize
 production writes. A per-hosting-user HTTPS service, dedicated production
 authorization, cross-account scope isolation and real provider permissions
 must be proven before a live canary. Do not use FTP/SFTP as a hidden fallback.
