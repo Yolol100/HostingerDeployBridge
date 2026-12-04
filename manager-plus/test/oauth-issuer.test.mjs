@@ -116,7 +116,7 @@ test('OAuth authorization completes GitHub login, explicit consent, PKCE token e
  const jar=new Map(),callback='https://chatgpt.com/connector_platform_oauth_redirect';
  const verifier='qwertyuiopasdfghjklzxcvbnmqwertyuiopasdfghjkl';
  const challenge=(await import('node:crypto')).createHash('sha256').update(verifier).digest('base64url');
- const auth=new URL(ORIGIN+'/authorize');for(const [k,v] of Object.entries({client_id:OAUTH_CLIENT_ID,redirect_uri:callback,response_type:'code',scope:'hosting:read offline_access',resource:ORIGIN+'/mcp',state:'chatgpt-state-fixture',code_challenge:challenge,code_challenge_method:'S256',prompt:'consent'}))auth.searchParams.set(k,v);
+ const auth=new URL(ORIGIN+'/authorize');for(const [k,v] of Object.entries({client_id:OAUTH_CLIENT_ID,redirect_uri:callback,response_type:'code',scope:'hosting:read hosting:stage offline_access',resource:ORIGIN+'/mcp',state:'chatgpt-state-fixture',code_challenge:challenge,code_challenge_method:'S256',prompt:'consent'}))auth.searchParams.set(k,v);
  let response=await getRequest(`http://127.0.0.1:${server.address().port}${auth.pathname}${auth.search}`);updateCookies(jar,response.headers['set-cookie']);
  assert.equal(response.status,303);assert.match(new URL(response.headers.location,ORIGIN).pathname,/^\/oauth\/interaction\//);
  const interactionCookie=[...jar.values()].find(c=>c.name===issuer.provider.cookieName('interaction'));assert.ok(interactionCookie);
@@ -150,6 +150,22 @@ test('OAuth authorization completes GitHub login, explicit consent, PKCE token e
  const callbackUrl=new URL(response.headers.location);assert.equal(callbackUrl.origin,'https://chatgpt.com');assert.equal(callbackUrl.searchParams.get('state'),'chatgpt-state-fixture');assert.equal(callbackUrl.searchParams.get('iss'),ORIGIN);const code=callbackUrl.searchParams.get('code');assert.ok(code);
  const tokenBody=new URLSearchParams({grant_type:'authorization_code',code,redirect_uri:callback,client_id:OAUTH_CLIENT_ID,code_verifier:verifier,resource:ORIGIN+'/mcp'}).toString();
  response=await postRequest(`http://127.0.0.1:${server.address().port}/token`,{'Content-Type':'application/x-www-form-urlencoded',Accept:'application/json'},tokenBody);assert.equal(response.status,200,response.body);const token=JSON.parse(response.body);assert.equal(token.token_type,'Bearer');assert.ok(token.refresh_token);assert.ok(token.access_token);
- const claims=JSON.parse(Buffer.from(token.access_token.split('.')[1],'base64url').toString('utf8'));assert.equal(claims.iss,ORIGIN);assert.equal(claims.aud,ORIGIN+'/mcp');assert.equal(claims.sub,'123456');assert.ok(claims.scope.includes('hosting:read'));
+ const claims=JSON.parse(Buffer.from(token.access_token.split('.')[1],'base64url').toString('utf8'));assert.equal(claims.iss,ORIGIN);assert.equal(claims.aud,ORIGIN+'/mcp');assert.equal(claims.sub,'123456');assert.ok(claims.scope.includes('hosting:read'));assert.ok(claims.scope.includes('hosting:stage'));
  assert.deepEqual(upstream.map(x=>x.url),['https://github.com/login/oauth/access_token','https://api.github.com/user']);
+});
+
+test('OAuth failure diagnostics log only static phase and category without request data or raw exceptions',async t=>{
+ TestAdapter.store.clear();
+ const diagnostics=[];
+ const issuer=await createOAuthIssuer({env,publicUrl:ORIGIN,poolFactory:statefulPoolFactory,diagnostic:message=>diagnostics.push(message),providerFactory:(c,options)=>new Provider(c.issuer,{...options,adapter:TestAdapter})});
+ t.after(()=>issuer.close());
+ const server=createServer({publicUrl:ORIGIN,issuer:ORIGIN,authenticate:async()=>{throw Error('not authorized')},invoke:async()=>{throw Error('not used')},oauthHandler:issuer.handle});server.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));t.after(()=>new Promise(r=>server.close(r)));
+ const url=`http://127.0.0.1:${server.address().port}/oauth/interaction/synthetic-private-uid?code=synthetic-private-code`;
+ let response=await getRequest(url);assert.equal(response.status,500);assert.deepEqual(JSON.parse(response.body),{error:'REQUEST_FAILED'});
+ assert.match(diagnostics[0],/^HMP_OAUTH_FAILURE phase=interaction_session category=(MISSING_INTERACTION_COOKIE|SESSION_NOT_FOUND|UNCLASSIFIED)$/);
+ issuer.provider.interactionDetails=async()=>{throw Object.assign(new Error('synthetic-private-database-message'),{code:'ER_BAD_FIELD_ERROR'});};
+ response=await getRequest(url);assert.equal(response.status,500);assert.equal(diagnostics[1],'HMP_OAUTH_FAILURE phase=interaction_session category=ER_BAD_FIELD_ERROR');
+ issuer.provider.interactionDetails=async()=>{throw Object.assign(new Error('synthetic-private-exception'),{code:'synthetic-private-code'});};
+ response=await getRequest(url);assert.equal(response.status,500);assert.equal(diagnostics[2],'HMP_OAUTH_FAILURE phase=interaction_session category=UNCLASSIFIED');
+ assert.doesNotMatch(diagnostics.join(' '),/synthetic-private/);
 });
