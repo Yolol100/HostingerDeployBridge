@@ -7,7 +7,7 @@ import {BRIDGE_TOOLS} from './bridge-protocol.mjs';
 import {createBridgeVerifier} from './bridge-verifier.mjs';
 import {createOAuthIssuer,oauthConfig} from './oauth-issuer.mjs';
 
-export const VERSION='0.3.2';
+export const VERSION='0.3.3';
 const VERSIONS=['2025-03-26','2025-06-18','2025-11-25'];
 const str={type:'string'},site={type:'string',description:'Exact website or staging subdomain returned by inventory.'},rel={type:'string',description:'Explicit path relative to that site, never an account-absolute path.'};
 const object=(properties,required=Object.keys(properties))=>({type:'object',properties,required,additionalProperties:false});
@@ -59,10 +59,20 @@ const MAX_BODY=256*1024;
 const HEADERS={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
 function send(res,status,value=null,extra={}){const b=value===null?null:JSON.stringify(value);res.writeHead(status,{...HEADERS,...extra,...(b===null?{}:{'Content-Type':'application/json; charset=utf-8','Content-Length':Buffer.byteLength(b)})});res.end(b??undefined);}
 async function body(req){let total=0;const chunks=[];const advertised=req.headers['content-length'];need(advertised===undefined||/^\d+$/.test(advertised)&&Number(advertised)<=MAX_BODY,'BODY_TOO_LARGE');for await(const c of req){total+=c.length;need(total<=MAX_BODY,'BODY_TOO_LARGE');chunks.push(c);}const raw=Buffer.concat(chunks);try{return {message:JSON.parse(raw),raw};}catch{throw new GateError('INVALID_JSON');}}
-export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oauthHandler,allowedOrigins=['https://chatgpt.com'],acceptedHosts=[],toolCatalog=TOOLS,validateMessage,protectedMetadata=true}){
+export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oauthHandler,allowedOrigins=['https://chatgpt.com'],acceptedHosts=[],toolCatalog=TOOLS,validateMessage,protectedMetadata=true,diagnostic=()=>{}}){
  const resource=new URL('/mcp',publicUrl).href,metadata=new URL('/.well-known/oauth-protected-resource/mcp',publicUrl).href;
- const host=new URL(publicUrl).host;const hosts=new Set([host,...acceptedHosts]);const origins=new Set([...allowedOrigins,new URL(publicUrl).origin]);let active=0;
+ const host=new URL(publicUrl).host;const hosts=new Set([host,...acceptedHosts]);const origins=new Set([...allowedOrigins,new URL(publicUrl).origin]);let active=0,traceWindow=0,traceCount=0;
  const server=http.createServer({maxHeaderSize:32768,requestTimeout:30000,headersTimeout:10000},async(req,res)=>{
+  // Log only fixed operation categories and HTTP status, never URLs, cookies,
+  // account IDs, token values, arguments, request bodies or response contents.
+  const pathname=(req.url??'').split('?')[0];
+  const route=pathname==='/mcp'?'mcp':pathname==='/healthz'?'health':pathname.startsWith('/.well-known/')?'metadata':pathname==='/token'?'token':pathname==='/authorize'||pathname.startsWith('/authorize/')?'authorize':pathname.startsWith('/oauth/interaction/')?'interaction':pathname==='/oauth/github/start'?'github_start':pathname==='/oauth/github/callback'?'github_callback':'other';
+  let rpc='none',auth='not_checked',reason='none';
+  res.once('finish',()=>{
+   const minute=Math.floor(Date.now()/60000);if(minute!==traceWindow){traceWindow=minute;traceCount=0;}
+   if(traceCount>=120)return;traceCount++;
+   try{diagnostic('HMP_HTTP route='+route+' status='+res.statusCode+' rpc='+rpc+' auth='+auth+' reason='+reason);}catch{}
+  });
   try{
    if(!hosts.has(req.headers.host)||req.headers.origin!==undefined&&!origins.has(req.headers.origin))return send(res,403,{error:'INVALID_HOST_OR_ORIGIN'});
    if(req.url==='/healthz'&&req.method==='GET')return send(res,ready?200:503,{service:'Hostinger Manager Plus',version:VERSION,status:ready?'configured':'setup_required'});
@@ -74,13 +84,14 @@ export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oa
    if(!ready)return send(res,503,{error:'SETUP_REQUIRED'});
    if(active>=8)return send(res,429,{error:'BUSY'},{'Retry-After':'5'});active++;
    try{
-    let actor;try{actor=await authenticate(req.headers.authorization);}catch{return send(res,401,{error:'AUTHORIZATION_REQUIRED'},protectedMetadata?{'WWW-Authenticate':'Bearer resource_metadata="'+metadata+'", scope="hosting:read", error="invalid_token"'}:{'WWW-Authenticate':'Bearer'});}
+    let actor;try{actor=await authenticate(req.headers.authorization);auth='verified';}catch(e){auth=req.headers.authorization===undefined?'missing':'rejected';reason=e instanceof GateError&&['AUTH_REQUIRED','INVALID_TOKEN','INVALID_TOKEN_KEY','INVALID_TOKEN_SIGNATURE','TOKEN_POLICY_REJECTED','INSUFFICIENT_SCOPE','INVALID_JWKS'].includes(e.code)?e.code:'AUTH_FAILED';return send(res,401,{error:'AUTHORIZATION_REQUIRED'},protectedMetadata?{'WWW-Authenticate':'Bearer resource_metadata="'+metadata+'", scope="hosting:read", error="invalid_token"'}:{'WWW-Authenticate':'Bearer'});}
     if(req.method!=='POST')return send(res,405,{error:'USE_POST'},{Allow:'POST'});
     if(!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']??''))return send(res,415,{error:'JSON_REQUIRED'});
     const accept=req.headers.accept??'';if(!accept.includes('application/json')||!accept.includes('text/event-stream'))return send(res,406,{error:'MCP_ACCEPT_HEADER_REQUIRED'});
     const version=req.headers['mcp-protocol-version'];if(version&&!VERSIONS.includes(version))return send(res,400,{jsonrpc:'2.0',id:null,error:{code:-32020,message:'Unsupported protocol version'}});
     let msg;try{const b=await body(req);msg=b.message;if(validateMessage)await validateMessage(actor,b.raw,req);}catch(e){return send(res,e.code==='BODY_TOO_LARGE'?413:400,{error:e.code??'INVALID_REQUEST'});}
     if(!msg||Array.isArray(msg)||msg.jsonrpc!=='2.0'||typeof msg.method!=='string'||(Object.hasOwn(msg,'id')&&typeof msg.id!=='string'&&typeof msg.id!=='number'))return send(res,400,{jsonrpc:'2.0',id:null,error:{code:-32600,message:'Invalid Request'}});
+    rpc=['initialize','ping','tools/list','tools/call','notifications/initialized'].includes(msg.method)?msg.method:'other';
     const id=msg.id;const reply=r=>send(res,200,{jsonrpc:'2.0',id,result:r});const error=(code,message)=>send(res,200,{jsonrpc:'2.0',id:id??null,error:{code,message}});
     if(id===undefined){if(msg.method.startsWith('notifications/'))return send(res,202);return send(res,400,{error:'REQUEST_ID_REQUIRED'});}
     switch(msg.method){
@@ -124,7 +135,7 @@ export function startServer(env=process.env){
  const listen=next=>createServer(next).listen(port,'0.0.0.0',()=>console.log('Hostinger Manager Plus '+VERSION+' '+(next.ready?'configured':'setup_required')));
  if(!options.oauthEnabled)return listen(options);
  return createOAuthIssuer({env,publicUrl:options.publicUrl}).then(oauth=>{
-  const server=listen({...options,oauthHandler:oauth.handle});server.once('close',()=>oauth.close().catch(()=>{}));return server;
+  const server=listen({...options,oauthHandler:oauth.handle,diagnostic:message=>console.log(message)});server.once('close',()=>oauth.close().catch(()=>{}));return server;
  }).catch(()=>listen({...options,ready:false,authenticate:async()=>{throw new GateError('SETUP_REQUIRED');},invoke:async()=>{throw new GateError('SETUP_REQUIRED');}}));
 }
 

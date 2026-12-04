@@ -185,6 +185,13 @@ export async function createOAuthIssuer({env=process.env,publicUrl,providerFacto
   const mark=value=>{phase=value;};
   try{
    const url=new URL(req.url,config.issuer);
+   // This service is OAuth-only: the registered client and consent handler
+   // intentionally reject OIDC scopes. Publish the actual client contract.
+   if(url.pathname==='/.well-known/oauth-authorization-server'&&req.method==='GET'){
+    const metadata={issuer:config.issuer,authorization_endpoint:config.issuer+'/authorize',token_endpoint:config.issuer+'/token',jwks_uri:config.issuer+'/jwks',scopes_supported:[...ALLOWED_SCOPES],response_types_supported:['code'],grant_types_supported:['authorization_code','refresh_token'],token_endpoint_auth_methods_supported:['none'],code_challenge_methods_supported:['S256'],authorization_response_iss_parameter_supported:true};
+    const value=JSON.stringify(metadata);res.writeHead(200,{'Content-Type':'application/json; charset=utf-8','Content-Length':Buffer.byteLength(value),'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});return res.end(value);
+   }
+   if(url.pathname==='/.well-known/openid-configuration')return respondError(res,404,'OIDC_NOT_SUPPORTED');
    if(url.pathname==='/oauth/github/start'){mark('github_start');return await githubStart(req,res,url,mark);}
    if(url.pathname==='/oauth/github/callback'){mark('github_callback');return await githubCallback(req,res,url,mark);}
    if(url.pathname.startsWith('/oauth/interaction/')){mark('interaction_session');return await interaction(req,res,url,mark);}
