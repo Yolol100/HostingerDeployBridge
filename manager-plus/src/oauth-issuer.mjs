@@ -14,6 +14,23 @@ const GITHUB_USER='https://api.github.com/user';
 const CLIENT_ID='chatgpt-hostinger-manager-plus';
 const ALLOWED_SCOPES=new Set(['hosting:read','hosting:stage','offline_access']);
 
+// Log only fixed categories, never exception messages, URLs, cookies, credentials or request data.
+const SAFE_ERROR_CODES=new Set(['ER_BAD_FIELD_ERROR','ER_NO_SUCH_TABLE','ER_ACCESS_DENIED_ERROR','ER_DBACCESS_DENIED_ERROR','ER_LOCK_DEADLOCK','ER_LOCK_WAIT_TIMEOUT','ER_DUP_ENTRY','ER_DATA_TOO_LONG','ER_TRUNCATED_WRONG_VALUE','ER_PARSE_ERROR','ER_BAD_NULL_ERROR','PROTOCOL_CONNECTION_LOST','ECONNREFUSED','ECONNRESET','ETIMEDOUT','ENOTFOUND','EAI_AGAIN','UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_SOCKET','CERT_HAS_EXPIRED','UNABLE_TO_VERIFY_LEAF_SIGNATURE','GITHUB_REQUEST_FAILED','UNAPPROVED_RESOURCE','UNAPPROVED_SCOPE','INVALID_LOGIN_INTERACTION','FORM_TOO_LARGE']);
+function safeOAuthCategory(error){
+ const messages=new Map([
+  ['interaction session id cookie not found','MISSING_INTERACTION_COOKIE'],
+  ['interaction session not found','MISSING_INTERACTION_SESSION'],
+  ['session not found','MISSING_SESSION'],
+  ['session principal changed','SESSION_PRINCIPAL_CHANGED'],
+ ]);
+ for(const value of [error?.error_description,error?.message])if(messages.has(value))return messages.get(value);
+ for(const value of [error?.code,error?.cause?.code,error?.message])if(SAFE_ERROR_CODES.has(value))return value;
+ if(error?.name==='SessionNotFound')return 'SESSION_NOT_FOUND';
+ if(error?.name==='TimeoutError'||error?.name==='AbortError')return 'UPSTREAM_TIMEOUT';
+ if(error?.name==='TypeError')return 'TYPE_ERROR';
+ return 'UNCLASSIFIED';
+}
+
 function escapeHtml(value){return String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function page(title,body){return `<!doctype html><html lang="nl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><style>body{font:16px system-ui,sans-serif;background:#f3f5f7;color:#17212b;margin:0;padding:32px}.card{max-width:520px;margin:8vh auto;background:white;padding:28px;border-radius:14px;box-shadow:0 12px 40px #192a3818}h1{font-size:23px;margin-top:0}p,li{line-height:1.55}.button{display:inline-block;background:#111827;color:white;padding:12px 18px;border:0;border-radius:8px;font:inherit;text-decoration:none;cursor:pointer}.secondary{background:#e8edf2;color:#17212b;margin-left:8px}.muted{color:#5d6872;font-size:14px}</style></head><body><main class="card"><h1>${escapeHtml(title)}</h1>${body}</main></body></html>`;}
 function html(res,status,title,body,referrerPolicy='no-referrer'){const value=page(title,body);res.writeHead(status,{'Content-Type':'text/html; charset=utf-8','Content-Length':Buffer.byteLength(value),'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':referrerPolicy,'Content-Security-Policy':"default-src 'none'; form-action 'self'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"});res.end(value);}
@@ -51,7 +68,7 @@ async function githubFetch(url,options,fetchFn){
  return response;
 }
 
-export async function createOAuthIssuer({env=process.env,publicUrl,providerFactory,poolFactory=createPool,fetchFn=fetch}={}){
+export async function createOAuthIssuer({env=process.env,publicUrl,providerFactory,poolFactory=createPool,fetchFn=fetch,diagnostic=message=>console.warn(message)}={}){
  const config=oauthConfig(env,publicUrl);
  const pool=poolFactory(env);await initializeOAuthStorage(pool);
  const Adapter=model=>new MysqlOAuthAdapter(pool,model);
@@ -85,45 +102,54 @@ export async function createOAuthIssuer({env=process.env,publicUrl,providerFacto
  const provider=providerFactory?providerFactory(config,options):new Provider(config.issuer,options);
  provider.proxy=true;
  const oidcCallback=provider.callback();
- async function finishLogin(req,res,uid,accountId){
+ async function finishLogin(req,res,uid,accountId,mark){
+  mark('github_finish_session');
   const details=await provider.interactionDetails(req,res);
   if(details.uid!==uid||details.prompt?.name!=='login')throw Error('INVALID_LOGIN_INTERACTION');
   checkProviderRequest(details,config.resource);
+  mark('github_finish_login');
   await provider.interactionFinished(req,res,{login:{accountId:String(accountId),remember:true,ts:now()}},{mergeWithLastSubmission:true});
  }
- async function githubStart(req,res,url){
+ async function githubStart(req,res,url,mark){
   if(req.method!=='GET')return respondError(res,405,'METHOD_NOT_ALLOWED');
   const uid=url.searchParams.get('uid');if(!uid||!/^[A-Za-z0-9_-]{10,100}$/.test(uid))return respondError(res,400,'INVALID_INTERACTION');
+  mark('github_start_session');
   const details=await provider.interactionDetails(req,res);
   if(details.uid!==uid||details.prompt?.name!=='login')return respondError(res,400,'INVALID_LOGIN_INTERACTION');
   checkProviderRequest(details,config.resource);
+  mark('github_start_state_store');
   const state=b64url(randomBytes(32)),expiry=now()+600;
   await pool.execute('INSERT INTO hmp_oauth_github_states(state_hash,interaction_uid,expires_at) VALUES(?,?,?)',[hash(state),uid,expiry]);
   const target=new URL(GITHUB_AUTHORIZE);target.searchParams.set('client_id',config.clientId);target.searchParams.set('redirect_uri',config.githubCallback);target.searchParams.set('scope','read:user');target.searchParams.set('state',state);
   res.writeHead(302,{Location:target.href,'Cache-Control':'no-store','Referrer-Policy':'no-referrer'});res.end();
  }
- async function githubCallback(req,res,url){
+ async function githubCallback(req,res,url,mark){
   if(req.method!=='GET')return respondError(res,405,'METHOD_NOT_ALLOWED');
   const code=url.searchParams.get('code'),state=url.searchParams.get('state');
   if(!code||code.length>2048||!state||!/^[A-Za-z0-9_-]{40,100}$/.test(state))return respondError(res,400,'INVALID_GITHUB_CALLBACK');
+  mark('github_callback_state_read');
   const conn=await pool.getConnection();let flow;
   try{await conn.beginTransaction();const [rows]=await conn.execute('SELECT interaction_uid,expires_at FROM hmp_oauth_github_states WHERE state_hash=? FOR UPDATE',[hash(state)]);flow=rows[0];if(flow)await conn.execute('DELETE FROM hmp_oauth_github_states WHERE state_hash=?',[hash(state)]);await conn.commit();}catch(e){await conn.rollback();throw e;}finally{conn.release();}
   if(!flow||Number(flow.expires_at)<=now())return respondError(res,400,'EXPIRED_LOGIN_STATE');
+  mark('github_token_exchange');
   const tokenRes=await githubFetch(GITHUB_TOKEN,{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json'},body:JSON.stringify({client_id:config.clientId,client_secret:config.clientSecret,code,redirect_uri:config.githubCallback})},fetchFn);
   const tokenJson=await tokenRes.json();if(typeof tokenJson.access_token!=='string'||!tokenJson.access_token)return respondError(res,401,'GITHUB_LOGIN_FAILED');
+  mark('github_user_fetch');
   const userRes=await githubFetch(GITHUB_USER,{headers:{Accept:'application/vnd.github+json',Authorization:`Bearer ${tokenJson.access_token}`,'X-GitHub-Api-Version':'2022-11-28','User-Agent':'Hostinger-Manager-Plus'}},fetchFn);
   const user=await userRes.json();if(!Number.isSafeInteger(user.id)||!config.allowedGithubIds.has(String(user.id)))return respondError(res,403,'GITHUB_ACCOUNT_NOT_ALLOWED');
-  await finishLogin(req,res,flow.interaction_uid,String(user.id));
+  await finishLogin(req,res,flow.interaction_uid,String(user.id),mark);
  }
- async function interaction(req,res,url){
+ async function interaction(req,res,url,mark){
   const uid=decodeURIComponent(url.pathname.slice('/oauth/interaction/'.length));
   if(!/^[A-Za-z0-9_-]{10,100}$/.test(uid))return respondError(res,400,'INVALID_INTERACTION');
   const details=await provider.interactionDetails(req,res);
   if(details.uid!==uid)return respondError(res,400,'INVALID_INTERACTION');
+  mark('interaction_scope');
   const requested=checkProviderRequest(details,config.resource);
   if(req.method==='GET'){
    if(details.prompt?.name==='login')return html(res,200,'Meld je aan bij Hostinger',`<p>Log in met je goedgekeurde GitHub-account om de Hostinger-app te koppelen.</p><a class="button" rel="noreferrer" href="/oauth/github/start?uid=${encodeURIComponent(uid)}">Doorgaan met GitHub</a><p class="muted">Alleen de toegestane account-ID kan toegang krijgen.</p>`);
    if(details.prompt?.name!=='consent'||!details.session?.accountId)return respondError(res,400,'UNSUPPORTED_INTERACTION');
+   mark('consent_csrf_store');
    const csrf=b64url(randomBytes(32));await pool.execute('INSERT INTO hmp_oauth_interaction_csrf(interaction_uid,token_hash,expires_at) VALUES(?,?,?) ON DUPLICATE KEY UPDATE token_hash=VALUES(token_hash),expires_at=VALUES(expires_at)',[uid,hash(csrf),now()+600]);
    const labels={ 'hosting:read':'Websites en hostinginformatie lezen','hosting:stage':'Voorbereiden van goedgekeurde staging-bestandswijzigingen','offline_access':'Toegang behouden met vernieuwde tokens' };
    const list=requested.map(s=>`<li>${escapeHtml(labels[s])}</li>`).join('');
@@ -131,16 +157,22 @@ export async function createOAuthIssuer({env=process.env,publicUrl,providerFacto
   }
   if(req.method!=='POST')return respondError(res,405,'METHOD_NOT_ALLOWED');
   const origin=req.headers.origin;if(origin&&origin!==config.issuer)return respondError(res,403,'INVALID_ORIGIN');
+  mark('consent_form_read');
   const form=await readForm(req);const csrf=form.get('csrf')??'';const decision=form.get('decision');
+  mark('consent_csrf_read');
   const conn=await pool.getConnection();let saved;
   try{await conn.beginTransaction();const [rows]=await conn.execute('SELECT token_hash,expires_at FROM hmp_oauth_interaction_csrf WHERE interaction_uid=? FOR UPDATE',[uid]);saved=rows[0];if(saved)await conn.execute('DELETE FROM hmp_oauth_interaction_csrf WHERE interaction_uid=?',[uid]);await conn.commit();}catch(e){await conn.rollback();throw e;}finally{conn.release();}
+  mark('consent_csrf_check');
   if(!saved||Number(saved.expires_at)<=now()||csrf.length>100||!timingSafeEqual(Buffer.from(hash(csrf)),Buffer.from(saved.token_hash)))return respondError(res,403,'INVALID_CSRF');
+  mark('consent_finish');
   if(decision==='deny')return provider.interactionFinished(req,res,{error:'access_denied',error_description:'De gebruiker heeft toegang geweigerd.'},{mergeWithLastSubmission:true});
   if(decision!=='approve'||details.prompt?.name!=='consent')return respondError(res,400,'INVALID_DECISION');
+  mark('consent_grant');
   const grant=new provider.Grant({accountId:details.session.accountId,clientId:details.params.client_id});
   if(requested.length)grant.addOIDCScope(requested.join(' '));
   const resourceScopes=requested.filter(s=>s.startsWith('hosting:')).join(' ');if(resourceScopes)grant.addResourceScope(config.resource,resourceScopes);
   const grantId=await grant.save();
+  mark('consent_finish');
   return provider.interactionFinished(req,res,{consent:{grantId}},{mergeWithLastSubmission:true});
  }
  async function handle(req,res){
@@ -149,11 +181,19 @@ export async function createOAuthIssuer({env=process.env,publicUrl,providerFacto
   req.headers.host=new URL(config.issuer).host;
   req.headers['x-forwarded-host']=new URL(config.issuer).host;
   req.headers['x-forwarded-proto']='https';
-  const url=new URL(req.url,config.issuer);
-  if(url.pathname==='/oauth/github/start')return githubStart(req,res,url);
-  if(url.pathname==='/oauth/github/callback')return githubCallback(req,res,url);
-  if(url.pathname.startsWith('/oauth/interaction/'))return interaction(req,res,url);
-  await oidcCallback(req,res);
+  let phase='oauth_route';
+  const mark=value=>{phase=value;};
+  try{
+   const url=new URL(req.url,config.issuer);
+   if(url.pathname==='/oauth/github/start'){mark('github_start');return await githubStart(req,res,url,mark);}
+   if(url.pathname==='/oauth/github/callback'){mark('github_callback');return await githubCallback(req,res,url,mark);}
+   if(url.pathname.startsWith('/oauth/interaction/')){mark('interaction_session');return await interaction(req,res,url,mark);}
+   mark('provider_protocol');
+   await oidcCallback(req,res);
+  }catch(error){
+   try{diagnostic('HMP_OAUTH_FAILURE phase='+phase+' category='+safeOAuthCategory(error));}catch{}
+   throw error;
+  }
  }
  return {handle,provider,pool,config,async close(){await pool.end();}};
 }
