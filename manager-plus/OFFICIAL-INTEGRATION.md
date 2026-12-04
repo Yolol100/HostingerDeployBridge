@@ -11,8 +11,12 @@ existing deployment until all acceptance criteria are independently met.
 - The existing Manager Plus OAuth issuer and staging policy stay intact.
 - `official_catalog_audit`, `official_catalog_coverage` and `official_search`
   expose metadata for the visible upstream operation catalog. Coverage entries
-  distinguish implemented candidate policies from missing policies. They do
-  not claim live execution.
+  distinguish implemented candidate policies from missing policies. The audit
+  reports reviewed read/write counts separately and remaining_without_candidate_policy
+  counts only operations with neither. remaining_visible is the legacy read-policy
+  gap count. A configured write gate is not proof of site/owner approval or
+  live execution. Search and coverage identify the exact preparation action;
+  they do not enable generic upstream calls.
 - The executable candidate policies cover WordPress inventory and exact-site
   summaries (installation identity, core version, installed plugins/themes).
   Seven additional reviewed actions cover core updates, LiteSpeed, maintenance,
@@ -26,6 +30,12 @@ existing deployment until all acceptance criteria are independently met.
   partially mapped products still fail closed.
   Additional projected reads cover AI option status (including unknown/null),
   recommended plugins, and order-scoped suggested plugins and available themes.
+  Additional projected reads expose site-bound SSL, HTTPS redirect, CDN and
+  cache status; extra domains without filesystem paths; account-level cron
+  counts without commands; and exact-site setup status within the provider's
+  last-24-hour window. An empty setup result is not proof of readiness.
+  Partial provider errors are represented without exposing error text.
+  Disabled registered sites remain excluded from a parent site's file scope.
   Catalog results expose only slug, title, and whether a plan upgrade is
   required; they neither install packages nor change subscription plans.
   Protected paths, credential-like DNS values and connection details are omitted.

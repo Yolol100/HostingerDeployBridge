@@ -1,4 +1,5 @@
-import { GateError, relative } from './security.mjs';
+import { GateError, relative, DOMAIN } from './security.mjs';
+import {isIP} from 'node:net';
 
 const need=(ok,code)=>{if(!ok)throw new GateError(code)};
 const obj=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
@@ -114,6 +115,55 @@ const suggestedPlugins=v=>{
     return {website_type:text(row.website_type,64),plugins:catalogItems(row.plugins)};
   })};
 };
+const section=(v,shape,allowNull=false)=>{
+  if(v===null&&allowNull)return {available:false,reason:'NOT_REPORTED'};
+  need(obj(v),'INVALID_SITE_READ_RESPONSE');
+  if(Object.hasOwn(v,'error'))return {available:false,reason:'PROVIDER_SECTION_UNAVAILABLE'};
+  return {available:true,...shape(v)};
+};
+const websiteSettings=(v,{target})=>{
+  need(obj(v)&&v.domain===target.site,'DOMAIN_SCOPE_MISMATCH');
+  return {
+    ssl:section(v.ssl,x=>{
+      const r={status:text(x.status,64)};
+      for(const k of ['is_lifetime','is_https_redirect_enabled'])if(Object.hasOwn(x,k))r[k]=nullableFlag(x[k]);
+      for(const k of ['provider','expires_at'])if(Object.hasOwn(x,k))r[k]=x[k]===null?null:text(x[k],128);
+      return r;
+    }),
+    cdn:section(v.cdn,x=>({is_enabled:flag(x.is_enabled)})),
+    cache:section(v.cache,x=>({is_enabled:flag(x.is_enabled),is_cacheless_mode_enabled:flag(x.is_cacheless_mode_enabled)}),true)
+  };
+};
+function domainSection(v,shape){
+  if(obj(v)&&Object.hasOwn(v,'error'))return {available:false,reason:'PROVIDER_SECTION_UNAVAILABLE'};
+  count(v,1000);return {available:true,items:v.map(shape)};
+}
+const websiteDomains=(v,{target})=>{
+  need(obj(v)&&v.domain===target.site,'DOMAIN_SCOPE_MISMATCH');
+  return {
+    parked:domainSection(v.parked,x=>{
+      need(obj(x)&&typeof x.domain==='string'&&(x.type==='domain'&&DOMAIN.test(x.domain)||x.type==='ip'&&isIP(x.domain)!==0),'INVALID_SITE_READ_RESPONSE');
+      return {domain:x.domain,type:x.type};
+    }),
+    subdomains:domainSection(v.subdomains,x=>{
+      need(obj(x)&&typeof x.domain==='string'&&DOMAIN.test(x.domain)&&x.domain.endsWith('.'+target.site),'DOMAIN_SCOPE_MISMATCH');
+      return {domain:x.domain};
+    })
+  };
+};
+const cronSummary=(v,{target})=>{
+  count(v,10000);
+  need(v.every(row=>obj(row)&&row.username===target.username),'ACCOUNT_SCOPE_MISMATCH');
+  return {scope:'hosting_account',total:v.length,commands_omitted:true};
+};
+const setupStatus=(v,{target})=>{
+  count(v,1000);
+  return {window_hours:24,readiness_proven:false,setups:v.map(row=>{
+    need(obj(row)&&row.domain===target.site&&(row.order_id===undefined||row.order_id===target.order),'SETUP_SCOPE_MISMATCH');
+    need(['running','completed','failed'].includes(row.status),'INVALID_SETUP_STATUS');
+    return {status:row.status};
+  })};
+};
 // A finite reviewed list, never caller-supplied upstream routes or identities.
 // Responses are projected; raw secrets, environment variables, internal paths,
 // repository clone URLs, redirect URLs, and download links are not returned.
@@ -126,6 +176,10 @@ export const SITE_READS=Object.freeze({
   wordpress_available_themes:{name:'wordpress_themes_list',scope:'order',schema:schema([],{order_id:'integer'}),shape:v=>({themes:catalogItems(v)})},
   wordpress_maintenance:{name:'wordpress_maintenance_show-status',scope:'installation',shape:readStatus},
   wordpress_object_cache:{name:'wordpress_object-cache_show-memcached-status',scope:'installation',shape:readStatus},
+  hosting_website_settings:{name:'hosting_websites_get-settings',scope:'site_domain',schema:schema(['domain'],{domain:'string'}),shape:websiteSettings},
+  hosting_website_domains:{name:'hosting_websites_list-domains',scope:'site_domain',schema:schema(['domain'],{domain:'string'}),shape:websiteDomains},
+  hosting_cron_summary:{name:'hosting_cron-jobs_list',scope:'account',summary:true,schema:schema(['username'],{username:'string'}),shape:cronSummary},
+  hosting_website_setup_status:{name:'hosting_websites_list-setups',scope:'site_order',schema:schema([],{order_id:'integer',domain:'string'}),shape:setupStatus},
   hosting_php_configuration:{name:'hosting_php_get',scope:'site',shape:php},
   hosting_redirects_summary:{name:'hosting_redirects_list-website',scope:'site',summary:true,params:{page:1,per_page:100},shape:v=>{need(obj(v)&&obj(v.meta)&&v.meta.current_page===1,'INVALID_SITE_READ_RESPONSE');const returned=count(v.data,100),total=numeric(v.meta.total);need(returned<=total,'INVALID_SITE_READ_RESPONSE');return {total,returned,details_omitted:true}}},
   hosting_git_summary:{name:'hosting_git_list-website-repositories',scope:'site',summary:true,shape:v=>({total:count(v),details_omitted:true})},
@@ -163,6 +217,14 @@ export async function invokeReviewedSiteRead({action,site,args={},enabled,resolv
   else if(policy.scope==='order'){
     need(Number.isSafeInteger(target.order)&&target.order>0,'ORDER_SCOPE_MISMATCH');
     identity=action==='hosting_plan_summary'?{order_ids:[target.order],page:1,per_page:100}:{order_id:target.order};
+  }else if(policy.scope==='account'){
+    need(typeof target.username==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(target.username),'ACCOUNT_SCOPE_MISMATCH');
+    identity={username:target.username};
+  }else if(policy.scope==='site_order'){
+    need(Number.isSafeInteger(target.order)&&target.order>0,'ORDER_SCOPE_MISMATCH');
+    identity={order_id:target.order,domain:target.site};
+  }else if(policy.scope==='site_domain'){
+    identity={domain:target.site};
   }else if(policy.scope==='domain'){
     need(target.parent===null||target.parent===undefined,'EXACT_PRIMARY_DOMAIN_REQUIRED');
     identity={domain:target.site};

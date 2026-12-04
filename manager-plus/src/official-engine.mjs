@@ -46,7 +46,10 @@ export function catalogReceipt(operations) {
   const enabled = [INVENTORY, ...(summaryAvailable ? SUMMARY_OPS : []), ...reviewed.map(([,policy])=>policy.name)];
   const reviewed_site_actions = Object.fromEntries(reviewed.map(([action,policy])=>[action,{operation:policy.name,coverage:policy.summary?'summary_only':'projected_read'}]));
   const reviewed_write_actions=Object.fromEntries(reviewedOfficialWrites(operations).filter(([,p])=>summaryAvailable&&enabled.includes(p.read)).map(([action,p])=>[action,{operation:p.write,asynchronous:p.async===true,cache_ack_only:p.ackOnly===true}]));
-  return { version: OFFICIAL_VERSION, total: seen.size, visible, hidden, groups, enabled_execute: enabled, reviewed_site_actions, reviewed_write_actions, remaining_visible: visible - enabled.length, production_writes_enabled: false };
+  const writes=Object.values(reviewed_write_actions).map(p=>p.operation);
+  const covered=new Set([...enabled,...writes]);
+  check(covered.size===enabled.length+writes.length,'DUPLICATE_CANDIDATE_POLICY');
+  return { version: OFFICIAL_VERSION, total: seen.size, visible, hidden, groups, enabled_execute: enabled, reviewed_site_actions, reviewed_write_actions, reviewed_read_count:enabled.length, reviewed_write_count:writes.length, remaining_visible: visible - enabled.length, remaining_without_candidate_policy:visible-covered.size, production_writes_enabled: false };
 }
 
 function parseResult(response) {
@@ -121,7 +124,7 @@ export function createOfficialReadBridge({ operations, searchOperations, invoke,
       for(const row of data.data){
         check(object(row)&&row.order_id===target.order&&safeDomain(row.domain)&&typeof row.is_enabled==='boolean'&&!seen.has(row.domain),'INCOMPLETE_FILE_ROOT_INVENTORY');
         seen.add(row.domain);
-        if(!row.is_enabled)continue;
+        // Disabled registered sites may retain their files. They are still isolated.
         // The provider lists its managed AI Builder (formerly Horizons)
         // products alongside web hosting. A record with all three mapping
         // fields explicitly null has no accessible website file root.
@@ -168,6 +171,21 @@ export function createOfficialReadBridge({ operations, searchOperations, invoke,
     });
   };
   const writeGate=writeOptions?createOfficialSiteChangeGate({operations,run,resolveSite:exactSite,resolveInstallation:exactInstallation,authorizeApproval:writeOptions.authorizeApproval,authorizeSite:writeOptions.authorizeSite,now:writeOptions.now}):null;
+  const readsByOperation=new Map(Object.entries(receipt.reviewed_site_actions).map(([action,p])=>[p.operation,{action,coverage:p.coverage}]));
+  const writesByOperation=new Map(Object.entries(receipt.reviewed_write_actions).map(([action,p])=>[p.operation,action]));
+  const canPrepareWrite=actor=>Boolean(writeGate)&&actor.scopes?.has('hosting:production')===true;
+  function operationCoverage(operation,actor){
+    const read=receipt.enabled_execute.includes(operation),siteRead=readsByOperation.get(operation),write=writesByOperation.get(operation);
+    const writeReady=Boolean(write)&&canPrepareWrite(actor);
+    return {
+      enabled_in_manager_plus:read||writeReady,
+      candidate_status:read?'CANDIDATE_POLICY_AVAILABLE':write?(writeReady?'CANDIDATE_WRITE_POLICY_AVAILABLE':'CANDIDATE_WRITE_POLICY_NOT_EXPOSED'):'POLICY_NOT_IMPLEMENTED',
+      execution_mode:siteRead?.coverage??(read?'projected_read':write?'approved_change':null),
+      execution:operation===INVENTORY?'official_wordpress_inventory':siteRead?'official_site_read':read?'official_wordpress_site_summary':write?(writeReady?'official_prepare_site_change':'OFFICIAL_WRITE_AUTHORIZATION_REQUIRED'):'POLICY_NOT_IMPLEMENTED',
+      site_read_action:siteRead?.action??null,site_write_action:write??null,
+      requires_site_and_owner_approval:Boolean(write),live_execution_verified:false
+    };
+  }
   return async function call(name, args, actor) {
     scopes(actor);
     if(['official_prepare_site_change','official_apply_site_change','official_inspect_site_change'].includes(name)){
@@ -185,9 +203,7 @@ export function createOfficialReadBridge({ operations, searchOperations, invoke,
       const page=rows.slice(offset,offset+limit).map(op=>({
         operation:op.name,group:op.topic??op.group??'unknown',read_only:readMetadata(op),
         destructive:op.annotations?.destructiveHint===true,
-        candidate_status:receipt.enabled_execute.includes(op.name)?'CANDIDATE_POLICY_AVAILABLE':Object.values(receipt.reviewed_write_actions).some(p=>p.operation===op.name)?'CANDIDATE_WRITE_POLICY_NOT_EXPOSED':'POLICY_NOT_IMPLEMENTED',
-        execution_mode:Object.values(receipt.reviewed_site_actions).find(x=>x.operation===op.name)?.coverage??(receipt.enabled_execute.includes(op.name)?'projected_read':null),
-        live_execution_verified:false
+        ...operationCoverage(op.name,actor)
       }));
       return {version:OFFICIAL_VERSION,total:rows.length,offset,limit,next_offset:offset+page.length<rows.length?offset+page.length:null,operations:page};
     }
@@ -197,7 +213,7 @@ export function createOfficialReadBridge({ operations, searchOperations, invoke,
       check(typeof args.query === 'string' && args.query.length <= 150 && /[a-z0-9]/i.test(args.query) && Number.isInteger(limit) && limit >= 1 && limit <= 20, 'INVALID_QUERY');
       const hits = searchOperations(operations, args.query, limit);
       check(Array.isArray(hits) && hits.length <= limit, 'INVALID_UPSTREAM_SEARCH');
-      return { operations: hits.map(op => ({ ...op, enabled_in_manager_plus: receipt.enabled_execute.includes(op.operation), execution: op.operation === INVENTORY ? 'official_wordpress_inventory' : Object.entries(receipt.reviewed_site_actions).find(([,policy])=>policy.operation===op.operation)?.[0] ? 'official_site_read' : receipt.enabled_execute.includes(op.operation) ? 'official_wordpress_site_summary' : 'POLICY_NOT_IMPLEMENTED', site_read_action:Object.entries(receipt.reviewed_site_actions).find(([,policy])=>policy.operation===op.operation)?.[0]??null })) };
+      return { operations: hits.map(op => ({ ...op, ...operationCoverage(op.operation,actor) })) };
     }
     if (name === 'official_site_read') {
       plainArgs(args,['site','action','directory','offset','page']);

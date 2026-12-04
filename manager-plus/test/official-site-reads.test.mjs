@@ -17,9 +17,9 @@ function setup(action,response,overrides={}){
  return {calls,invoke:()=>invokeReviewedSiteRead({action,site,enabled,resolveSite:async s=>({site:s,username:'synthetic'}),resolveInstallation:async()=>installation,run,...overrides})};
 }
 test('reviewed site policies require the exact upstream schema and read-only metadata',()=>{
- assert.equal(reviewedSitePolicies(rows).length,18);
+ assert.equal(reviewedSitePolicies(rows).length,22);
  const changed=rows.map((x,i)=>i===0?{...x,inputSchema:{...x.inputSchema,required:['username','software','new_scope']}}:x);
- assert.equal(reviewedSitePolicies(changed).length,17);
+ assert.equal(reviewedSitePolicies(changed).length,21);
  assert.equal(reviewedSitePolicies(rows.map(x=>({...x,hidden:true}))).length,0);
  assert.equal(reviewedSitePolicies(rows.map(x=>({...x,annotations:{readOnlyHint:true,destructiveHint:true}}))).length,0);
 });
@@ -134,12 +134,12 @@ test('file inventory excludes other registered site roots, including non-WordPre
  const inventory={name:'hosting_websites_list',annotations:{readOnlyHint:true,destructiveHint:false}};
  const primary='example.test',child='child.example.test',root='/home/synthetic/domains/example.test/public_html';
  const calls=[];
- let childRoot=root+'/child',childType='other';
+ let childRoot=root+'/child',childType='other',childEnabled=true;
  const record=(domain,type,root_directory,parent_domain)=>({domain,website_type:type,order_id:1,username:'synthetic',is_enabled:true,parent_domain,root_directory});
  const bridge=createOfficialReadBridge({operations:[inventory,...rows],orders:[1],searchOperations:()=>[],invoke:async(_,input)=>{
   calls.push(input);let data;
   if(input.operation==='hosting_websites_list'){
-    const all=[record(primary,'wordpress',root,null),record(child,childType,childRoot,primary)];
+    const all=[record(primary,'wordpress',root,null),{...record(child,childType,childRoot,primary),is_enabled:childEnabled}];
     const dataRows=input.params.domain?all.filter(x=>x.domain===input.params.domain):all;
     data={data:dataRows,meta:{total:dataRows.length,current_page:1}};
   }else data={path:'',offset:0,total_items:2,items:[{name:'index.php',path:'index.php',type:'file',size_bytes:8},{name:'child',path:'child',type:'directory',size_bytes:0}]};
@@ -149,6 +149,9 @@ test('file inventory excludes other registered site roots, including non-WordPre
  assert.deepEqual(result.data.items.map(x=>x.name),['index.php']);assert.equal(result.data.filtered,1);
  await denied(bridge('official_site_read',{site:primary,action:'hosting_files_inventory',directory:'child/wp-content'},actor),'NESTED_WEBSITE_ROOT_EXCLUDED');
  assert.equal(calls.filter(x=>x.operation==='hosting_files_list-website-and-directories').length,1);
+ childEnabled=false;
+ const disabled=await bridge('official_site_read',{site:primary,action:'hosting_files_inventory',directory:''},actor);
+ assert.ok(!JSON.stringify(disabled).includes('"name":"child"'));
  childRoot=root;await denied(bridge('official_site_read',{site:primary,action:'hosting_files_inventory'},actor),'AMBIGUOUS_FILE_ROOT');
 });
 
@@ -197,4 +200,36 @@ test('recommended plugin and order-bound catalogs expose only reviewed package f
  await denied(setup('wordpress_available_themes',[item],{resolveSite,args:{order_id:456}}).invoke(),'INVALID_SITE_READ_ARGUMENTS');
  await denied(setup('wordpress_available_themes',[item],{resolveSite:async()=>({site,username:'synthetic'})}).invoke(),'ORDER_SCOPE_MISMATCH');
  await denied(setup('wordpress_recommended_plugins',[{...item,is_plan_upgrade_needed:'false'}]).invoke(),'INVALID_SITE_READ_RESPONSE');
+});
+
+test('website settings support partial provider results, exact subdomain binding, and no secret error disclosure',async()=>{
+ const resolveSite=async()=>({site,username:'synthetic',parent:'example.test',order:123});
+ const f=setup('hosting_website_settings',{domain:site,ssl:{status:'active',provider:'lets-encrypt',is_lifetime:true,is_https_redirect_enabled:true,expires_at:null,last_error:'private'},cdn:{is_enabled:true},cache:null,cacheNote:'private'},{resolveSite});
+ const r=await f.invoke();
+ assert.equal(r.data.ssl.status,'active');assert.equal(r.data.cdn.is_enabled,true);
+ assert.deepEqual(r.data.cache,{available:false,reason:'NOT_REPORTED'});
+ assert.ok(!JSON.stringify(r).includes('private'));assert.deepEqual(f.calls[0].args,{domain:site});
+ const partial=setup('hosting_website_settings',{domain:site,ssl:{error:'private'},cdn:{is_enabled:false},cache:{is_enabled:true,is_cacheless_mode_enabled:false}},{resolveSite});
+ assert.deepEqual((await partial.invoke()).data.ssl,{available:false,reason:'PROVIDER_SECTION_UNAVAILABLE'});
+ await denied(setup('hosting_website_settings',{domain:'other.example.test'},{resolveSite}).invoke(),'DOMAIN_SCOPE_MISMATCH');
+});
+test('extra website domains omit filesystem paths and reject out-of-scope subdomains',async()=>{
+ const v={domain:site,parked:[{domain:'alias.example.test',type:'domain'},{domain:'192.0.2.1',type:'ip'}],subdomains:[{domain:'child.'+site,root_directory:'/private',subdomain:'child'}]};
+ const f=setup('hosting_website_domains',v);
+ const r=await f.invoke();assert.deepEqual(r.data.subdomains,{available:true,items:[{domain:'child.'+site}]});
+ assert.equal(r.data.parked.items.length,2);assert.ok(!JSON.stringify(r).includes('/private'));
+ await denied(setup('hosting_website_domains',{...v,subdomains:[{domain:'other.example.test'}]}).invoke(),'DOMAIN_SCOPE_MISMATCH');
+});
+test('cron inventory is account summary only and setup polling does not infer readiness',async()=>{
+ const resolveSite=async()=>({site,username:'synthetic',order:123});
+ const f=setup('hosting_cron_summary',[{username:'synthetic',uid:'private-id',time:'* * * * *',command:'private command'}],{resolveSite});
+ const r=await f.invoke();assert.deepEqual(r.data,{scope:'hosting_account',total:1,commands_omitted:true});assert.equal(r.coverage,'summary_only');
+ assert.deepEqual(f.calls[0].args,{username:'synthetic'});
+ await denied(setup('hosting_cron_summary',[{username:'other'}],{resolveSite}).invoke(),'ACCOUNT_SCOPE_MISMATCH');
+ const g=setup('hosting_website_setup_status',[],{resolveSite});
+ assert.deepEqual((await g.invoke()).data,{window_hours:24,readiness_proven:false,setups:[]});
+ assert.deepEqual(g.calls[0].args,{order_id:123,domain:site});
+ const h=setup('hosting_website_setup_status',[{domain:site,order_id:123,status:'running',error:{message:'private'}}],{resolveSite});
+ assert.deepEqual((await h.invoke()).data.setups,[{status:'running'}]);
+ await denied(setup('hosting_website_setup_status',[{domain:'other.example.test',status:'running'}],{resolveSite}).invoke(),'SETUP_SCOPE_MISMATCH');
 });

@@ -111,3 +111,26 @@ test('production official site authorization is independent of the broader read 
  await denied(f.bridge('official_prepare_site_change',{site:'other.example.test',action:'maintenance',input:{enabled:true}},actor),'OFFICIAL_WRITE_SITE_NOT_AUTHORIZED');
  assert.equal(f.calls.length,0);
 });
+
+test('catalog metadata distinguishes reviewed writes from live permission and directs to the exact approval flow',async()=>{
+ const f=fixture();
+ const readOnly={...actor,scopes:new Set(['hosting:read'])};
+ async function find(a){
+  let offset=0;
+  do{
+   const p=await f.bridge('official_catalog_coverage',{offset,limit:100},a);
+   const item=p.operations.find(x=>x.operation==='wordpress_maintenance_toggle');
+   if(item)return item;
+   offset=p.next_offset;
+  }while(offset!==null);
+  assert.fail('reviewed operation missing from catalog');
+ }
+ const ready=await find(actor),deniedRead=await find(readOnly);
+ assert.equal(ready.execution,'official_prepare_site_change');
+ assert.equal(ready.site_write_action,'maintenance');
+ assert.equal(ready.requires_site_and_owner_approval,true);
+ assert.equal(ready.live_execution_verified,false);
+ assert.equal(deniedRead.enabled_in_manager_plus,false);
+ assert.equal(deniedRead.execution,'OFFICIAL_WRITE_AUTHORIZATION_REQUIRED');
+ assert.equal(f.calls.length,0);
+});
