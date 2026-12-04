@@ -12,7 +12,7 @@ const GITHUB_AUTHORIZE='https://github.com/login/oauth/authorize';
 const GITHUB_TOKEN='https://github.com/login/oauth/access_token';
 const GITHUB_USER='https://api.github.com/user';
 const CLIENT_ID='chatgpt-hostinger-manager-plus';
-const ALLOWED_SCOPES=new Set(['hosting:read','hosting:stage','offline_access']);
+const BASE_SCOPES=['hosting:read','hosting:stage'];
 
 // Log only fixed categories, never exception messages, URLs, cookies, credentials or request data.
 const SAFE_ERROR_CODES=new Set(['ER_BAD_FIELD_ERROR','ER_NO_SUCH_TABLE','ER_ACCESS_DENIED_ERROR','ER_DBACCESS_DENIED_ERROR','ER_LOCK_DEADLOCK','ER_LOCK_WAIT_TIMEOUT','ER_DUP_ENTRY','ER_DATA_TOO_LONG','ER_TRUNCATED_WRONG_VALUE','ER_PARSE_ERROR','ER_BAD_NULL_ERROR','PROTOCOL_CONNECTION_LOST','ECONNREFUSED','ECONNRESET','ETIMEDOUT','ENOTFOUND','EAI_AGAIN','UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_SOCKET','CERT_HAS_EXPIRED','UNABLE_TO_VERIFY_LEAF_SIGNATURE','GITHUB_REQUEST_FAILED','UNAPPROVED_RESOURCE','UNAPPROVED_SCOPE','INVALID_LOGIN_INTERACTION','FORM_TOO_LARGE']);
@@ -48,18 +48,21 @@ export function oauthConfig(env,publicUrl){
  const signing={...key,kid,alg:'RS256',use:'sig'};
  const publicJwk={...createPublicKey(privateKey).export({format:'jwk'}),kid,alg:'RS256',use:'sig'};
  const resource=new URL('/mcp',publicUrl).href;
- return {allowedGithubIds:new Set(allowed.map(String)),clientId:env.HMP_OAUTH_GITHUB_CLIENT_ID,clientSecret:env.HMP_OAUTH_GITHUB_CLIENT_SECRET,cookieKey:env.HMP_OAUTH_COOKIE_KEY,githubCallback:new URL('/oauth/github/callback',publicUrl).href,issuer:publicUrl,resource,signing,publicJwk};
+ if(env.HMP_PRODUCTION_AUTH_ENABLED!==undefined&&!['true','false'].includes(env.HMP_PRODUCTION_AUTH_ENABLED))throw Error('INVALID_PRODUCTION_AUTH_FLAG');
+ const resourceScopes=[...BASE_SCOPES,...(env.HMP_PRODUCTION_AUTH_ENABLED==='true'?['hosting:production']:[])];
+ const allowedScopes=[...resourceScopes,'offline_access'];
+ return {resourceScopes,allowedScopes,allowedGithubIds:new Set(allowed.map(String)),clientId:env.HMP_OAUTH_GITHUB_CLIENT_ID,clientSecret:env.HMP_OAUTH_GITHUB_CLIENT_SECRET,cookieKey:env.HMP_OAUTH_COOKIE_KEY,githubCallback:new URL('/oauth/github/callback',publicUrl).href,issuer:publicUrl,resource,signing,publicJwk};
 }
 function createPool(env){
  const host=env.DB_HOST==='localhost'?'127.0.0.1':env.DB_HOST;
  if(!host||!env.DB_NAME||!env.DB_USER||!env.DB_PASSWORD)throw Error('OAUTH_DATABASE_REQUIRED');
  return mysql.createPool({host,port:Number(env.DB_PORT??3306),database:env.DB_NAME,user:env.DB_USER,password:env.DB_PASSWORD,connectionLimit:5,waitForConnections:true,queueLimit:20,charset:'utf8mb4',enableKeepAlive:true,ssl:undefined});
 }
-function checkProviderRequest(details,resource){
+function checkProviderRequest(details,config){
  const params=details?.params??{};
- if(params.resource!==resource)throw Error('UNAPPROVED_RESOURCE');
+ if(params.resource!==config.resource)throw Error('UNAPPROVED_RESOURCE');
  const scopes=String(params.scope??'').split(/\s+/).filter(Boolean);
- if(!scopes.includes('hosting:read')||scopes.some(s=>!ALLOWED_SCOPES.has(s)))throw Error('UNAPPROVED_SCOPE');
+ if(!scopes.includes('hosting:read')||scopes.some(s=>!config.allowedScopes.includes(s)))throw Error('UNAPPROVED_SCOPE');
  return scopes;
 }
 async function githubFetch(url,options,fetchFn){
@@ -78,7 +81,7 @@ export async function createOAuthIssuer({env=process.env,publicUrl,providerFacto
   // Keep the signed interaction cookie on the shared OAuth path, including GitHub start/callback.
   // oidc-provider still scopes its separate resume cookie to the exact authorization resume URL.
   cookies:{keys:[config.cookieKey],short:{path:'/oauth',httpOnly:true,sameSite:'lax',secure:true}},
-  scopes:['hosting:read','hosting:stage','offline_access'],
+  scopes:config.allowedScopes,
   ttl:{Interaction:600,Session:43200,Grant:2592000,AccessToken:3600,RefreshToken:2592000,AuthorizationCode:300},
   claims:{openid:['sub']},
   grantTypes:['authorization_code','refresh_token'],
@@ -86,14 +89,14 @@ export async function createOAuthIssuer({env=process.env,publicUrl,providerFacto
   pkce:{required:()=>true,methods:['S256']},
   interactions:{url:(_ctx,interaction)=>`/oauth/interaction/${encodeURIComponent(interaction.uid)}`},
   findAccount:async(_ctx,sub)=>({accountId:String(sub),claims:async()=>({sub:String(sub)})}),
-  clients:[{client_id:CLIENT_ID,client_name:'ChatGPT Hostinger Manager',redirect_uris:['https://chatgpt.com/connector_platform_oauth_redirect'],response_types:['code'],grant_types:['authorization_code','refresh_token'],token_endpoint_auth_method:'none',scope:'hosting:read hosting:stage offline_access'}],
+  clients:[{client_id:CLIENT_ID,client_name:'ChatGPT Hostinger Manager',redirect_uris:['https://chatgpt.com/connector_platform_oauth_redirect'],response_types:['code'],grant_types:['authorization_code','refresh_token'],token_endpoint_auth_method:'none',scope:config.allowedScopes.join(' ')}],
   features:{
    devInteractions:{enabled:false},
    registration:{enabled:false},
    revocation:{enabled:true},
    resourceIndicators:{enabled:true,defaultResource:async(_ctx,_client,oneOf)=>oneOf?.length===1?oneOf[0]:undefined,getResourceServerInfo:async(_ctx,indicator)=>{
     if(indicator!==config.resource)throw new Error('UNAPPROVED_RESOURCE');
-    return {scope:'hosting:read hosting:stage',audience:config.resource,accessTokenTTL:3600,accessTokenFormat:'jwt',jwt:{sign:{alg:'RS256'}}};
+    return {scope:config.resourceScopes.join(' '),audience:config.resource,accessTokenTTL:3600,accessTokenFormat:'jwt',jwt:{sign:{alg:'RS256'}}};
    }},
   },
   issueRefreshToken:async(_ctx,client,source)=>client.grantTypeAllowed('refresh_token')&&source.scopes.has('offline_access')&&source.resourceIndicators.has(config.resource),
@@ -106,7 +109,7 @@ export async function createOAuthIssuer({env=process.env,publicUrl,providerFacto
   mark('github_finish_session');
   const details=await provider.interactionDetails(req,res);
   if(details.uid!==uid||details.prompt?.name!=='login')throw Error('INVALID_LOGIN_INTERACTION');
-  checkProviderRequest(details,config.resource);
+  checkProviderRequest(details,config);
   mark('github_finish_login');
   await provider.interactionFinished(req,res,{login:{accountId:String(accountId),remember:true,ts:now()}},{mergeWithLastSubmission:true});
  }
@@ -116,7 +119,7 @@ export async function createOAuthIssuer({env=process.env,publicUrl,providerFacto
   mark('github_start_session');
   const details=await provider.interactionDetails(req,res);
   if(details.uid!==uid||details.prompt?.name!=='login')return respondError(res,400,'INVALID_LOGIN_INTERACTION');
-  checkProviderRequest(details,config.resource);
+  checkProviderRequest(details,config);
   mark('github_start_state_store');
   const state=b64url(randomBytes(32)),expiry=now()+600;
   await pool.execute('INSERT INTO hmp_oauth_github_states(state_hash,interaction_uid,expires_at) VALUES(?,?,?)',[hash(state),uid,expiry]);
@@ -145,13 +148,13 @@ export async function createOAuthIssuer({env=process.env,publicUrl,providerFacto
   const details=await provider.interactionDetails(req,res);
   if(details.uid!==uid)return respondError(res,400,'INVALID_INTERACTION');
   mark('interaction_scope');
-  const requested=checkProviderRequest(details,config.resource);
+  const requested=checkProviderRequest(details,config);
   if(req.method==='GET'){
    if(details.prompt?.name==='login')return html(res,200,'Meld je aan bij Hostinger',`<p>Log in met je goedgekeurde GitHub-account om de Hostinger-app te koppelen.</p><a class="button" rel="noreferrer" href="/oauth/github/start?uid=${encodeURIComponent(uid)}">Doorgaan met GitHub</a><p class="muted">Alleen de toegestane account-ID kan toegang krijgen.</p>`);
    if(details.prompt?.name!=='consent'||!details.session?.accountId)return respondError(res,400,'UNSUPPORTED_INTERACTION');
    mark('consent_csrf_store');
    const csrf=b64url(randomBytes(32));await pool.execute('INSERT INTO hmp_oauth_interaction_csrf(interaction_uid,token_hash,expires_at) VALUES(?,?,?) ON DUPLICATE KEY UPDATE token_hash=VALUES(token_hash),expires_at=VALUES(expires_at)',[uid,hash(csrf),now()+600]);
-   const labels={ 'hosting:read':'Websites en hostinginformatie lezen','hosting:stage':'Voorbereiden van goedgekeurde staging-bestandswijzigingen','offline_access':'Toegang behouden met vernieuwde tokens' };
+   const labels={ 'hosting:read':'Websites en hostinginformatie lezen','hosting:stage':'Voorbereiden van goedgekeurde staging-bestandswijzigingen','hosting:production':'Geautoriseerd live beheer, met afzonderlijke goedkeuring per wijziging','offline_access':'Toegang behouden met vernieuwde tokens' };
    const list=requested.map(s=>`<li>${escapeHtml(labels[s])}</li>`).join('');
    return html(res,200,'Toegang voor ChatGPT toestaan',`<p>ChatGPT vraagt toestemming voor:</p><ul>${list}</ul><p class="muted">Bestandswijzigingen blijven per actie afgeschermd en vereisen expliciete goedkeuring.</p><form method="post"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><button class="button" name="decision" value="approve">Toestaan</button><button class="button secondary" name="decision" value="deny">Weigeren</button></form>`,'same-origin');
   }
