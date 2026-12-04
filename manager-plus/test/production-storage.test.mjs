@@ -1,0 +1,76 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {sha,GateError} from '../src/security.mjs';
+import {ScopedStorage,stagingPolicies} from '../src/core.mjs';
+import {ProductionStorage,productionPolicies} from '../src/production-storage.mjs';
+
+const SITE='production.example.test',REL='assets/test.txt',SUB='synthetic-owner';
+const bytes=Buffer.from('private fixture baseline\r\n');
+async function fixture(t,{liveEnabled=true,allowDelete=true,allowCreate=true}={}){
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'hmp-production-fixture-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  const root=path.join(dir,'public_html'),stateDir=path.join(dir,'private-state');
+  await fs.mkdir(path.join(root,'assets'),{recursive:true,mode:0o755});await fs.mkdir(stateDir,{mode:0o700});
+  const full=path.join(root,REL);await fs.writeFile(full,bytes,{mode:0o640});
+  const row={site:SITE,parent:SITE,root,parentRoot:root,account:'synthetic',order:1,prefixes:['assets'],allowCreate,allowDelete,exclusiveFilesystemLease:true};
+  const policies=productionPolicies([row]);
+  let record={domain:SITE,parent:SITE,root,parentRoot:root,relativeRoot:'',type:'wordpress',account:'synthetic',order:1};
+  const provider={resolve:async()=>({...record})};
+  const storage=new ProductionStorage({provider,policies,stateDir,enabled:true,liveEnabled});
+  const args=p=>({site:p.site,path:p.path,plan_id:p.plan_id,approval_sha256:p.approval_sha256});
+  const plan=()=>storage.prepareDelete(SUB,{site:SITE,path:REL,expected_sha256:sha(bytes)});
+  return {storage,root,stateDir,full,provider,row,plan,args,drift:patch=>{record={...record,...patch};}};
+}
+const rejects=(p,code)=>assert.rejects(p,e=>e instanceof GateError&&e.code===code);
+test('explicit production policy is separate from staging and requires an exclusive lease',()=>{
+  const root='/home/synthetic/public_html';
+  const row={site:SITE,parent:SITE,root,parentRoot:root,account:'synthetic',order:1,prefixes:['assets'],allowCreate:true,allowDelete:true,exclusiveFilesystemLease:true};
+  assert.equal(productionPolicies([row]).get(SITE).environment,'production');
+  assert.throws(()=>productionPolicies([{...row,exclusiveFilesystemLease:false}]),GateError);
+  assert.throws(()=>productionPolicies([{...row,parentRoot:'/home/other/public_html'}]),GateError);
+  assert.throws(()=>productionPolicies([{...row,prefixes:['wp-config.php']}]),GateError);
+  assert.throws(()=>stagingPolicies([{site:SITE,parent:SITE,root,prefixes:['assets'],allowCreate:true,allowCache:false}]),GateError);
+});
+test('production preflight does not mutate a file and does not claim verified write access',async t=>{
+  const f=await fixture(t);
+  const r=await f.storage.preflight(SITE,REL);
+  assert.equal(r.local_access_checks_passed,true);assert.equal(r.write_access_verified,false);
+  assert.equal(r.baseline_sha256,sha(bytes));assert.deepEqual(await fs.readFile(f.full),bytes);
+});
+test('production access requires explicit policy, enablement and matching account/order',async t=>{
+  const f=await fixture(t,{liveEnabled:false});await rejects(f.plan(),'PRODUCTION_WRITES_NOT_ENABLED');
+  const g=await fixture(t);g.drift({order:2});await rejects(g.plan(),'PRODUCTION_TARGET_MAPPING_MISMATCH');
+  g.drift({order:1,account:'different'});await rejects(g.plan(),'PRODUCTION_TARGET_MAPPING_MISMATCH');
+});
+test('production deletion prepares exact backup, verifies absence, and restores bytes and mode',async t=>{
+  const f=await fixture(t),p=await f.plan();assert.deepEqual(await fs.readFile(f.full),bytes);
+  assert.equal(p.before_sha256,sha(bytes));assert.equal(p.after_sha256,null);
+  assert.deepEqual(await fs.readFile(path.join(f.stateDir,p.plan_id,'old.bin')),bytes);
+  const a=await f.storage.apply(SUB,f.args(p));assert.equal(a.status,'REMOVED_ABSENCE_VERIFIED');
+  await assert.rejects(fs.stat(f.full),{code:'ENOENT'});
+  assert.equal((await f.storage.rollback(SUB,f.args(p))).status,'ROLLED_BACK_VERIFIED');
+  assert.deepEqual(await fs.readFile(f.full),bytes);assert.equal((await fs.stat(f.full)).mode&0o777,0o640);
+});
+test('production delete checks digest, permission and stale baseline',async t=>{
+  const f=await fixture(t,{allowDelete:false});await rejects(f.plan(),'DELETE_NOT_AUTHORIZED_OR_FILE_MISSING');
+  const g=await fixture(t);
+  await rejects(g.storage.prepareDelete(SUB,{site:SITE,path:REL,expected_sha256:'0'.repeat(64)}),'BASELINE_DIGEST_MISMATCH');
+  const p=await g.plan();await fs.writeFile(g.full,'concurrent change');
+  await rejects(g.storage.apply(SUB,g.args(p)),'BASELINE_CHANGED_AFTER_PLAN');assert.equal(await fs.readFile(g.full,'utf8'),'concurrent change');
+});
+test('deletion rollback refuses to overwrite a replacement by another writer',async t=>{
+  const f=await fixture(t),p=await f.plan();await f.storage.apply(SUB,f.args(p));
+  await fs.writeFile(f.full,'new unrelated file');
+  await rejects(f.storage.rollback(SUB,f.args(p)),'ROLLBACK_CONFLICT');
+  assert.equal(await fs.readFile(f.full,'utf8'),'new unrelated file');
+});
+test('existing staging policy does not acquire delete privileges',async t=>{
+  const f=await fixture(t),site='staging.example.test',root=path.join(f.root,'stage');
+  await fs.mkdir(path.join(root,'assets'),{recursive:true});
+  await fs.writeFile(path.join(root,REL),bytes);
+  const provider={resolve:async()=>({domain:site,parent:'example.test',root,parentRoot:f.root,relativeRoot:'stage',account:'synthetic',order:1,type:'wordpress'})};
+  const storage=new ScopedStorage({provider,policies:stagingPolicies([{site,parent:'example.test',root,prefixes:['assets'],allowCreate:true,allowCache:false}]),stateDir:f.stateDir,enabled:true});
+  await rejects(storage.prepareDelete(SUB,{site,path:REL,expected_sha256:sha(bytes)}),'DELETE_NOT_AUTHORIZED_OR_FILE_MISSING');
+});

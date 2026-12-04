@@ -93,30 +93,37 @@ export class ScopedStorage {
     obj(args,['site','path','expected_sha256','text']);need(typeof args.text==='string'&&Buffer.byteLength(args.text)<=TEXT_LIMIT&&HASH.test(args.expected_sha256),'INVALID_TEXT_CHANGE');
     return this.prepare(subject,args.site,args.path,'replace',Buffer.from(args.text),args.expected_sha256);
   }
+  async prepareDelete(subject,args){
+    obj(args,['site','path','expected_sha256']);need(typeof args.expected_sha256==='string'&&HASH.test(args.expected_sha256),'INVALID_DELETE_BASELINE');
+    return this.prepare(subject,args.site,args.path,'delete',null,args.expected_sha256);
+  }
   async prepare(subject,site,rel,operation,data,expected=null){
-    need(typeof subject==='string'&&subject.length>0&&Buffer.isBuffer(data)&&data.length<=LIMIT&&['replace','create'].includes(operation),'INVALID_PLAN_PAYLOAD');
+    const deleting=operation==='delete';
+    need(typeof subject==='string'&&subject.length>0&&(deleting?data===null&&typeof expected==='string'&&HASH.test(expected):Buffer.isBuffer(data)&&data.length<=LIMIT&&['replace','create'].includes(operation)),'INVALID_PLAN_PAYLOAD');
     const sc=await this.scope(site,rel), state=await this.privateState(),old=await this.snapshot(sc,rel);
     need(old.parent.dev===state.dev,'PRIVATE_STATE_NOT_ON_TARGET_FILESYSTEM');
-    if(operation==='replace')need(old.data!==null,'REPLACE_REQUIRES_EXISTING_FILE');
+    if(deleting)need(sc.policy.allowDelete===true&&old.data!==null,'DELETE_NOT_AUTHORIZED_OR_FILE_MISSING');
+    else if(operation==='replace')need(old.data!==null,'REPLACE_REQUIRES_EXISTING_FILE');
     else need(sc.policy.allowCreate&&old.data===null,'CREATE_NOT_ALLOWED_OR_FILE_EXISTS');
     if(expected!==null)need(old.meta?.sha256===expected,'BASELINE_DIGEST_MISMATCH');
-    const after=sha(data);need(old.meta?.sha256!==after,'NO_CHANGE');
+    const after=deleting?null:sha(data);if(!deleting)need(old.meta?.sha256!==after,'NO_CHANGE');
     const count=(await fs.readdir(this.stateDir)).filter(n=>UUID.test(n)).length;need(count<MAX_PLANS,'PRIVATE_PLAN_STORAGE_LIMIT');
     const id=randomUUID(),dir=path.join(this.stateDir,id);await fs.mkdir(dir,{mode:0o700});
-    const plan={schema:1,id,subject:sha(subject),site,path:rel,operation,target:sc.identity,before:old.meta,after:{sha256:after,size:data.length,mode:old.meta?.mode??0o644,uid:uid(),gid:old.meta?.gid??old.parent.gid},created_at:this.now(),expires_at:this.now()+3600000};
-    await writePrivate(path.join(dir,'new.bin'),data);if(old.data!==null)await writePrivate(path.join(dir,'old.bin'),old.data);
+    const plan={schema:1,id,subject:sha(subject),site,path:rel,operation,target:sc.identity,before:old.meta,after:deleting?null:{sha256:after,size:data.length,mode:old.meta?.mode??0o644,uid:uid(),gid:old.meta?.gid??old.parent.gid},created_at:this.now(),expires_at:this.now()+3600000};
+    if(!deleting)await writePrivate(path.join(dir,'new.bin'),data);if(old.data!==null)await writePrivate(path.join(dir,'old.bin'),old.data);
     const raw=bytes(plan);await writePrivate(path.join(dir,'plan.json'),raw);await writePrivate(path.join(dir,'state.json'),bytes({status:'prepared'}));await syncDir(dir);await syncDir(this.stateDir);
-    need(sha(await readPrivate(path.join(dir,'new.bin')))===after,'PAYLOAD_VERIFY_FAILED');
+    if(!deleting)need(sha(await readPrivate(path.join(dir,'new.bin')))===after,'PAYLOAD_VERIFY_FAILED');
     if(old.data!==null)need(sha(await readPrivate(path.join(dir,'old.bin')))===old.meta.sha256,'BACKUP_VERIFY_FAILED');
-    return {status:'PLAN_PREPARED_NO_WEBSITE_WRITE',site,path:rel,operation,plan_id:id,approval_sha256:sha(raw),before_sha256:old.meta?.sha256??null,after_sha256:after,size_bytes:data.length,expires_at:plan.expires_at};
+    return {status:'PLAN_PREPARED_NO_WEBSITE_WRITE',site,path:rel,operation,plan_id:id,approval_sha256:sha(raw),before_sha256:old.meta?.sha256??null,after_sha256:after,size_bytes:deleting?0:data.length,expires_at:plan.expires_at};
   }
   async load(subject,args){
     obj(args,['plan_id','approval_sha256','site','path']);need(typeof args.plan_id==='string'&&UUID.test(args.plan_id)&&typeof args.approval_sha256==='string'&&HASH.test(args.approval_sha256),'INVALID_PLAN_ID_OR_APPROVAL');
     await this.privateState();const dir=path.join(this.stateDir,args.plan_id);const ds=await ancestors(dir,this.stateDir);need((ds.mode&0o077)===0,'UNSAFE_PLAN_DIRECTORY');
     const raw=await readPrivate(path.join(dir,'plan.json'),64*1024);need(sha(raw)===args.approval_sha256,'EXACT_PLAN_APPROVAL_REQUIRED');
-    const plan=JSON.parse(raw);need(plan.schema===1&&plan.id===args.plan_id&&plan.subject===sha(subject)&&plan.site===args.site&&plan.path===args.path&&['replace','create'].includes(plan.operation),'PLAN_OWNER_OR_TARGET_MISMATCH');
+    const plan=JSON.parse(raw);need(plan.schema===1&&plan.id===args.plan_id&&plan.subject===sha(subject)&&plan.site===args.site&&plan.path===args.path&&['replace','create','delete'].includes(plan.operation),'PLAN_OWNER_OR_TARGET_MISMATCH');
     const sc=await this.scope(plan.site,plan.path);need(sc.identity===plan.target,'TARGET_CHANGED_AFTER_PLAN');
-    const next=await readPrivate(path.join(dir,'new.bin'));need(next.length===plan.after.size&&sha(next)===plan.after.sha256,'PAYLOAD_CHANGED_AFTER_PLAN');
+    const deleting=plan.operation==='delete';if(deleting)need(sc.policy.allowDelete===true&&plan.before!==null&&plan.after===null,'DELETE_NOT_AUTHORIZED_OR_FILE_MISSING');
+    const next=deleting?null:await readPrivate(path.join(dir,'new.bin'));if(!deleting)need(next.length===plan.after.size&&sha(next)===plan.after.sha256,'PAYLOAD_CHANGED_AFTER_PLAN');
     let old=null;if(plan.before!==null){old=await readPrivate(path.join(dir,'old.bin'));need(old.length===plan.before.size&&sha(old)===plan.before.sha256,'BACKUP_CORRUPT');}
     return {dir,plan,sc,next,old};
   }
@@ -140,6 +147,14 @@ export class ScopedStorage {
       const result=await this.snapshot(sc,rel);need(result.meta&&result.meta.sha256===sha(data)&&result.meta.size===data.length&&result.meta.mode===wanted.mode&&result.meta.uid===wanted.uid&&result.meta.gid===wanted.gid,'REPLACEMENT_READBACK_FAILED');return result.meta;
     }finally{if(opened)await h.close().catch(()=>{});await fs.unlink(tmp).catch(e=>{if(e.code!=='ENOENT')throw e;});}
   }
+  async remove(sc,rel,expected){
+    need(expected!==null,'DELETE_REQUIRES_BASELINE');
+    const {full}=await this.locate(sc,rel);
+    need(same((await this.snapshot(sc,rel)).meta,expected),'BASELINE_CHANGED_AFTER_PLAN');
+    await fs.unlink(full);await syncDir(path.dirname(full));
+    need((await this.snapshot(sc,rel)).meta===null,'DELETE_READBACK_FAILED');
+    return null;
+  }
   async apply(subject,args){
     const x=await this.load(subject,args);const {plan,sc,dir,next}=x;
     return this.lock(sc,async preserve=>{
@@ -147,14 +162,18 @@ export class ScopedStorage {
       const live=await this.scope(plan.site,plan.path);need(live.identity===sc.identity,'TARGET_CHANGED_AFTER_PLAN');
       const current=await this.snapshot(sc,plan.path);need(same(current.meta,plan.before),'BASELINE_CHANGED_AFTER_PLAN');
       await this.setState(dir,{status:'applying'});
-      try{const applied=await this.put(sc,plan.path,next,plan.before,plan.after);await this.setState(dir,{status:'applied',applied});return {status:'APPLIED_BYTES_AND_MODE_VERIFIED',site:plan.site,path:plan.path,sha256:applied.sha256,plan_id:plan.id};}
+      try{
+        const deleting=plan.operation==='delete';
+        const applied=deleting?await this.remove(sc,plan.path,plan.before):await this.put(sc,plan.path,next,plan.before,plan.after);
+        await this.setState(dir,{status:'applied',applied});return {status:deleting?'REMOVED_ABSENCE_VERIFIED':'APPLIED_BYTES_AND_MODE_VERIFIED',site:plan.site,path:plan.path,sha256:applied?.sha256??null,plan_id:plan.id};
+      }
       catch{preserve();await this.setState(dir,{status:'recovery_required'}).catch(()=>{});throw new GateError('RECOVERY_REQUIRED_DO_NOT_RETRY');}
     });
   }
   async rollback(subject,args){
     const x=await this.load(subject,args);const {plan,sc,dir,old}=x;
     return this.lock(sc,async preserve=>{
-      const state=await this.getState(dir);need(state.status==='applied'&&state.applied,'PLAN_NOT_APPLIED');
+      const state=await this.getState(dir);need(state.status==='applied'&&(plan.operation==='delete'?state.applied===null:state.applied),'PLAN_NOT_APPLIED');
       const live=await this.scope(plan.site,plan.path);need(live.identity===sc.identity,'TARGET_CHANGED_AFTER_PLAN');
       const current=await this.snapshot(sc,plan.path);need(same(current.meta,state.applied),'ROLLBACK_CONFLICT');
       await this.setState(dir,{status:'rolling_back'});
