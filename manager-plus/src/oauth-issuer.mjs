@@ -58,7 +58,9 @@ export async function createOAuthIssuer({env=process.env,publicUrl,providerFacto
  const options={
   adapter:Adapter,
   jwks:{keys:[config.signing]},
-  cookies:{keys:[config.cookieKey]},
+  // Keep the signed interaction cookie on the shared OAuth path, including GitHub start/callback.
+  // oidc-provider still scopes its separate resume cookie to the exact authorization resume URL.
+  cookies:{keys:[config.cookieKey],short:{path:'/oauth',httpOnly:true,sameSite:'lax',secure:true}},
   scopes:['hosting:read','hosting:stage','offline_access'],
   ttl:{Interaction:600,Session:43200,Grant:2592000,AccessToken:3600,RefreshToken:2592000,AuthorizationCode:300},
   claims:{openid:['sub']},
