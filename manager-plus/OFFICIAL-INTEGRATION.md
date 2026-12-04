@@ -30,6 +30,13 @@ existing deployment until all acceptance criteria are independently met.
   loopback HTTP fixture, never live credentials. Production keeps its fixed
   Hostinger HTTPS origin.
   Summary-only outputs are explicitly labeled. This is not full function parity.
+  Six reviewed official write candidates cover maintenance and object-cache
+  toggles, plugin activation/deactivation, theme activation, and LiteSpeed
+  purge. They use the official engine, exact site/installation identity,
+  baseline and plan digest, a separate signed owner receipt, and one-time
+  plan consumption. Queued operations are not reported as successful changes;
+  readback or acknowledgement-only status is explicit. The candidate write
+  gate is not registered in the deployed MCP catalog or OAuth issuer.
   All other operations remain denied until explicit authorization, validation
   and response handling are implemented. Generic writes are not exposed.
 

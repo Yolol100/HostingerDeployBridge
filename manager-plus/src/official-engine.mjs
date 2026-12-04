@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { GateError, DOMAIN, relative } from './security.mjs';
 import { providerRoot } from './provider.mjs';
 import { reviewedSitePolicies, invokeReviewedSiteRead } from './official-site-reads.mjs';
+import { reviewedOfficialWrites,createOfficialSiteChangeGate } from './official-site-writes.mjs';
 
 // Optional first integration batch. The official CLI performs every API call.
 // Never pass an incoming ChatGPT token to Hostinger or enable generic writes.
@@ -44,7 +45,8 @@ export function catalogReceipt(operations) {
   const reviewed = reviewedSitePolicies(operations).filter(([,policy]) => policy.scope !== 'installation' || summaryAvailable);
   const enabled = [INVENTORY, ...(summaryAvailable ? SUMMARY_OPS : []), ...reviewed.map(([,policy])=>policy.name)];
   const reviewed_site_actions = Object.fromEntries(reviewed.map(([action,policy])=>[action,{operation:policy.name,coverage:policy.summary?'summary_only':'projected_read'}]));
-  return { version: OFFICIAL_VERSION, total: seen.size, visible, hidden, groups, enabled_execute: enabled, reviewed_site_actions, remaining_visible: visible - enabled.length, production_writes_enabled: false };
+  const reviewed_write_actions=Object.fromEntries(reviewedOfficialWrites(operations).filter(([,p])=>summaryAvailable&&enabled.includes(p.read)).map(([action,p])=>[action,{operation:p.write,asynchronous:p.async===true,cache_ack_only:p.ackOnly===true}]));
+  return { version: OFFICIAL_VERSION, total: seen.size, visible, hidden, groups, enabled_execute: enabled, reviewed_site_actions, reviewed_write_actions, remaining_visible: visible - enabled.length, production_writes_enabled: false };
 }
 
 function parseResult(response) {
@@ -56,14 +58,14 @@ function parseResult(response) {
   try { return JSON.parse(parts[0].text); } catch { fail('INVALID_UPSTREAM_RESPONSE'); }
 }
 
-export function createOfficialReadBridge({ operations, searchOperations, invoke, orders }) {
+export function createOfficialReadBridge({ operations, searchOperations, invoke, orders, writeOptions }) {
   const receipt = catalogReceipt(operations);
   check(typeof searchOperations === 'function' && typeof invoke === 'function', 'INVALID_UPSTREAM_ADAPTER');
   check(Array.isArray(orders) && orders.length > 0 && orders.length <= 100 && orders.every(id => Number.isSafeInteger(id) && id > 0) && new Set(orders).size === orders.length, 'INVALID_ORDER_SCOPE');
   const approved = [...orders];
   const summaryAvailable = SUMMARY_OPS.every(op => receipt.enabled_execute.includes(op));
   const run = async (operation, params) => {
-    check(receipt.enabled_execute.includes(operation), 'UNKNOWN_OR_DISABLED_OPERATION');
+    check(receipt.enabled_execute.includes(operation)||(writeOptions&&Object.values(receipt.reviewed_write_actions).some(p=>p.operation===operation)), 'UNKNOWN_OR_DISABLED_OPERATION');
     return parseResult(await invoke('execute', { operation, params }));
   };
   async function exactSite(site, parentOf=null) {
@@ -165,11 +167,15 @@ export function createOfficialReadBridge({ operations, searchOperations, invoke,
       return { name: label(row.name), title: typeof row.title === 'string' && row.title.length ? label(row.title) : null, version: label(row.version, 128), status: label(row.status, 64), update_reported: row.update === undefined || row.update === null ? null : Boolean(row.update), reported_vulnerabilities: vulnerabilityCount(row.vulnerabilities) };
     });
   };
+  const writeGate=writeOptions?createOfficialSiteChangeGate({operations,run,resolveSite:exactSite,resolveInstallation:exactInstallation,authorizeApproval:writeOptions.authorizeApproval,now:writeOptions.now}):null;
   return async function call(name, args, actor) {
     scopes(actor);
+    if(['official_prepare_site_change','official_apply_site_change','official_inspect_site_change'].includes(name)){
+      check(writeGate,'OFFICIAL_WRITES_NOT_CONFIGURED');return writeGate(name,args,actor);
+    }
     if (name === 'official_catalog_audit') {
       plainArgs(args, []);
-      return structuredClone(receipt);
+      return {...structuredClone(receipt),production_writes_enabled:Boolean(writeGate)};
     }
     if (name === 'official_catalog_coverage') {
       plainArgs(args, ['offset','limit']);
@@ -179,7 +185,7 @@ export function createOfficialReadBridge({ operations, searchOperations, invoke,
       const page=rows.slice(offset,offset+limit).map(op=>({
         operation:op.name,group:op.topic??op.group??'unknown',read_only:readMetadata(op),
         destructive:op.annotations?.destructiveHint===true,
-        candidate_status:receipt.enabled_execute.includes(op.name)?'CANDIDATE_POLICY_AVAILABLE':'POLICY_NOT_IMPLEMENTED',
+        candidate_status:receipt.enabled_execute.includes(op.name)?'CANDIDATE_POLICY_AVAILABLE':Object.values(receipt.reviewed_write_actions).some(p=>p.operation===op.name)?'CANDIDATE_WRITE_POLICY_NOT_EXPOSED':'POLICY_NOT_IMPLEMENTED',
         execution_mode:Object.values(receipt.reviewed_site_actions).find(x=>x.operation===op.name)?.coverage??(receipt.enabled_execute.includes(op.name)?'projected_read':null),
         live_execution_verified:false
       }));
@@ -260,7 +266,7 @@ export async function loadOfficialRuntime(){
 // One isolated process per execution session; metadata-only operations do not
 // spawn a provider process. The test seam is code-level injection, never a
 // caller parameter or environment setting that can redirect provider traffic.
-export function createOfficialRuntimeBridge({runtime,orders,makeTransport}){
+export function createOfficialRuntimeBridge({runtime,orders,makeTransport,writeOptions}){
   check(typeof makeTransport==='function','INVALID_UPSTREAM_TRANSPORT');
   return async function call(tool,input,principal){
     scopes(principal);
@@ -279,7 +285,7 @@ export function createOfficialRuntimeBridge({runtime,orders,makeTransport}){
       try{return await client.callTool({name:method,arguments:params},undefined,{timeout:15000})}
       finally{active=false}
     };
-    try{return await createOfficialReadBridge({operations:runtime.operations,searchOperations:runtime.searchOperations,invoke,orders})(tool,input,principal)}
+    try{return await createOfficialReadBridge({operations:runtime.operations,searchOperations:runtime.searchOperations,invoke,orders,writeOptions})(tool,input,principal)}
     finally{
       if(transport&&!active){
         if(client)await client.close().catch(()=>{});

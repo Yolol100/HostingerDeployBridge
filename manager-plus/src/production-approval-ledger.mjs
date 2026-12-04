@@ -15,8 +15,8 @@ async function syncDirectory(dir){
 // not prove that Hostinger mounts that filesystem or provides an exclusive lease.
 export function createDurableApprovalLedger({storage,namespace='approval',maxRecords=4096,now=()=>Math.floor(Date.now()/1000)}){
   need(storage&&typeof storage.privateState==='function'&&typeof storage.stateDir==='string'&&path.isAbsolute(storage.stateDir)&&Number.isSafeInteger(maxRecords)&&maxRecords>=1&&maxRecords<=100000,'INVALID_APPROVAL_LEDGER_CONFIG');
-  need(['approval','transport'].includes(namespace),'INVALID_APPROVAL_LEDGER_NAMESPACE');
-  const root=storage.stateDir,dir=path.join(root,namespace==='approval'?'production-approvals':'production-transport-receipts');
+  need(['approval','transport','official'].includes(namespace),'INVALID_APPROVAL_LEDGER_NAMESPACE');
+  const root=storage.stateDir,dir=path.join(root,{approval:'production-approvals',transport:'production-transport-receipts',official:'official-operation-plans'}[namespace]);
   return async function consume(record){
     obj(record,['id','expiresAt','receiptSha256']);
     const t=now();
