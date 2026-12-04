@@ -75,11 +75,33 @@ export function createProductionApprovalVerifier({issuer,audience,publicJwk,kid,
   };
 }
 
-// Candidate dispatch boundary for a future per-account service. No public route,
-// OAuth scope or enable switch is registered by this module. The supplied
-// runtime verifier must actually prove site ownership, private durable state,
-// exclusive writer lease and isolation for this request before it returns true.
-export function createProductionDispatcher({storage,authorizeApproval,verifyRuntime}){
+// The trusted deployment adapter must continuously exclude competing writers;
+// an environment flag or a sampled lock state is not live lease evidence.
+export function productionLeaseTargetDigest(target){
+  return sha(Buffer.from(JSON.stringify(target)));
+}
+async function withProductionLease(acquireExclusiveLease,target,work){
+  need(typeof acquireExclusiveLease==='function','PRODUCTION_EXCLUSIVE_LEASE_REQUIRED');
+  const lease=await acquireExclusiveLease(target);
+  need(lease&&typeof lease==='object'&&typeof lease.release==='function','PRODUCTION_EXCLUSIVE_LEASE_NOT_ACQUIRED');
+  let mutationStarted=false;
+  async function held(){
+    const code=mutationStarted?'PRODUCTION_LEASE_LOST_CHECK_PLAN_STATUS':'PRODUCTION_EXCLUSIVE_LEASE_NOT_HELD';
+    try{need(await lease.assertHeld()===true,code)}catch{throw new GateError(code)}
+  }
+  try{
+    need(lease.target_sha256===productionLeaseTargetDigest(target)&&typeof lease.assertHeld==='function','PRODUCTION_EXCLUSIVE_LEASE_TARGET_MISMATCH');
+    await held();
+    const result=await work(held,()=>{mutationStarted=true});
+    await held();
+    return result;
+  }finally{
+    try{need(await lease.release()===true,'PRODUCTION_LEASE_RELEASE_UNCERTAIN_CHECK_PLAN_STATUS')}
+    catch{throw new GateError('PRODUCTION_LEASE_RELEASE_UNCERTAIN_CHECK_PLAN_STATUS')}
+  }
+}
+// Runtime identity is checked again inside the held lease before approval.
+export function createProductionDispatcher({storage,authorizeApproval,verifyRuntime,acquireExclusiveLease}){
   need(storage&&typeof storage==='object'&&typeof authorizeApproval==='function'&&typeof verifyRuntime==='function','PRODUCTION_SERVICE_NOT_CONFIGURED');
   return async function dispatch(action,args,actor){
     const subject=owner(actor);
@@ -103,13 +125,20 @@ export function createProductionDispatcher({storage,authorizeApproval,verifyRunt
     }
     domain(payload.site);relative(payload.path);
     if(Object.hasOwn(payload,'destination'))relative(payload.destination);
-    const target={site:payload.site,path:payload.path,...(Object.hasOwn(payload,'destination')?{destination:payload.destination}:{})};
-    need(await verifyRuntime({subject,action,...target})===true,'PRODUCTION_RUNTIME_NOT_VERIFIED');
+    const target=Object.freeze({subject,action,site:payload.site,path:payload.path,...(Object.hasOwn(payload,'destination')?{destination:payload.destination}:{}),...(isMutation?{plan_id:payload.plan_id,approval_sha256:payload.approval_sha256}:{})});
     if(isMutation){
-      // Receipts are verified and consumed before the storage mutation.
-      need(await authorizeApproval({receipt,actor,action,plan:payload})===true,'PRODUCTION_OWNER_APPROVAL_REQUIRED');
-      return storage[MUTATION_ACTIONS[action]](subject,payload);
+      return withProductionLease(acquireExclusiveLease,target,async(held,markStarted)=>{
+        need(await verifyRuntime(target)===true,'PRODUCTION_RUNTIME_NOT_VERIFIED');
+        await held();
+        // Receipts are consumed only after acquiring the exact held lease.
+        need(await authorizeApproval({receipt,actor,action,plan:payload})===true,'PRODUCTION_OWNER_APPROVAL_REQUIRED');
+        await held();
+        markStarted();
+        // Await storage, including recovery/journal handling, before release.
+        return await storage[MUTATION_ACTIONS[action]](subject,payload);
+      });
     }
+    need(await verifyRuntime(target)===true,'PRODUCTION_RUNTIME_NOT_VERIFIED');
     if(isPrepare)return storage[PREPARE_ACTIONS[action]](subject,payload);
     if(action==='production_file_plan_status'||action==='production_directory_plan_status')return storage[READ_ACTIONS[action]](subject,payload);
     return storage[READ_ACTIONS[action]](payload.site,payload.path);

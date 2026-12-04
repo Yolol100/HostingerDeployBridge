@@ -8,7 +8,7 @@ import {createServer,request as httpRequest} from 'node:http';
 import {once} from 'node:events';
 import {sha,GateError} from '../src/security.mjs';
 import {ProductionStorage,productionPolicies} from '../src/production-storage.mjs';
-import {createProductionApprovalVerifier,createProductionDispatcher} from '../src/production-actions.mjs';
+import {createProductionApprovalVerifier,createProductionDispatcher,productionLeaseTargetDigest} from '../src/production-actions.mjs';
 import {createDurableApprovalLedger} from '../src/production-approval-ledger.mjs';
 import {createProductionTransport,createProductionWorkerVerifier,createProductionWorkerHandler} from '../src/production-transport.mjs';
 
@@ -37,7 +37,13 @@ async function fixture(t){
  const useTransport=createDurableApprovalLedger({storage,namespace:'transport',now:()=>now});
  const auth=createProductionWorkerVerifier({issuer:ISSUER,audience:AUD,publicJwk,kid:'transport',allowedSites:[{site:SITE,subjects:[SUB]}],consume:useTransport,now:()=>now});
  const approval=createProductionApprovalVerifier({issuer:APPROVER,audience:AUD,publicJwk:approvalSigning.publicKey.export({format:'jwk'}),kid:'approval',consume:useApproval,now:()=>now});
- const dispatch=createProductionDispatcher({storage,authorizeApproval:approval,verifyRuntime:async v=>{
+ let fixtureLeaseHeld=false;
+ const dispatch=createProductionDispatcher({storage,authorizeApproval:approval,acquireExclusiveLease:async target=>{
+   // Only the disposable isolated fixture is controlled by this lease.
+   assert.equal(fixtureLeaseHeld,false);
+   fixtureLeaseHeld=true;
+   return {target_sha256:productionLeaseTargetDigest(target),assertHeld:async()=>fixtureLeaseHeld,release:async()=>{fixtureLeaseHeld=false;return true}};
+ },verifyRuntime:async v=>{
    // A synthetic exclusive test root, not a production lease.
    await storage.scope(v.site,v.path);await storage.privateState();return true;
  }});

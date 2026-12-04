@@ -57,6 +57,9 @@ test('configured preflight worker uses real signed HTTP boundary and refuses all
  assert.equal((await client('production_read_exact_text',{site:SITE,path:rel},actor)).content,'fixture baseline');
  await denied(client('production_prepare_delete',{site:SITE,path:rel,expected_sha256:r.baseline_sha256},actor),'WORKER_PREFLIGHT_ONLY');
  assert.equal(await fs.readFile(file,'utf8'),'fixture baseline');
- assert.throws(()=>configureProductionWorker({env:{...env,HMP_WORKER_MODE:'mutations'},providerRequest}),/WORKER_EXCLUSIVE_LEASE_VERIFIER_REQUIRED/);
+ assert.throws(()=>configureProductionWorker({env:{...env,HMP_WORKER_MODE:'mutations'},providerRequest}),/WORKER_EXCLUSIVE_LEASE_PROVIDER_REQUIRED/);
+ // A mutation request cannot reach storage in the preflight-only worker.
+ await denied(client('production_apply_file_plan',{site:SITE,path:rel,plan_id:'9f9b9f90-1111-4111-8111-111111111111',approval_sha256:'a'.repeat(64),receipt:'fixture'},actor),'WORKER_PREFLIGHT_ONLY');
+ assert.equal(await fs.readFile(file,'utf8'),'fixture baseline');
  assert.throws(()=>configureProductionWorker({env:{...env,HMP_WORKER_DURABLE_STATE_CONFIRMED:'false'},providerRequest}),/WORKER_DURABLE_STATE_REQUIRED/);
 });

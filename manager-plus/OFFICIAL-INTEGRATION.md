@@ -135,6 +135,16 @@ HMP_WORKER_MANAGER_KEY_ID. All provider roots must match the full current order
 inventory. Nested registered sites, including disabled mapped sites, are excluded.
 Use signed production_preflight to verify local access without a website write.
 A configured process or a successful preflight does not prove a write canary.
-Mutations require a real independently verified exclusive-writer lease mechanism;
-the entrypoint cannot enable mutations from an environment flag alone. No live
-worker or deployment was provisioned by this candidate.
+Mutations require a real independently verified exclusive-writer lease mechanism.
+The mutation-capable worker library requires an acquireExclusiveLease adapter
+that returns a request-bound lease handle (target_sha256, assertHeld, release).
+Its scope includes principal, site, both paths when present, action and exact
+plan identity/digest. The dispatcher acquires it before re-verifying the target
+and consuming owner approval, holds it through asynchronous storage and
+recovery, and releases it on success or failure. Loss after mutation or uncertain
+release requires plan-status reconciliation, never automatic retry. A competing
+request cannot consume owner approval without first acquiring its lease.
+The injected adapter must actually maintain environmental exclusion across
+replicas and other writers; a process-local mutex, status probe, or boolean
+configuration flag cannot prove this. The entrypoint remains preflight-only.
+No live worker or deployment was provisioned by this candidate.

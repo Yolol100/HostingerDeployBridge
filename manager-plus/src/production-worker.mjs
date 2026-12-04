@@ -14,12 +14,12 @@ function origin(raw){
  safeUrl(raw,[u.hostname],false);need(u.origin===raw,'INVALID_WORKER_ORIGIN');return u.origin;
 }
 const clock=()=>Math.floor(Date.now()/1000);
-export function configureProductionWorker({env=process.env,providerRequest,verifyExclusiveLease,now=clock}={}){
+export function configureProductionWorker({env=process.env,providerRequest,acquireExclusiveLease,now=clock}={}){
  const mode=env.HMP_WORKER_MODE??'preflight';
  need(['preflight','mutations'].includes(mode),'INVALID_WORKER_MODE');
  // An environment flag cannot prove exclusivity. The deployed entrypoint
  // deliberately supports only preflight until a real lease mechanism is proven.
- need(mode!=='mutations'||typeof verifyExclusiveLease==='function','WORKER_EXCLUSIVE_LEASE_VERIFIER_REQUIRED');
+ need(mode!=='mutations'||typeof acquireExclusiveLease==='function','WORKER_EXCLUSIVE_LEASE_PROVIDER_REQUIRED');
  need(env.HMP_WORKER_DURABLE_STATE_CONFIRMED==='true','WORKER_DURABLE_STATE_REQUIRED');
  const publicUrl=origin(env.HMP_WORKER_PUBLIC_URL),manager=origin(env.HMP_WORKER_MANAGER_ORIGIN),audience=publicUrl+PRODUCTION_PATH;
  const policies=productionPolicies(parse(env,'HMP_WORKER_PRODUCTION_POLICIES',[]));
@@ -41,13 +41,17 @@ export function configureProductionWorker({env=process.env,providerRequest,verif
    need(publicJwk?.n&&publicJwk.n!==transportKey?.n,'APPROVAL_KEY_MUST_BE_SEPARATE');
    authorizeApproval=createProductionApprovalVerifier({issuer:env.HMP_WORKER_APPROVAL_ISSUER,audience,publicJwk,kid:env.HMP_WORKER_APPROVAL_KEY_ID,consume:createDurableApprovalLedger({storage,now}),now});
  }
- const dispatch=createProductionDispatcher({storage,authorizeApproval,verifyRuntime:async v=>{
+ const dispatch=createProductionDispatcher({storage,authorizeApproval,acquireExclusiveLease:async target=>{
+   need(mode==='mutations','WORKER_PREFLIGHT_ONLY');
+   // The adapter must hold the real environmental lease until release.
+   return await acquireExclusiveLease(target);
+ },verifyRuntime:async v=>{
    if(mode==='preflight')need(PREFLIGHT_ACTIONS.has(v.action),'WORKER_PREFLIGHT_ONLY');
    if(v.action.includes('directory'))await storage.directoryScope(v.site,v.path);
    else await storage.scope(v.site,v.path);
    if(v.destination)await storage.scope(v.site,v.destination);
    await storage.privateState();
-   return mode==='preflight'||await verifyExclusiveLease(v)===true;
+   return true;
  }});
  const handle=createProductionWorkerHandler({audience,authenticate,dispatch});
  const server=http.createServer({maxHeaderSize:32768,requestTimeout:30000,headersTimeout:10000},async(req,res)=>{
