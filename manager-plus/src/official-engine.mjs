@@ -120,6 +120,11 @@ export function createOfficialReadBridge({ operations, searchOperations, invoke,
         check(object(row)&&row.order_id===target.order&&safeDomain(row.domain)&&typeof row.is_enabled==='boolean'&&!seen.has(row.domain),'INCOMPLETE_FILE_ROOT_INVENTORY');
         seen.add(row.domain);
         if(!row.is_enabled)continue;
+        // The provider lists its managed AI Builder (formerly Horizons)
+        // products alongside web hosting. A record with all three mapping
+        // fields explicitly null has no accessible website file root.
+        // Never skip an unknown product or a partially mapped record.
+        if(row.website_type==='horizons'&&row.username===null&&row.root_directory===null&&row.parent_domain===null)continue;
         check(idString(row.username),'INCOMPLETE_FILE_ROOT_INVENTORY');
         if(row.username!==target.username)continue;
         const otherRoot=providerRoot(row.root_directory);

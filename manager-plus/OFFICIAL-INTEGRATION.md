@@ -20,7 +20,10 @@ existing deployment until all acceptance criteria are independently met.
   Additional site-bound reads cover assigned databases, hosting plan and
   datacenters, exact primary-domain DNS/registration/renewal metadata, and
   paginated file inventory with independent parent-root verification and complete
-  order-level isolation from nested registered website roots.
+  order-level isolation from nested registered website roots. The managed AI
+  Builder/Horizons product is excluded only when all filesystem mapping fields
+  are explicitly null, as observed in the provider inventory. Unknown or
+  partially mapped products still fail closed.
   Protected paths, credential-like DNS values and connection details are omitted.
   The provider text-preview response has not been verified through this adapter.
   Summary-only outputs are explicitly labeled. This is not full function parity.

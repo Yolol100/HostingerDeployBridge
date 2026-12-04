@@ -151,3 +151,25 @@ test('file inventory excludes other registered site roots, including non-WordPre
  assert.equal(calls.filter(x=>x.operation==='hosting_files_list-website-and-directories').length,1);
  childRoot=root;await denied(bridge('official_site_read',{site:primary,action:'hosting_files_inventory'},actor),'AMBIGUOUS_FILE_ROOT');
 });
+
+test('only the explicitly unmapped Horizons product is excluded from filesystem inventory',async()=>{
+ const inventory={name:'hosting_websites_list',annotations:{readOnlyHint:true,destructiveHint:false}};
+ const root='/home/synthetic/domains/example.test/public_html',primary='example.test';
+ const siteRow={domain:primary,website_type:'wordpress',order_id:1,username:'synthetic',is_enabled:true,parent_domain:null,root_directory:root};
+ let managed={domain:'managed.example.test',website_type:'horizons',order_id:1,username:null,is_enabled:true,parent_domain:null,root_directory:null};
+ const calls=[];
+ const bridge=createOfficialReadBridge({operations:[inventory,...rows],orders:[1],searchOperations:()=>[],invoke:async(_,input)=>{
+  calls.push(input);let data;
+  if(input.operation==='hosting_websites_list'){
+    const dataRows=input.params.domain?[siteRow]:[siteRow,managed];
+    data={data:dataRows,meta:{total:dataRows.length,current_page:1}};
+  }else data={path:'',offset:0,total_items:0,items:[]};
+  return {content:[{type:'text',text:JSON.stringify(data)}]};
+ }});
+ assert.equal((await bridge('official_site_read',{site:primary,action:'hosting_files_inventory'},actor)).data.total,0);
+ managed={...managed,website_type:'other'};
+ await denied(bridge('official_site_read',{site:primary,action:'hosting_files_inventory'},actor),'INCOMPLETE_FILE_ROOT_INVENTORY');
+ managed={...managed,website_type:'horizons',root_directory:root+'/managed'};
+ await denied(bridge('official_site_read',{site:primary,action:'hosting_files_inventory'},actor),'INCOMPLETE_FILE_ROOT_INVENTORY');
+ assert.equal(calls.filter(x=>x.operation==='hosting_files_list-website-and-directories').length,1);
+});
