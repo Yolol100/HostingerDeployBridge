@@ -190,3 +190,14 @@ with a redacted 503 setup_required health response. All other requests receive
 separate protected configuration is supplied; it does not authorize dispatch
 or imply readiness. Deploy the reviewed commit on a dedicated worker branch,
 never use a customer's website as a worker deployment target.
+
+## Temporary deployment acceptance diagnostic
+A separate short-lived HMP_WORKER_BOOTSTRAP_CONFIG can expose only
+/v1/bootstrap. It accepts locally signed exact-audience requests against one
+externally verified benign file mapping and returns only its hash and size.
+It never opens the production dispatcher or grants website write permission.
+Private marker creation, observation across a worker restart, and restoration
+to absence are separate tests from site writes, live provider authorization,
+and OAuth. Keep the signing private key in an authorized operator key store,
+configure only its public key, remove the temporary configuration when
+finished, and retain private recovery evidence outside all website roots.
