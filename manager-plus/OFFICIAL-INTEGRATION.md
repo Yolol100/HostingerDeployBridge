@@ -183,3 +183,10 @@ The injected adapter must actually maintain environmental exclusion across
 replicas and other writers; a process-local mutex, status probe, or boolean
 configuration flag cannot prove this. The entrypoint remains preflight-only.
 No live worker or deployment was provisioned by this candidate.
+
+An unconfigured standalone worker entrypoint starts a disabled HTTP service
+with a redacted 503 setup_required health response. All other requests receive
+503 SETUP_REQUIRED. This allows an HTTPS deployment to be checked before
+separate protected configuration is supplied; it does not authorize dispatch
+or imply readiness. Deploy the reviewed commit on a dedicated worker branch,
+never use a customer's website as a worker deployment target.

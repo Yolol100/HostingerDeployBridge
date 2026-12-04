@@ -8,7 +8,7 @@ import {once} from 'node:events';
 import {generateKeyPairSync} from 'node:crypto';
 import {ProductionInventoryProvider} from '../src/production-provider.mjs';
 import {productionPolicies} from '../src/production-storage.mjs';
-import {configureProductionWorker} from '../src/production-worker.mjs';
+import {configureProductionWorker,productionWorkerStartup} from '../src/production-worker.mjs';
 import {createProductionStateProbe} from '../src/production-state-probe.mjs';
 import {createProductionTransport} from '../src/production-transport.mjs';
 import {sha,GateError} from '../src/security.mjs';
@@ -100,4 +100,17 @@ test('private state probe strictly bounds concurrent marker creation and preserv
  const expired=createProductionStateProbe({storage,now:()=>now+7*86400+1});
  await denied(expired('production_state_probe_verify',exact,SUB),'PRIVATE_STATE_PROBE_EXPIRED_OR_INVALID');
  assert.equal(await fs.readFile(path.join(dir,'slot-00'),'utf8'),'retained marker');
+});
+
+test('unconfigured worker startup exposes only redacted setup-required responses and no dispatch',async t=>{
+ const {server,ready,mode}=productionWorkerStartup({env:{HMP_WORKER_HOSTINGER_API_TOKEN:'synthetic-must-not-leak',HMP_WORKER_MODE:'mutations'}});
+ assert.equal(ready,false);assert.equal(mode,'disabled');
+ server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise(resolve=>server.close(resolve)));
+ const request=(method,path)=>new Promise((resolve,reject)=>{
+  const r=http.request({hostname:'127.0.0.1',port:server.address().port,path,method,headers:{Connection:'close'}},res=>{const chunks=[];res.on('data',c=>chunks.push(c));res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,text:Buffer.concat(chunks).toString()}))});r.on('error',reject);r.end();
+ });
+ const health=await request('GET','/healthz');assert.equal(health.status,503);assert.equal(health.headers['cache-control'],'no-store');
+ assert.deepEqual(JSON.parse(health.text),{service:'Hostinger Manager Plus Worker',status:'setup_required',mode:'disabled',write_access_verified:false});
+ const blocked=await request('POST','/v1/production');assert.equal(blocked.status,503);assert.deepEqual(JSON.parse(blocked.text),{error:'SETUP_REQUIRED'});
+ assert.ok(!JSON.stringify([health,blocked]).includes('synthetic-must-not-leak'));
 });

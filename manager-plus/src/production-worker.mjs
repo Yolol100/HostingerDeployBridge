@@ -69,8 +69,24 @@ export function configureProductionWorker({env=process.env,providerRequest,acqui
  server.keepAliveTimeout=5000;server.maxConnections=50;
  return {server,storage,mode};
 }
+// A newly deployed worker with missing or invalid configuration must not
+// expose any authenticated dispatch, filesystem operation, or secret details.
+export function productionWorkerStartup({env=process.env}={}){
+ try{return {...configureProductionWorker({env}),ready:true}}
+ catch{
+  const server=http.createServer({maxHeaderSize:16384,requestTimeout:10000,headersTimeout:5000},(req,res)=>{
+    const body=JSON.stringify(req.method==='GET'&&req.url==='/healthz'
+      ?{service:'Hostinger Manager Plus Worker',status:'setup_required',mode:'disabled',write_access_verified:false}
+      :{error:'SETUP_REQUIRED'});
+    res.writeHead(503,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Length':Buffer.byteLength(body)});
+    res.end(body);
+  });
+  server.keepAliveTimeout=5000;server.maxConnections=20;
+  return {server,ready:false,mode:'disabled'};
+ }
+}
 export function startProductionWorker(env=process.env){
- const {server,mode}=configureProductionWorker({env});
+ const {server,mode,ready}=productionWorkerStartup({env});
  const port=Number(env.PORT??3000);need(Number.isSafeInteger(port)&&port>0&&port<=65535,'INVALID_PORT');
- return server.listen(port,'0.0.0.0',()=>console.log('Hostinger Manager Plus Worker '+mode+' configured'));
+ return server.listen(port,'0.0.0.0',()=>console.log('Hostinger Manager Plus Worker '+mode+' '+(ready?'configured':'setup_required')));
 }
