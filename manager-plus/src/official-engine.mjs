@@ -2,6 +2,8 @@ import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { GateError, DOMAIN } from './security.mjs';
+import { reviewedSitePolicies, invokeReviewedSiteRead } from './official-site-reads.mjs';
 
 // Optional first integration batch. The official CLI performs every API call.
 // Never pass an incoming ChatGPT token to Hostinger or enable generic writes.
@@ -16,10 +18,10 @@ const idString = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.
 const readMetadata = op => !op.hidden && !op.internal && op.annotations?.readOnlyHint === true && op.annotations?.destructiveHint === false;
 const PAGE_SIZE = 100;
 const MAX_PAGES = 100;
-const fail = code => { const error = new Error(code); error.code = code; throw error; };
+const fail = code => { throw new GateError(code); };
 const check = (condition, code) => { if (!condition) fail(code); };
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const safeDomain = value => typeof value === 'string' && value.length <= 253 && /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(value) && !value.includes('..') && value.includes('.');
+const safeDomain = value => typeof value === 'string' && DOMAIN.test(value);
 const scopes = actor => check(actor?.scopes?.has('hosting:read'), 'INSUFFICIENT_SCOPE');
 const plainArgs = (args, keys) => check(object(args) && Object.keys(args).every(key => keys.includes(key)), 'INVALID_ARGUMENTS');
 
@@ -38,8 +40,10 @@ export function catalogReceipt(operations) {
   const inventory = operations.find(op => op.name === INVENTORY && !op.hidden && !op.internal && op.annotations?.readOnlyHint === true && op.annotations?.destructiveHint === false);
   check(inventory, 'UPSTREAM_INVENTORY_CHANGED');
   const summaryAvailable = SUMMARY_OPS.every(name => operations.some(op => op.name === name && readMetadata(op)));
-  const enabled = [INVENTORY, ...(summaryAvailable ? SUMMARY_OPS : [])];
-  return { version: OFFICIAL_VERSION, total: seen.size, visible, hidden, groups, enabled_execute: enabled, remaining_visible: visible - enabled.length, production_writes_enabled: false };
+  const reviewed = reviewedSitePolicies(operations).filter(([,policy]) => policy.scope !== 'installation' || summaryAvailable);
+  const enabled = [INVENTORY, ...(summaryAvailable ? SUMMARY_OPS : []), ...reviewed.map(([,policy])=>policy.name)];
+  const reviewed_site_actions = Object.fromEntries(reviewed.map(([action,policy])=>[action,{operation:policy.name,coverage:policy.summary?'summary_only':'projected_read'}]));
+  return { version: OFFICIAL_VERSION, total: seen.size, visible, hidden, groups, enabled_execute: enabled, reviewed_site_actions, remaining_visible: visible - enabled.length, production_writes_enabled: false };
 }
 
 function parseResult(response) {
@@ -88,6 +92,13 @@ export function createOfficialReadBridge({ operations, searchOperations, invoke,
     check(matches.length === 1, 'SITE_NOT_FOUND_OR_AMBIGUOUS');
     return matches[0];
   }
+  async function exactInstallation(target) {
+    const installs = await run(INSTALLATIONS, { username: target.username, domain: target.site });
+    check(Array.isArray(installs) && installs.length === 1, 'INSTALLATION_NOT_FOUND_OR_AMBIGUOUS');
+    const installation = installs[0];
+    check(object(installation) && installation.domain === target.site && installation.username === target.username && installation.is_valid === true && idString(installation.id), 'INSTALLATION_SCOPE_MISMATCH');
+    return { username: target.username, software: installation.id };
+  }
   const label = (value, max = 256) => {
     check(typeof value === 'string' && value.length > 0 && value.length <= max && !/[\x00-\x1f\x7f]/.test(value), 'INVALID_UPSTREAM_LABEL');
     return value;
@@ -118,6 +129,7 @@ export function createOfficialReadBridge({ operations, searchOperations, invoke,
         operation:op.name,group:op.topic??op.group??'unknown',read_only:readMetadata(op),
         destructive:op.annotations?.destructiveHint===true,
         candidate_status:receipt.enabled_execute.includes(op.name)?'CANDIDATE_POLICY_AVAILABLE':'POLICY_NOT_IMPLEMENTED',
+        execution_mode:Object.values(receipt.reviewed_site_actions).find(x=>x.operation===op.name)?.coverage??(receipt.enabled_execute.includes(op.name)?'projected_read':null),
         live_execution_verified:false
       }));
       return {version:OFFICIAL_VERSION,total:rows.length,offset,limit,next_offset:offset+page.length<rows.length?offset+page.length:null,operations:page};
@@ -128,17 +140,17 @@ export function createOfficialReadBridge({ operations, searchOperations, invoke,
       check(typeof args.query === 'string' && args.query.length <= 150 && /[a-z0-9]/i.test(args.query) && Number.isInteger(limit) && limit >= 1 && limit <= 20, 'INVALID_QUERY');
       const hits = searchOperations(operations, args.query, limit);
       check(Array.isArray(hits) && hits.length <= limit, 'INVALID_UPSTREAM_SEARCH');
-      return { operations: hits.map(op => ({ ...op, enabled_in_manager_plus: receipt.enabled_execute.includes(op.operation), execution: op.operation === INVENTORY ? 'official_wordpress_inventory' : receipt.enabled_execute.includes(op.operation) ? 'official_wordpress_site_summary' : 'POLICY_NOT_IMPLEMENTED' })) };
+      return { operations: hits.map(op => ({ ...op, enabled_in_manager_plus: receipt.enabled_execute.includes(op.operation), execution: op.operation === INVENTORY ? 'official_wordpress_inventory' : Object.entries(receipt.reviewed_site_actions).find(([,policy])=>policy.operation===op.operation)?.[0] ? 'official_site_read' : receipt.enabled_execute.includes(op.operation) ? 'official_wordpress_site_summary' : 'POLICY_NOT_IMPLEMENTED', site_read_action:Object.entries(receipt.reviewed_site_actions).find(([,policy])=>policy.operation===op.operation)?.[0]??null })) };
+    }
+    if (name === 'official_site_read') {
+      plainArgs(args,['site','action']);
+      return invokeReviewedSiteRead({action:args.action,site:args.site,enabled:receipt.enabled_execute,resolveSite:exactSite,resolveInstallation:exactInstallation,run});
     }
     if (name === 'official_wordpress_site_summary') {
       check(summaryAvailable, 'SUMMARY_POLICY_NOT_AVAILABLE');
       plainArgs(args, ['site']);
       const target = await exactSite(args.site);
-      const installs = await run(INSTALLATIONS, { username: target.username, domain: target.site });
-      check(Array.isArray(installs) && installs.length === 1, 'INSTALLATION_NOT_FOUND_OR_AMBIGUOUS');
-      const installation = installs[0];
-      check(object(installation) && installation.domain === target.site && installation.username === target.username && installation.is_valid === true && idString(installation.id), 'INSTALLATION_SCOPE_MISMATCH');
-      const params = { username: target.username, software: installation.id };
+      const params = await exactInstallation(target);
       const core = await run(CORE_VERSION, params);
       check(object(core), 'INVALID_UPSTREAM_CORE');
       const plugins = packages(await run(PLUGINS, params));

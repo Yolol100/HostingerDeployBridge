@@ -1,0 +1,75 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {SITE_READS,reviewedSitePolicies,invokeReviewedSiteRead} from '../src/official-site-reads.mjs';
+import {createOfficialReadBridge} from '../src/official-engine.mjs';
+import {GateError} from '../src/security.mjs';
+const rows=Object.values(SITE_READS).map(p=>({
+ name:p.name,annotations:{readOnlyHint:true,destructiveHint:false},
+ inputSchema:{type:'object',required:p.scope==='site'?['username','domain']:['username','software'],properties:{username:{type:'string'},[p.scope==='site'?'domain':'software']:{type:'string'},...(p.params?{page:{type:'integer'},per_page:{type:'integer'}}:{})}}
+}));
+const enabled=rows.map(x=>x.name),site='fixture.example.test';
+const actor={scopes:new Set(['hosting:read'])};
+const installation={username:'synthetic',software:'wp-1'};
+const denied=(p,code)=>assert.rejects(p,e=>e instanceof GateError&&e.code===code);
+function setup(action,response,overrides={}){
+ const calls=[];
+ const run=async(op,args)=>{calls.push({op,args});return response;};
+ return {calls,invoke:()=>invokeReviewedSiteRead({action,site,enabled,resolveSite:async s=>({site:s,username:'synthetic'}),resolveInstallation:async()=>installation,run,...overrides})};
+}
+test('seven reviewed site policies require the exact upstream schema and read-only metadata',()=>{
+ assert.equal(reviewedSitePolicies(rows).length,7);
+ const changed=rows.map((x,i)=>i===0?{...x,inputSchema:{...x.inputSchema,required:['username','software','new_scope']}}:x);
+ assert.equal(reviewedSitePolicies(changed).length,6);
+ assert.equal(reviewedSitePolicies(rows.map(x=>({...x,hidden:true}))).length,0);
+ assert.equal(reviewedSitePolicies(rows.map(x=>({...x,annotations:{readOnlyHint:true,destructiveHint:true}}))).length,0);
+});
+test('cache and maintenance reads use only resolved installation identity',async()=>{
+ for(const [action,response,expected] of [
+  ['wordpress_litespeed_cache',{is_installed:true,is_active:false,token:'private'},{is_installed:true,is_active:false}],
+  ['wordpress_maintenance',{status:'disabled',secret:'private'},{status:'disabled'}],
+  ['wordpress_object_cache',{status:'inactive'},{status:'inactive'}],
+  ['wordpress_installations_list_core_updates',[{version:'7.1.0',type:'major',url:'https://private.invalid'}],{updates:[{version:'7.1.0',type:'major'}]}]
+ ]){
+  const f=setup(action,response);
+  assert.deepEqual((await f.invoke()).data,expected);
+  assert.deepEqual(f.calls,[{op:SITE_READS[action].name,args:installation}]);
+ }
+});
+test('PHP data is projected to selected configuration and drops internal paths',async()=>{
+ const f=setup('hosting_php_configuration',{php_version:'8.5',php_version_full:'8.5.1',php_versions:{supported:{'8.5':'PHP 8.5'}},options:{memory_limit:{value:'256M',type:'string',default:'128M',secret:'private'},include_path:{value:'/private'},'mail.force_extra_parameters':{value:'private'}},extensions:{curl:{state:'enabled',description:'private'}}});
+ const result=await f.invoke();
+ assert.equal(result.data.php_version,'8.5');assert.equal(result.data.options.memory_limit.value,'256M');
+ assert.equal(result.data.extensions.curl,'enabled');
+ assert.ok(!JSON.stringify(result).includes('/private')&&!JSON.stringify(result).includes('"secret"')&&!JSON.stringify(result).includes('force_extra_parameters'));
+ assert.deepEqual(f.calls[0].args,{username:'synthetic',domain:site});
+});
+test('redirect and git responses are explicitly summary-only and suppress arbitrary URLs',async()=>{
+ const r=setup('hosting_redirects_summary',{data:[{target:'https://private.invalid'}],meta:{current_page:1,total:3}});
+ const v=await r.invoke();assert.equal(v.coverage,'summary_only');assert.deepEqual(v.data,{total:3,returned:1,details_omitted:true});
+ assert.deepEqual(r.calls[0].args,{username:'synthetic',domain:site,page:1,per_page:100});
+ const g=setup('hosting_git_summary',[{url:'https://private.invalid'}]);assert.deepEqual((await g.invoke()).data,{total:1,details_omitted:true});
+});
+test('malformed responses, arbitrary methods, disabled policies and failed resolution are blocked',async()=>{
+ await denied(setup('wordpress_litespeed_cache',{is_installed:'yes',is_active:true}).invoke(),'INVALID_SITE_READ_RESPONSE');
+ await denied(setup('hosting_redirects_summary',{data:[{}],meta:{current_page:2,total:1}}).invoke(),'INVALID_SITE_READ_RESPONSE');
+ await denied(setup('hosting_php_configuration',{}).invoke(),'INVALID_PHP_CONFIGURATION');
+ await denied(setup('__proto__',{}).invoke(),'UNKNOWN_OR_DISABLED_OPERATION');
+ await denied(setup('hosting_git_summary',[],{enabled:[]}).invoke(),'SITE_READ_POLICY_NOT_AVAILABLE');
+ const f=setup('hosting_git_summary',[],{resolveSite:async()=>{throw new GateError('SITE_NOT_FOUND_OR_AMBIGUOUS')}});
+ await denied(f.invoke(),'SITE_NOT_FOUND_OR_AMBIGUOUS');assert.equal(f.calls.length,0);
+});
+test('bridge rejects supplied account/order and resolves exact site before dispatch',async()=>{
+ const inventory={name:'hosting_websites_list',annotations:{readOnlyHint:true,destructiveHint:false}};
+ const invokes=[];
+ const bridge=createOfficialReadBridge({operations:[inventory,...rows],orders:[1],searchOperations:()=>[],invoke:async(_,input)=>{
+  invokes.push(input);
+  const data=input.operation==='hosting_websites_list'?{data:[{domain:site,website_type:'wordpress',order_id:1,username:'synthetic',is_enabled:true}],meta:{total:1,current_page:1}}:[{}];
+  return {content:[{type:'text',text:JSON.stringify(data)}]};
+ }});
+ await denied(bridge('official_site_read',{site,action:'hosting_git_summary',username:'different'},actor),'INVALID_ARGUMENTS');
+ await denied(bridge('official_site_read',{site,action:'wordpress_maintenance'},actor),'SITE_READ_POLICY_NOT_AVAILABLE');
+ assert.equal(invokes.length,0);
+ const result=await bridge('official_site_read',{site,action:'hosting_git_summary'},actor);
+ assert.equal(result.data.total,1);
+ assert.equal(invokes[1].params.username,'synthetic');assert.equal(invokes[1].params.domain,site);
+});

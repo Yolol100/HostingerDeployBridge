@@ -27,8 +27,11 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
-          node-version: '22'
-      - run: npm ci --ignore-scripts --offline --no-audit --no-fund
+          node-version: '24'
+      # Fresh hosted runners do not have the pinned npm dependencies cached.
+      # Fetch lockfile-resolved packages only; lifecycle scripts stay disabled.
+      # The test suite remains fixture-only and receives no provider credentials.
+      - run: npm ci --ignore-scripts --no-audit --no-fund --fetch-retries=1 --fetch-timeout=20000
       - run: npm run build
       - run: node --check gateway/handler.mjs && node --check gateway/worker.mjs && node --check auth-extension/resource-policy.mjs
       - run: npm test

@@ -15,6 +15,9 @@ existing deployment until all acceptance criteria are independently met.
   not claim live execution.
 - The executable candidate policies cover WordPress inventory and exact-site
   summaries (installation identity, core version, installed plugins/themes).
+  Seven additional reviewed actions cover core updates, LiteSpeed, maintenance,
+  object cache, selected PHP configuration, and summaries of redirects and Git.
+  Summary-only outputs are explicitly labeled. This is not full function parity.
   All other operations remain denied until explicit authorization, validation
   and response handling are implemented. Generic writes are not exposed.
 
