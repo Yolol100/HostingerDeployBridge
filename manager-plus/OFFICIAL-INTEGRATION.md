@@ -183,3 +183,26 @@ The injected adapter must actually maintain environmental exclusion across
 replicas and other writers; a process-local mutex, status probe, or boolean
 configuration flag cannot prove this. The entrypoint remains preflight-only.
 No live worker or deployment was provisioned by this candidate.
+
+## Provider-native file upload research (December 2026)
+Hostinger's Cloud/Web File Manager supports edit, upload, rename, move, delete
+and selected-file restore. These hPanel features are not proof of a public
+automation API. The pinned official SDK documents POST /api/hosting/v1/files/upload-urls
+and a website-relative HTTPS TUS upload. Its upload credential operation is
+hidden in the pinned MCP catalog; it must never be exposed as a general tool.
+The new native-file-upload.mjs component implements the documented private
+credential exchange and POST/PATCH transfer with exact-host allowlisting,
+target binding, held-lease assertions, required durable original backup for
+replacement, expected offset, and exact independent readback. No redirects,
+raw credential output, automatic mutation retries or caller-selected endpoints.
+The transport is deliberately not registered or enabled in the MCP runtime.
+It requires a separately reviewed real authorization/lease/backup/readback
+adapter; test fixtures do not establish live capability. No public Cloud/Web
+single-file move/delete or historical selected-file restore API was identified
+in the pinned catalog. Do not invent or reverse-engineer private hPanel routes.
+The official file-content read is line-oriented, not automatically an exact
+binary backup. Existing worker-based file plans remain unchanged.
+Sources:
+https://www.hostinger.com/support/4548688-basic-actions-in-the-file-manager-in-hostinger/
+https://www.hostinger.com/support/4283700-how-to-restore-backups-at-hostinger/
+https://github.com/hostinger/api-mcp-server/blob/v6.10.0/src/core/tools/all.ts
