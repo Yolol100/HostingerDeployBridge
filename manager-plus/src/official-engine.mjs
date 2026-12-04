@@ -109,6 +109,19 @@ export function createOfficialReadBridge({ operations, searchOperations, invoke,
       plainArgs(args, []);
       return structuredClone(receipt);
     }
+    if (name === 'official_catalog_coverage') {
+      plainArgs(args, ['offset','limit']);
+      const offset=args.offset??0,limit=args.limit??50;
+      check(Number.isSafeInteger(offset)&&offset>=0&&offset<=receipt.visible&&Number.isSafeInteger(limit)&&limit>=1&&limit<=100,'INVALID_COVERAGE_PAGE');
+      const rows=operations.filter(op=>!op.hidden&&!op.internal).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0);
+      const page=rows.slice(offset,offset+limit).map(op=>({
+        operation:op.name,group:op.topic??op.group??'unknown',read_only:readMetadata(op),
+        destructive:op.annotations?.destructiveHint===true,
+        candidate_status:receipt.enabled_execute.includes(op.name)?'CANDIDATE_POLICY_AVAILABLE':'POLICY_NOT_IMPLEMENTED',
+        live_execution_verified:false
+      }));
+      return {version:OFFICIAL_VERSION,total:rows.length,offset,limit,next_offset:offset+page.length<rows.length?offset+page.length:null,operations:page};
+    }
     if (name === 'official_search') {
       plainArgs(args, ['query','limit']);
       const limit = args.limit ?? 5;

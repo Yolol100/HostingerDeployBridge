@@ -1,36 +1,59 @@
-# Official Hostinger MCP integration - gated candidate
+# Manager Plus - integrated development candidate
 
-This draft preserves the existing OAuth issuer, storage policy, and thirteen original tools. It is not a release or production deployment.
+This draft is not a production release. Keep the current working connector and
+existing deployment until all acceptance criteria are independently met.
 
-## Upstream
-- Official repository: https://github.com/hostinger/api-mcp-server
-- Pin: v6.10.0, MIT; verify the published npm tarball and integrity before installing.
-- Official documentation recommends Node.js 24+. Keep the current Node.js 22 deployment unchanged until a separate runtime candidate passes.
-- Use the official CLI over private stdio, with a separately authorized Hostinger API token provided only in the child environment. No shell, shared ChatGPT tokens, public upstream listener, or interactive provider login on the server.
-- External Hostinger OAuth client registration is not generally supported; see https://github.com/hostinger/api-mcp-server/issues/53. The existing Manager Plus OAuth resource remains separate.
+## Official engine
+- `@hostinger/mcp` is pinned to 6.10.0 with its resolved npm lockfile.
+- Official upstream: https://github.com/hostinger/api-mcp-server
+- The optional bridge requires Node.js 24+ and its own authorized provider API
+  token. Do not transfer credentials from another ChatGPT connection.
+- The existing Manager Plus OAuth issuer and staging policy stay intact.
+- `official_catalog_audit`, `official_catalog_coverage` and `official_search`
+  expose metadata for the visible upstream operation catalog. Coverage entries
+  distinguish implemented candidate policies from missing policies. They do
+  not claim live execution.
+- The executable candidate policies cover WordPress inventory and exact-site
+  summaries (installation identity, core version, installed plugins/themes).
+  All other operations remain denied until explicit authorization, validation
+  and response handling are implemented. Generic writes are not exposed.
 
-## Activation and rollback
-1. In a separate development build with network access, install the exact official package with npm install --save-exact @hostinger/mcp@6.10.0. Review the resulting lockfile, provenance, license, runtime compatibility and dependency changes. The package has not been installed in this draft.
-2. Use Node.js 24 or newer and the existing approved hosting orders. Keep HMP_OFFICIAL_READ_ENABLED unset until the complete test suite and real upstream handshake pass.
-3. Enable HMP_OFFICIAL_READ_ENABLED=true only in the direct hostinger-oauth mode. The existing signed gateway cannot activate it.
-4. Refresh the existing custom MCP app and verify that its own authenticated tools are callable. Check catalog, search and WordPress inventory against the official provider. Use no customer data in public evidence.
-5. Disable the opt-in and redeploy the last approved build for rollback. Do not remove the working official connector.
+## Production file-storage candidate
+The separate ProductionStorage policy is explicitly opt-in. It verifies the
+exact provider site, account, order, root, allowed paths, local ownership and
+private state. It requires a verified exclusive filesystem lease before any
+real deployment. Setting a boolean is not evidence of that lease or access.
 
-## Acceptance matrix (not completed)
-| Requirement | Candidate status |
-|---|---|
-| All visible upstream operations and schemas | Catalog metadata/search available after package install; operation-by-operation parity not verified |
-| Official engine execution | WordPress inventory only, policy-tested; actual package handshake/provider execution pending |
-| Provider account authorization | Existing approved order list; separate API token required |
-| Complete WordPress inventory | Pagination and cross-order filtering tested with fixtures |
-| Production uploads/edits/deletes/renames/moves/mkdir/rmdir | Not implemented by this change |
-| Per-file backups, readback, rollback | Existing staging storage unchanged; production service not verified |
-| Secure HTTPS file services | Pending verified per-hosting-user runtime access, exact site policy and production authorization |
-| Live concept site canary | Pending explicit target and verified recoverability; use disposable non-executable file only, no overwrite of existing content |
-| All seven hosting environments | Not verified |
-| No required Cloudflare/local computer/FTP/SFTP or extra fees | Design goal; provider/runtime/quota checks pending |
-| Retire separate official connector | Only after parity, authenticated runtime, regression, production canary and recovery evidence |
+The local storage implementation includes existing create/replace and
+attachment support, prepared deletion, no-overwrite rename/move, and
+empty-directory create/removal. Each operation uses a private durable plan
+bound to the principal, exact target and digest. Recoverable file bytes and
+permissions are verified before and after operations. A two-path move is not
+an atomic filesystem transaction: interruption retains the recovery journal
+and site lock. Directories are removed only if empty; recursive removal is not
+supported. Existing staging policies do not acquire new privileges.
 
-Do not expose generic execute/multi-execute before reviewing official operation schemas, sensitive response handling, target isolation, real approvals for mutations, paid and destructive operations, and local path-based deploy restrictions. Every new upstream operation must fail closed until its policy is reviewed. The catalog receipt measures remaining gaps rather than treating discoverability as execution.
+The production storage is deliberately not yet registered as a remote MCP
+tool and is not deployed. Existing OAuth scopes must not silently authorize
+production writes. A per-hosting-user HTTPS service, dedicated production
+authorization, cross-account scope isolation and real provider permissions
+must be proven before a live canary. Do not use FTP/SFTP as a hidden fallback.
 
-The separate WordPress Connector, customer websites, live deployment, account subscriptions, provider credentials and existing staging protections are not changed by this draft.
+## Release acceptance
+1. Clean dependency install, build and complete Linux regression suite.
+2. Reconcile every visible upstream operation against a reviewed policy, and
+   verify upstream MCP protocol and real provider execution separately.
+3. Verify the current custom MCP app can authenticate and invoke its own tools.
+4. Prove the production service's filesystem access, isolation and durable
+   state for each authorized hosting environment.
+5. Run an exact approved disposable-file live canary with readback and
+   restoration before expanding to other sites.
+6. Test performance, security, rollback and cost constraints; complete
+   remaining file/archive capabilities and official operation policies.
+7. Publish only after the full acceptance gate. Do not retire the official
+   connector or change existing customer websites during development.
+
+Use `npm ci --ignore-scripts`, `npm run build` and `npm test` for the
+candidate's controlled test environment. Fixture tests and package metadata
+are not proof of production access. Keep all secrets and customer-specific
+runtime evidence out of the repository.

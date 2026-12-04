@@ -36,6 +36,7 @@ export const TOOLS=[
 // Do not advertise this opt-in candidate in the default or signed read-only gateway.
 export const OFFICIAL_TOOLS=[
  tool('official_catalog_audit','Audit official Hostinger MCP coverage','Report pinned upstream catalog and remaining execution gaps; metadata only.',object({},[])),
+ tool('official_catalog_coverage','Enumerate official Hostinger operation coverage','Page through every visible official operation and distinguish candidate policy coverage from unimplemented and unverified execution.',object({offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:100}},[])),
  tool('official_search','Search official Hostinger MCP operations','Search official catalog, including operations not enabled for execution in Manager Plus.',object({query:str,limit:{type:'integer',minimum:1,maximum:20}},['query'])),
  tool('official_wordpress_inventory','Read approved WordPress inventory using official MCP','Read all pages from configured authorized orders, WordPress only. Does not modify websites.',object({},[])),
  tool('official_wordpress_site_summary','Read approved WordPress installation','Resolve exact site and installation from approved provider orders. Return only core version, installed plugins and themes, statuses and vulnerability counts. No credentials, no writes.',object({site}))
