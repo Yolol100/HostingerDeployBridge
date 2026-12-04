@@ -14,13 +14,13 @@ export function productionPolicies(rows){
   need(Array.isArray(rows)&&rows.length<=1000,'INVALID_PRODUCTION_POLICY');
   const out=new Map();
   for(const row of rows){
-    obj(row,['site','parent','root','parentRoot','account','order','prefixes','allowCreate','allowDelete','exclusiveFilesystemLease'],['allowMove']);
+    obj(row,['site','parent','root','parentRoot','account','order','prefixes','allowCreate','allowDelete','exclusiveFilesystemLease'],['allowMove','allowDirectories']);
     domain(row.site);domain(row.parent);providerRoot(row.root);providerRoot(row.parentRoot);
     need(!out.has(row.site)&&typeof row.account==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(row.account)&&Number.isSafeInteger(row.order)&&row.order>0,'INVALID_PRODUCTION_TARGET');
     need(row.site===row.parent?row.root===row.parentRoot:row.site.endsWith('.'+row.parent)&&row.root!==row.parentRoot&&within(row.parentRoot,row.root),'INVALID_PRODUCTION_MAPPING');
-    need(Array.isArray(row.prefixes)&&row.prefixes.length>=1&&row.prefixes.length<=100&&typeof row.allowCreate==='boolean'&&typeof row.allowDelete==='boolean'&&(row.allowMove===undefined||typeof row.allowMove==='boolean')&&row.exclusiveFilesystemLease===true,'INVALID_PRODUCTION_POLICY');
+    need(Array.isArray(row.prefixes)&&row.prefixes.length>=1&&row.prefixes.length<=100&&typeof row.allowCreate==='boolean'&&typeof row.allowDelete==='boolean'&&(row.allowMove===undefined||typeof row.allowMove==='boolean')&&(row.allowDirectories===undefined||typeof row.allowDirectories==='boolean')&&row.exclusiveFilesystemLease===true,'INVALID_PRODUCTION_POLICY');
     row.prefixes.forEach(v=>relative(v));
-    out.set(row.site,Object.freeze({...row,environment:'production',allowMove:row.allowMove===true,allowCache:false,prefixes:Object.freeze([...new Set(row.prefixes)].sort())}));
+    out.set(row.site,Object.freeze({...row,environment:'production',allowMove:row.allowMove===true,allowDirectories:row.allowDirectories===true,allowCache:false,prefixes:Object.freeze([...new Set(row.prefixes)].sort())}));
   }
   return out;
 }

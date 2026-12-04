@@ -9,12 +9,12 @@ import {ProductionStorage,productionPolicies} from '../src/production-storage.mj
 
 const SITE='production.example.test',REL='assets/test.txt',SUB='synthetic-owner';
 const bytes=Buffer.from('private fixture baseline\r\n');
-async function fixture(t,{liveEnabled=true,allowDelete=true,allowCreate=true,allowMove=true}={}){
+async function fixture(t,{liveEnabled=true,allowDelete=true,allowCreate=true,allowMove=true,allowDirectories=true}={}){
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'hmp-production-fixture-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
   const root=path.join(dir,'public_html'),stateDir=path.join(dir,'private-state');
   await fs.mkdir(path.join(root,'assets'),{recursive:true,mode:0o755});await fs.mkdir(stateDir,{mode:0o700});
   const full=path.join(root,REL);await fs.writeFile(full,bytes,{mode:0o640});
-  const row={site:SITE,parent:SITE,root,parentRoot:root,account:'synthetic',order:1,prefixes:['assets'],allowCreate,allowDelete,allowMove,exclusiveFilesystemLease:true};
+  const row={site:SITE,parent:SITE,root,parentRoot:root,account:'synthetic',order:1,prefixes:['assets'],allowCreate,allowDelete,allowMove,allowDirectories,exclusiveFilesystemLease:true};
   const policies=productionPolicies([row]);
   let record={domain:SITE,parent:SITE,root,parentRoot:root,relativeRoot:'',type:'wordpress',account:'synthetic',order:1};
   const provider={resolve:async()=>({...record})};
@@ -111,4 +111,43 @@ test('interrupted two-path operation retains the journal and release lock',async
   await rejects(f.storage.apply(SUB,f.args(p)),'RECOVERY_REQUIRED_DO_NOT_RETRY');
   assert.equal((await f.storage.status(SUB,f.args(p))).status,'recovery_required');
   await rejects(f.storage.apply(SUB,f.args(p)),'SITE_RELEASE_LOCKED_RECONCILE_WITH_OPERATOR');
+});
+
+test('create a directory and rollback only the exact newly created empty directory',async t=>{
+  const f=await fixture(t),rel='assets/new-folder',full=path.join(f.root,rel);
+  const p=await f.storage.prepareDirectory(SUB,{site:SITE,path:rel,operation:'mkdir',expected_sha256:null});
+  await assert.rejects(fs.stat(full),{code:'ENOENT'});
+  assert.equal((await f.storage.applyDirectory(SUB,f.args(p))).status,'DIRECTORY_CREATED_VERIFIED');
+  assert.equal((await f.storage.inspectDirectory(SITE,rel)).empty,true);
+  assert.equal((await f.storage.rollbackDirectory(SUB,f.args(p))).status,'ROLLED_BACK_VERIFIED');
+  await assert.rejects(fs.stat(full),{code:'ENOENT'});
+});
+test('remove and restore only an explicitly approved empty directory with its original mode',async t=>{
+  const f=await fixture(t),rel='assets/empty-folder',full=path.join(f.root,rel);
+  await fs.mkdir(full,{mode:0o750});const b=await f.storage.inspectDirectory(SITE,rel);
+  const p=await f.storage.prepareDirectory(SUB,{site:SITE,path:rel,operation:'rmdir',expected_sha256:b.baseline_sha256});
+  assert.equal((await f.storage.applyDirectory(SUB,f.args(p))).status,'EMPTY_DIRECTORY_REMOVED_VERIFIED');
+  await assert.rejects(fs.stat(full),{code:'ENOENT'});
+  assert.equal((await f.storage.rollbackDirectory(SUB,f.args(p))).status,'ROLLED_BACK_VERIFIED');
+  assert.equal((await fs.stat(full)).mode&0o777,0o750);
+});
+test('directory removal refuses nonempty directories, scope roots, and changes after preparation',async t=>{
+  const f=await fixture(t),rel='assets/folder',full=path.join(f.root,rel);await fs.mkdir(full);
+  const b=await f.storage.inspectDirectory(SITE,rel);
+  const p=await f.storage.prepareDirectory(SUB,{site:SITE,path:rel,operation:'rmdir',expected_sha256:b.baseline_sha256});
+  await fs.writeFile(path.join(full,'new.txt'),'concurrent content');
+  await rejects(f.storage.applyDirectory(SUB,f.args(p)),'DIRECTORY_BASELINE_CHANGED');
+  const c=await f.storage.inspectDirectory(SITE,rel);
+  await rejects(f.storage.prepareDirectory(SUB,{site:SITE,path:rel,operation:'rmdir',expected_sha256:c.baseline_sha256}),'DIRECTORY_NONEMPTY_OR_BASELINE_CHANGED');
+  await rejects(f.storage.inspectDirectory(SITE,'assets'),'DIRECTORY_NOT_AUTHORIZED');
+  assert.equal(await fs.readFile(path.join(full,'new.txt'),'utf8'),'concurrent content');
+});
+test('directory rollback never removes subsequently added files and policy remains explicit',async t=>{
+  const f=await fixture(t),rel='assets/folder',full=path.join(f.root,rel);
+  const p=await f.storage.prepareDirectory(SUB,{site:SITE,path:rel,operation:'mkdir',expected_sha256:null});
+  await f.storage.applyDirectory(SUB,f.args(p));await fs.writeFile(path.join(full,'later.txt'),'keep');
+  await rejects(f.storage.rollbackDirectory(SUB,f.args(p)),'ROLLBACK_CONFLICT');
+  assert.equal(await fs.readFile(path.join(full,'later.txt'),'utf8'),'keep');
+  const g=await fixture(t,{allowDirectories:false});
+  await rejects(g.storage.inspectDirectory(SITE,rel),'DIRECTORY_NOT_AUTHORIZED');
 });
