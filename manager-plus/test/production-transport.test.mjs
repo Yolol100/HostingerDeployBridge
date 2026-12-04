@@ -26,18 +26,29 @@ function approve(action,plan){
  const p=Buffer.from(JSON.stringify({iss:APPROVER,aud:AUD,sub:SUB,scope:'hosting:production:approve',action,...plan,iat:now,exp:now+60,jti:randomUUID()})).toString('base64url');
  return h+'.'+p+'.'+sign('RSA-SHA256',Buffer.from(h+'.'+p),approvalSigning.privateKey).toString('base64url');
 }
-async function fixture(t){
+async function fixture(t,{native=false,durability=true,wrongOffset=false,wrongMode=false,loseAtPatch=false}={}){
  const temp=await fs.mkdtemp(path.join(os.tmpdir(),'hmp-worker-fixture-'));t.after(()=>fs.rm(temp,{recursive:true,force:true}));
  const root=path.join(temp,'public_html'),stateDir=path.join(temp,'private-state');
  await fs.mkdir(path.join(root,'assets'),{recursive:true,mode:0o755});await fs.mkdir(stateDir,{mode:0o700});
  const file=path.join(root,REL);await fs.writeFile(file,initial,{mode:0o640});
  const record={domain:SITE,parent:SITE,root,parentRoot:root,relativeRoot:'',type:'wordpress',account:'fixture',order:1,excludedRoots:[]};
- const storage=new ProductionStorage({provider:{resolve:async()=>record},policies:productionPolicies([{site:SITE,parent:SITE,root,parentRoot:root,account:'fixture',order:1,prefixes:['assets'],allowCreate:true,allowDelete:true,allowMove:true,allowDirectories:true,exclusiveFilesystemLease:true}]),stateDir,enabled:true,liveEnabled:true});
+ const nativeCalls=[];let fixtureLeaseHeld=false;
+ const nativeUpload=native?{token:'synthetic-provider-token',allowedHosts:['uploads.example.test'],verifyDurableState:async(claim,digest)=>{
+   assert.equal(fixtureLeaseHeld,true);assert.equal(claim.site,SITE);
+   return durability?{claim_sha256:digest,plan_persistence_verified:true,replay_storage_verified:true,backup_sha256:claim.backup_sha256,backup_persistence_verified:true}:false;
+ },requestCredentials:async(_url,opts)=>{assert.equal(fixtureLeaseHeld,true);nativeCalls.push('credentials');assert.deepEqual(JSON.parse(opts.body),{username:'fixture',domain:SITE});return {url:'https://uploads.example.test/upload',auth_key:'test-auth',rest_auth_key:'test-rest'}},request:async(url,opts)=>{
+   assert.equal(fixtureLeaseHeld,true);assert.equal(url,'https://uploads.example.test/upload/'+REL+'?override=true');nativeCalls.push(opts.method);
+   if(opts.method==='PATCH'){
+     await fs.writeFile(file,opts.body,{mode:0o644});if(wrongMode)await fs.chmod(file,0o666);if(loseAtPatch)fixtureLeaseHeld=false;
+     return {body:Buffer.alloc(0),uploadOffset:wrongOffset?'0':String(opts.body.length)};
+   }
+   return Buffer.alloc(0);
+ }}:undefined;
+ const storage=new ProductionStorage({provider:{resolve:async()=>record},policies:productionPolicies([{site:SITE,parent:SITE,root,parentRoot:root,account:'fixture',order:1,prefixes:['assets'],allowCreate:true,allowDelete:true,allowMove:true,allowDirectories:true,exclusiveFilesystemLease:true}]),stateDir,enabled:true,liveEnabled:true,nativeUpload});
  const useApproval=createDurableApprovalLedger({storage,now:()=>now});
  const useTransport=createDurableApprovalLedger({storage,namespace:'transport',now:()=>now});
  const auth=createProductionWorkerVerifier({issuer:ISSUER,audience:AUD,publicJwk,kid:'transport',allowedSites:[{site:SITE,subjects:[SUB]}],consume:useTransport,now:()=>now});
  const approval=createProductionApprovalVerifier({issuer:APPROVER,audience:AUD,publicJwk:approvalSigning.publicKey.export({format:'jwk'}),kid:'approval',consume:useApproval,now:()=>now});
- let fixtureLeaseHeld=false;
  const dispatch=createProductionDispatcher({storage,authorizeApproval:approval,acquireExclusiveLease:async target=>{
    // Only the disposable isolated fixture is controlled by this lease.
    assert.equal(fixtureLeaseHeld,false);
@@ -63,7 +74,7 @@ async function fixture(t){
  }
  const config={issuer:ISSUER,privateJwk,kid:'transport',routes:[{site:SITE,endpoint:AUD,subjects:[SUB]}],now:()=>now};
  const client=createProductionTransport({...config,request:send});
- return {client,calls,auth,approval,send,file,storage,config,stateDir};
+ return {client,calls,auth,approval,send,file,storage,config,stateDir,nativeCalls};
 }
 test('real worker HTTP boundary runs signed preflight, deletion, readback and rollback with separate approval and transport ledgers',async t=>{
  const f=await fixture(t);
@@ -109,4 +120,54 @@ test('transport receipt is not accepted as independent owner approval',async t=>
  const transportReceipt=f.calls[0].opts.headers.Authorization.slice(7);
  await assert.rejects(f.client('production_apply_file_plan',{...planArgs(p),receipt:transportReceipt},actor),GateError);
  assert.deepEqual(await fs.readFile(f.file),initial);
+});
+
+test('signed approved native upload plan uses durable backup and held lease; separate rollback restores original bytes and mode',async t=>{
+ const f=await fixture(t,{native:true});
+ const replacement='new exact content',p=await f.client('production_prepare_text',{site:SITE,path:REL,expected_sha256:sha(initial),text:replacement},actor);
+ assert.equal(p.transport,'hostinger_tus_https');assert.deepEqual(await fs.readFile(f.file),initial);
+ assert.deepEqual(await fs.readFile(path.join(f.stateDir,p.plan_id,'old.bin')),initial);
+ const args=planArgs(p),apply='production_apply_file_plan',rollback='production_rollback_file_plan';
+ const originalPlan=JSON.parse(await fs.readFile(path.join(f.stateDir,p.plan_id,'plan.json'),'utf8'));
+ assert.equal(originalPlan.transport,'hostinger_tus_https');
+ await denied(f.storage.apply(SUB,args),'NATIVE_UPLOAD_APPROVAL_CONTEXT_REQUIRED');
+ await assert.rejects(f.client(apply,{...args,receipt:'not-a-signed-approval'},actor),GateError);
+ assert.deepEqual(f.nativeCalls,[]);
+ const receipt=approve(apply,args),done=await f.client(apply,{...args,receipt},actor);
+ assert.equal(done.status,'APPLIED_BYTES_AND_MODE_VERIFIED');assert.equal(done.transport,'hostinger_tus_https');
+ assert.deepEqual(f.nativeCalls,['credentials','POST','PATCH']);assert.equal(await fs.readFile(f.file,'utf8'),replacement);
+ await denied(f.client(apply,{...args,receipt},actor),'PRODUCTION_APPROVAL_REPLAY_OR_STORAGE_FAILURE');
+ assert.equal((await f.client(rollback,{...args,receipt:approve(rollback,args)},actor)).status,'ROLLED_BACK_VERIFIED');
+ assert.deepEqual(await fs.readFile(f.file),initial);assert.equal((await fs.stat(f.file)).mode&0o777,0o640);
+ assert.equal((await f.client('production_file_plan_status',args,actor)).status,'rolled_back');
+});
+test('native plans cannot silently downgrade to local apply; missing durability leaves plan prepared',async t=>{
+ const f=await fixture(t,{native:true,durability:false});
+ const p=await f.client('production_prepare_text',{site:SITE,path:REL,expected_sha256:sha(initial),text:'replacement'},actor),args=planArgs(p),action='production_apply_file_plan';
+ await denied(f.client(action,{...args,receipt:approve(action,args)},actor),'NATIVE_UPLOAD_DURABILITY_NOT_VERIFIED');
+ assert.equal((await f.client('production_file_plan_status',args,actor)).status,'prepared');assert.deepEqual(f.nativeCalls,[]);
+ f.storage.nativeUpload=undefined;
+ await denied(f.client(action,{...args,receipt:approve(action,args)},actor),'NATIVE_UPLOAD_NOT_CONFIGURED');
+ assert.deepEqual(await fs.readFile(f.file),initial);assert.deepEqual(f.nativeCalls,[]);
+});
+test('native offset or mode mismatch retains recovery journal and refuses replay or fallback',async t=>{
+ for(const options of [{wrongOffset:true},{wrongMode:true}]){
+  const f=await fixture(t,{native:true,...options});
+  const p=await f.client('production_prepare_text',{site:SITE,path:REL,expected_sha256:sha(initial),text:'new bytes'},actor),args=planArgs(p),action='production_apply_file_plan';
+  await denied(f.client(action,{...args,receipt:approve(action,args)},actor),'RECOVERY_REQUIRED_DO_NOT_RETRY');
+  assert.deepEqual(f.nativeCalls,['credentials','POST','PATCH']);
+  assert.equal((await f.client('production_file_plan_status',args,actor)).status,'recovery_required');
+  await denied(f.client(action,{...args,receipt:approve(action,args)},actor),'SITE_RELEASE_LOCKED_RECONCILE_WITH_OPERATOR');
+  assert.deepEqual(f.nativeCalls,['credentials','POST','PATCH']);
+  assert.deepEqual(await fs.readFile(path.join(f.stateDir,p.plan_id,'old.bin')),initial);
+ }
+});
+test('native mode still routes delete and move through existing local plans and never calls upload credentials',async t=>{
+ const f=await fixture(t,{native:true});
+ const p=await f.client('production_prepare_delete',{site:SITE,path:REL,expected_sha256:sha(initial)},actor);
+ assert.equal(p.transport,'local_atomic');
+ const args=planArgs(p),action='production_apply_file_plan',rollback='production_rollback_file_plan';
+ assert.equal((await f.client(action,{...args,receipt:approve(action,args)},actor)).status,'REMOVED_ABSENCE_VERIFIED');
+ assert.equal((await f.client(rollback,{...args,receipt:approve(rollback,args)},actor)).status,'ROLLED_BACK_VERIFIED');
+ assert.deepEqual(f.nativeCalls,[]);assert.deepEqual(await fs.readFile(f.file),initial);
 });

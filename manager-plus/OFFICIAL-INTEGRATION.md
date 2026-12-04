@@ -206,3 +206,22 @@ Sources:
 https://www.hostinger.com/support/4548688-basic-actions-in-the-file-manager-in-hostinger/
 https://www.hostinger.com/support/4283700-how-to-restore-backups-at-hostinger/
 https://github.com/hostinger/api-mcp-server/blob/v6.10.0/src/core/tools/all.ts
+
+### Native upload plan integration
+The trusted production-worker configuration may inject a native upload
+adapter only in mutation mode with the separate approval verifier and
+environmental lease adapter. There is no environment-only switch or MCP
+tool for the raw credential exchange. New nonempty create/replace plans
+bind hostinger_tus_https in their signed plan digest. Existing local
+plans stay local, and a native plan cannot fall back to local apply if
+the adapter is absent. Before the journal enters applying, the worker
+revalidates the original plan/backup and requires an exact-plan-bound
+durability receipt from a trusted deployment adapter. The outer lease
+remains held through upload, independent exact-byte/mode/owner readback
+and journal sync; the inner transport only borrows that lease.
+An offset, mode, or ownership mismatch requires operator reconciliation.
+Delete/move and approved rollback retain the existing local-storage path.
+The adapter is exercised with signed loopback HTTP, synthetic TUS
+responses and actual disposable filesystem fixtures. This is not live
+Hostinger upload, persistence, OAuth, or exclusive-writer evidence. The
+standard worker entrypoint does not inject the trusted adapters.

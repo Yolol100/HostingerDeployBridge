@@ -142,6 +142,7 @@ export function createProductionDispatcher({storage,authorizeApproval,verifyRunt
         await held();
         markStarted();
         // Await storage, including recovery/journal handling, before release.
+        if(action==='production_apply_file_plan'&&typeof storage.applyApprovedFilePlan==='function')return await storage.applyApprovedFilePlan(subject,payload,held);
         return await storage[MUTATION_ACTIONS[action]](subject,payload);
       });
     }

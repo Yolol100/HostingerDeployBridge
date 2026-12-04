@@ -97,6 +97,14 @@ export class ScopedStorage {
     obj(args,['site','path','expected_sha256']);need(typeof args.expected_sha256==='string'&&HASH.test(args.expected_sha256),'INVALID_DELETE_BASELINE');
     return this.prepare(subject,args.site,args.path,'delete',null,args.expected_sha256);
   }
+  filePlanTransport(){return 'local_atomic';}
+  validateFilePlanTransport(plan){
+    need((plan.transport??'local_atomic')==='local_atomic','INVALID_FILE_PLAN_TRANSPORT');
+  }
+  async filePlanWriter(x,_authorization){
+    this.validateFilePlanTransport(x.plan);
+    return ()=>this.put(x.sc,x.plan.path,x.next,x.plan.before,x.plan.after);
+  }
   async prepare(subject,site,rel,operation,data,expected=null){
     const deleting=operation==='delete';
     need(typeof subject==='string'&&subject.length>0&&(deleting?data===null&&typeof expected==='string'&&HASH.test(expected):Buffer.isBuffer(data)&&data.length<=LIMIT&&['replace','create'].includes(operation)),'INVALID_PLAN_PAYLOAD');
@@ -109,12 +117,12 @@ export class ScopedStorage {
     const after=deleting?null:sha(data);if(!deleting)need(old.meta?.sha256!==after,'NO_CHANGE');
     const count=(await fs.readdir(this.stateDir)).filter(n=>UUID.test(n)).length;need(count<MAX_PLANS,'PRIVATE_PLAN_STORAGE_LIMIT');
     const id=randomUUID(),dir=path.join(this.stateDir,id);await fs.mkdir(dir,{mode:0o700});
-    const plan={schema:1,id,subject:sha(subject),site,path:rel,operation,target:sc.identity,before:old.meta,after:deleting?null:{sha256:after,size:data.length,mode:old.meta?.mode??0o644,uid:uid(),gid:old.meta?.gid??old.parent.gid},created_at:this.now(),expires_at:this.now()+3600000};
+    const plan={schema:1,id,subject:sha(subject),site,path:rel,operation,transport:this.filePlanTransport(operation,data),target:sc.identity,before:old.meta,after:deleting?null:{sha256:after,size:data.length,mode:old.meta?.mode??0o644,uid:uid(),gid:old.meta?.gid??old.parent.gid},created_at:this.now(),expires_at:this.now()+3600000};
     if(!deleting)await writePrivate(path.join(dir,'new.bin'),data);if(old.data!==null)await writePrivate(path.join(dir,'old.bin'),old.data);
     const raw=bytes(plan);await writePrivate(path.join(dir,'plan.json'),raw);await writePrivate(path.join(dir,'state.json'),bytes({status:'prepared'}));await syncDir(dir);await syncDir(this.stateDir);
     if(!deleting)need(sha(await readPrivate(path.join(dir,'new.bin')))===after,'PAYLOAD_VERIFY_FAILED');
     if(old.data!==null)need(sha(await readPrivate(path.join(dir,'old.bin')))===old.meta.sha256,'BACKUP_VERIFY_FAILED');
-    return {status:'PLAN_PREPARED_NO_WEBSITE_WRITE',site,path:rel,operation,plan_id:id,approval_sha256:sha(raw),before_sha256:old.meta?.sha256??null,after_sha256:after,size_bytes:deleting?0:data.length,expires_at:plan.expires_at};
+    return {status:'PLAN_PREPARED_NO_WEBSITE_WRITE',site,path:rel,operation,transport:plan.transport,plan_id:id,approval_sha256:sha(raw),before_sha256:old.meta?.sha256??null,after_sha256:after,size_bytes:deleting?0:data.length,expires_at:plan.expires_at};
   }
   async prepareMove(subject,args){
     obj(args,['site','path','destination','expected_sha256']);
@@ -139,6 +147,7 @@ export class ScopedStorage {
     const raw=await readPrivate(path.join(dir,'plan.json'),64*1024);need(sha(raw)===args.approval_sha256,'EXACT_PLAN_APPROVAL_REQUIRED');
     const plan=JSON.parse(raw);need(plan.schema===1&&plan.id===args.plan_id&&plan.subject===sha(subject)&&plan.site===args.site&&plan.path===args.path&&['replace','create','delete','move'].includes(plan.operation),'PLAN_OWNER_OR_TARGET_MISMATCH');
     const sc=await this.scope(plan.site,plan.path);need(sc.identity===plan.target,'TARGET_CHANGED_AFTER_PLAN');
+    this.validateFilePlanTransport(plan);
     const deleting=plan.operation==='delete',moving=plan.operation==='move';
     if(deleting)need(sc.policy.allowDelete===true&&plan.before!==null&&plan.after===null,'DELETE_NOT_AUTHORIZED_OR_FILE_MISSING');
     if(moving){
@@ -177,13 +186,14 @@ export class ScopedStorage {
     need((await this.snapshot(sc,rel)).meta===null,'DELETE_READBACK_FAILED');
     return null;
   }
-  async apply(subject,args){
+  async apply(subject,args,authorization){
     const x=await this.load(subject,args);const {plan,sc,dir,next}=x;
     return this.lock(sc,async preserve=>{
       const state=await this.getState(dir);need(state.status==='prepared'&&this.now()<=plan.expires_at,'PLAN_NOT_PREPARED_OR_EXPIRED');
       const live=await this.scope(plan.site,plan.path);need(live.identity===sc.identity,'TARGET_CHANGED_AFTER_PLAN');
       const current=await this.snapshot(sc,plan.path);need(same(current.meta,plan.before),'BASELINE_CHANGED_AFTER_PLAN');
       if(plan.operation==='move')need((await this.snapshot(sc,plan.destination)).meta===null,'MOVE_DESTINATION_EXISTS');
+      const writeFile=['create','replace'].includes(plan.operation)?await this.filePlanWriter(x,authorization):null;
       await this.setState(dir,{status:'applying'});
       try{
         if(plan.operation==='move'){
@@ -194,8 +204,8 @@ export class ScopedStorage {
           return {status:'MOVED_BYTES_AND_MODE_VERIFIED',site:plan.site,path:plan.path,destination:plan.destination,sha256:applied.sha256,plan_id:plan.id};
         }
         const deleting=plan.operation==='delete';
-        const applied=deleting?await this.remove(sc,plan.path,plan.before):await this.put(sc,plan.path,next,plan.before,plan.after);
-        await this.setState(dir,{status:'applied',applied});return {status:deleting?'REMOVED_ABSENCE_VERIFIED':'APPLIED_BYTES_AND_MODE_VERIFIED',site:plan.site,path:plan.path,sha256:applied?.sha256??null,plan_id:plan.id};
+        const applied=deleting?await this.remove(sc,plan.path,plan.before):await writeFile();
+        await this.setState(dir,{status:'applied',applied});return {status:deleting?'REMOVED_ABSENCE_VERIFIED':'APPLIED_BYTES_AND_MODE_VERIFIED',site:plan.site,path:plan.path,sha256:applied?.sha256??null,plan_id:plan.id,...(plan.transport==='hostinger_tus_https'?{transport:plan.transport}: {})};
       }
       catch{preserve();await this.setState(dir,{status:'recovery_required'}).catch(()=>{});throw new GateError('RECOVERY_REQUIRED_DO_NOT_RETRY');}
     });

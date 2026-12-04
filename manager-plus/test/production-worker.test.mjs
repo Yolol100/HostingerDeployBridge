@@ -46,6 +46,7 @@ test('configured preflight worker uses real signed HTTP boundary and refuses all
   const u=new URL(raw);assert.equal(u.hostname,'developers.hostinger.com');assert.equal(u.pathname,'/api/hosting/v1/websites');assert.equal(u.searchParams.get('order_id'),String(ORDER));assert.equal(options.method,'GET');
   return {data:[row(SITE,root)],meta:{current_page:1,total:1}};
  };
+ assert.throws(()=>configureProductionWorker({env,providerRequest,nativeUpload:{verifyDurableState:async()=>true}}),/NATIVE_UPLOAD_TRUSTED_MUTATION_ADAPTER_REQUIRED/);
  let configured=configureProductionWorker({env,providerRequest,now:()=>now});
  let s=configured.server;s.listen(0,'127.0.0.1');await once(s,'listening');t.after(()=>new Promise(resolve=>s.close(resolve)));
  const request=async(url,opts)=>new Promise((resolve,reject)=>{

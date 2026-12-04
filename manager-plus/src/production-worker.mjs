@@ -15,13 +15,14 @@ function origin(raw){
  safeUrl(raw,[u.hostname],false);need(u.origin===raw,'INVALID_WORKER_ORIGIN');return u.origin;
 }
 const clock=()=>Math.floor(Date.now()/1000);
-export function configureProductionWorker({env=process.env,providerRequest,acquireExclusiveLease,now=clock}={}){
+export function configureProductionWorker({env=process.env,providerRequest,acquireExclusiveLease,nativeUpload,now=clock}={}){
  const mode=env.HMP_WORKER_MODE??'preflight';
  need(['preflight','mutations'].includes(mode),'INVALID_WORKER_MODE');
  // An environment flag cannot prove exclusivity. The deployed entrypoint
  // deliberately supports only preflight until a real lease mechanism is proven.
  need(mode!=='mutations'||typeof acquireExclusiveLease==='function','WORKER_EXCLUSIVE_LEASE_PROVIDER_REQUIRED');
  need(env.HMP_WORKER_DURABLE_STATE_CONFIRMED==='true','WORKER_DURABLE_STATE_REQUIRED');
+ need(nativeUpload===undefined||mode==='mutations'&&typeof nativeUpload?.verifyDurableState==='function','NATIVE_UPLOAD_TRUSTED_MUTATION_ADAPTER_REQUIRED');
  const publicUrl=origin(env.HMP_WORKER_PUBLIC_URL),manager=origin(env.HMP_WORKER_MANAGER_ORIGIN),audience=publicUrl+PRODUCTION_PATH;
  const policies=productionPolicies(parse(env,'HMP_WORKER_PRODUCTION_POLICIES',[]));
  const orders=[...new Set([...policies.values()].map(p=>p.order))];
@@ -32,7 +33,7 @@ export function configureProductionWorker({env=process.env,providerRequest,acqui
  const provider=new ProductionInventoryProvider({provider:new HostingerProvider({token:env.HMP_WORKER_HOSTINGER_API_TOKEN,orders,...(providerRequest?{request:providerRequest}:{})}),policies});
  const downloadHosts=parse(env,'HMP_WORKER_DOWNLOAD_HOSTS',[]);
  need(Array.isArray(downloadHosts)&&downloadHosts.length<=30&&downloadHosts.every(h=>domain(h)===h),'INVALID_DOWNLOAD_HOSTS');
- const storage=new ProductionStorage({provider,policies,stateDir:env.HMP_WORKER_PRIVATE_STATE_DIR,enabled:true,liveEnabled:true,downloadHosts});
+ const storage=new ProductionStorage({provider,policies,stateDir:env.HMP_WORKER_PRIVATE_STATE_DIR,enabled:true,liveEnabled:true,downloadHosts,...(nativeUpload===undefined?{}:{nativeUpload:{...nativeUpload,token:env.HMP_WORKER_HOSTINGER_API_TOKEN}})});
  const transportKey=parse(env,'HMP_WORKER_MANAGER_PUBLIC_JWK',null);
  const consume=createDurableApprovalLedger({storage,namespace:'transport',now});
  const authenticate=createProductionWorkerVerifier({issuer:manager+'/',audience,publicJwk:transportKey,kid:env.HMP_WORKER_MANAGER_KEY_ID,allowedSites,consume,now});
