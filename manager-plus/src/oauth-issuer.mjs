@@ -1,0 +1,159 @@
+import {createHash,createPrivateKey,createPublicKey,randomBytes,timingSafeEqual} from 'node:crypto';
+import mysql from 'mysql2/promise';
+import Provider from 'oidc-provider';
+import {MysqlOAuthAdapter,initializeOAuthStorage} from './mysql-oauth-adapter.mjs';
+
+const enc=s=>Buffer.from(s,'utf8');
+const b64url=b=>b.toString('base64url');
+const hash=s=>createHash('sha256').update(s).digest('hex');
+const now=()=>Math.floor(Date.now()/1000);
+const MAX_FORM=16*1024;
+const GITHUB_AUTHORIZE='https://github.com/login/oauth/authorize';
+const GITHUB_TOKEN='https://github.com/login/oauth/access_token';
+const GITHUB_USER='https://api.github.com/user';
+const CLIENT_ID='chatgpt-hostinger-manager-plus';
+const ALLOWED_SCOPES=new Set(['hosting:read','hosting:stage','offline_access']);
+
+function escapeHtml(value){return String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function page(title,body){return `<!doctype html><html lang="nl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><style>body{font:16px system-ui,sans-serif;background:#f3f5f7;color:#17212b;margin:0;padding:32px}.card{max-width:520px;margin:8vh auto;background:white;padding:28px;border-radius:14px;box-shadow:0 12px 40px #192a3818}h1{font-size:23px;margin-top:0}p,li{line-height:1.55}.button{display:inline-block;background:#111827;color:white;padding:12px 18px;border:0;border-radius:8px;font:inherit;text-decoration:none;cursor:pointer}.secondary{background:#e8edf2;color:#17212b;margin-left:8px}.muted{color:#5d6872;font-size:14px}</style></head><body><main class="card"><h1>${escapeHtml(title)}</h1>${body}</main></body></html>`;}
+function html(res,status,title,body){const value=page(title,body);res.writeHead(status,{'Content-Type':'text/html; charset=utf-8','Content-Length':Buffer.byteLength(value),'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; form-action 'self'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"});res.end(value);}
+function respondError(res,status,code){const value=JSON.stringify({error:code});res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Content-Length':Buffer.byteLength(value),'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(value);}
+async function readForm(req){let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>MAX_FORM)throw Error('FORM_TOO_LARGE');chunks.push(chunk);}return new URLSearchParams(Buffer.concat(chunks).toString('utf8'));}
+export function oauthConfig(env,publicUrl){
+ const allowed=JSON.parse(env.HMP_ALLOWED_GITHUB_IDS??'[]');
+ if(!Array.isArray(allowed)||allowed.length<1||allowed.length>20||allowed.some(v=>!(/^[0-9]{1,20}$/.test(String(v)))))throw Error('INVALID_GITHUB_ALLOWLIST');
+ if(!env.HMP_OAUTH_GITHUB_CLIENT_ID||!env.HMP_OAUTH_GITHUB_CLIENT_SECRET)throw Error('GITHUB_OAUTH_CONFIG_REQUIRED');
+ if(!env.HMP_OAUTH_COOKIE_KEY||Buffer.byteLength(env.HMP_OAUTH_COOKIE_KEY)<32)throw Error('OAUTH_COOKIE_KEY_REQUIRED');
+ let key;try{key=JSON.parse(env.HMP_OAUTH_SIGNING_PRIVATE_JWK);}catch{throw Error('OAUTH_SIGNING_KEY_REQUIRED');}
+ if(!key||key.kty!=='RSA'||!key.d||!key.n||!key.e)throw Error('INVALID_OAUTH_SIGNING_KEY');
+ const privateKey=createPrivateKey({key,format:'jwk'});if(privateKey.asymmetricKeyDetails?.modulusLength<2048)throw Error('WEAK_OAUTH_SIGNING_KEY');
+ const kid=String(key.kid??'hmp-2026-01');if(!/^[A-Za-z0-9_-]{1,64}$/.test(kid))throw Error('INVALID_OAUTH_KEY_ID');
+ const signing={...key,kid,alg:'RS256',use:'sig'};
+ const publicJwk={...createPublicKey(privateKey).export({format:'jwk'}),kid,alg:'RS256',use:'sig'};
+ const resource=new URL('/mcp',publicUrl).href;
+ return {allowedGithubIds:new Set(allowed.map(String)),clientId:env.HMP_OAUTH_GITHUB_CLIENT_ID,clientSecret:env.HMP_OAUTH_GITHUB_CLIENT_SECRET,cookieKey:env.HMP_OAUTH_COOKIE_KEY,githubCallback:new URL('/oauth/github/callback',publicUrl).href,issuer:publicUrl,resource,signing,publicJwk};
+}
+function createPool(env){
+ const host=env.DB_HOST==='localhost'?'127.0.0.1':env.DB_HOST;
+ if(!host||!env.DB_NAME||!env.DB_USER||!env.DB_PASSWORD)throw Error('OAUTH_DATABASE_REQUIRED');
+ return mysql.createPool({host,port:Number(env.DB_PORT??3306),database:env.DB_NAME,user:env.DB_USER,password:env.DB_PASSWORD,connectionLimit:5,waitForConnections:true,queueLimit:20,charset:'utf8mb4',enableKeepAlive:true,ssl:undefined});
+}
+function checkProviderRequest(details,resource){
+ const params=details?.params??{};
+ if(params.resource!==resource)throw Error('UNAPPROVED_RESOURCE');
+ const scopes=String(params.scope??'').split(/\s+/).filter(Boolean);
+ if(!scopes.includes('hosting:read')||scopes.some(s=>!ALLOWED_SCOPES.has(s)))throw Error('UNAPPROVED_SCOPE');
+ return scopes;
+}
+async function githubFetch(url,options,fetchFn){
+ const response=await fetchFn(url,{...options,redirect:'error',signal:AbortSignal.timeout(10000)});
+ if(!response.ok)throw Error('GITHUB_REQUEST_FAILED');
+ return response;
+}
+
+export async function createOAuthIssuer({env=process.env,publicUrl,providerFactory,poolFactory=createPool,fetchFn=fetch}={}){
+ const config=oauthConfig(env,publicUrl);
+ const pool=poolFactory(env);await initializeOAuthStorage(pool);
+ const Adapter=model=>new MysqlOAuthAdapter(pool,model);
+ const options={
+  adapter:Adapter,
+  jwks:{keys:[config.signing]},
+  cookies:{keys:[config.cookieKey]},
+  scopes:['hosting:read','hosting:stage','offline_access'],
+  ttl:{Interaction:600,Session:43200,Grant:2592000,AccessToken:3600,RefreshToken:2592000,AuthorizationCode:300},
+  claims:{openid:['sub']},
+  grantTypes:['authorization_code','refresh_token'],
+  responseTypes:['code'],
+  pkce:{required:()=>true,methods:['S256']},
+  interactions:{url:(_ctx,interaction)=>`/oauth/interaction/${encodeURIComponent(interaction.uid)}`},
+  findAccount:async(_ctx,sub)=>({accountId:String(sub),claims:async()=>({sub:String(sub)})}),
+  clients:[{client_id:CLIENT_ID,client_name:'ChatGPT Hostinger Manager',redirect_uris:['https://chatgpt.com/connector_platform_oauth_redirect'],response_types:['code'],grant_types:['authorization_code','refresh_token'],token_endpoint_auth_method:'none',scope:'hosting:read hosting:stage offline_access'}],
+  features:{
+   devInteractions:{enabled:false},
+   registration:{enabled:false},
+   revocation:{enabled:true},
+   resourceIndicators:{enabled:true,defaultResource:async(_ctx,_client,oneOf)=>oneOf?.length===1?oneOf[0]:undefined,getResourceServerInfo:async(_ctx,indicator)=>{
+    if(indicator!==config.resource)throw new Error('UNAPPROVED_RESOURCE');
+    return {scope:'hosting:read hosting:stage',audience:config.resource,accessTokenTTL:3600,accessTokenFormat:'jwt',jwt:{sign:{alg:'RS256'}}};
+   }},
+  },
+  issueRefreshToken:async(_ctx,client,source)=>client.grantTypeAllowed('refresh_token')&&source.scopes.has('offline_access')&&source.resourceIndicators.has(config.resource),
+  routes:{authorization:'/authorize',token:'/token',jwks:'/jwks',registration:'/register',revocation:'/revoke'},
+ };
+ const provider=providerFactory?providerFactory(config,options):new Provider(config.issuer,options);
+ provider.proxy=true;
+ const oidcCallback=provider.callback();
+ async function finishLogin(req,res,uid,accountId){
+  const details=await provider.interactionDetails(req,res);
+  if(details.uid!==uid||details.prompt?.name!=='login')throw Error('INVALID_LOGIN_INTERACTION');
+  checkProviderRequest(details,config.resource);
+  await provider.interactionFinished(req,res,{login:{accountId:String(accountId),remember:true,ts:now()}},{mergeWithLastSubmission:true});
+ }
+ async function githubStart(req,res,url){
+  if(req.method!=='GET')return respondError(res,405,'METHOD_NOT_ALLOWED');
+  const uid=url.searchParams.get('uid');if(!uid||!/^[A-Za-z0-9_-]{10,100}$/.test(uid))return respondError(res,400,'INVALID_INTERACTION');
+  const details=await provider.interactionDetails(req,res);
+  if(details.uid!==uid||details.prompt?.name!=='login')return respondError(res,400,'INVALID_LOGIN_INTERACTION');
+  checkProviderRequest(details,config.resource);
+  const state=b64url(randomBytes(32)),expiry=now()+600;
+  await pool.execute('INSERT INTO hmp_oauth_github_states(state_hash,interaction_uid,expires_at) VALUES(?,?,?)',[hash(state),uid,expiry]);
+  const target=new URL(GITHUB_AUTHORIZE);target.searchParams.set('client_id',config.clientId);target.searchParams.set('redirect_uri',config.githubCallback);target.searchParams.set('scope','read:user');target.searchParams.set('state',state);
+  res.writeHead(302,{Location:target.href,'Cache-Control':'no-store','Referrer-Policy':'no-referrer'});res.end();
+ }
+ async function githubCallback(req,res,url){
+  if(req.method!=='GET')return respondError(res,405,'METHOD_NOT_ALLOWED');
+  const code=url.searchParams.get('code'),state=url.searchParams.get('state');
+  if(!code||code.length>2048||!state||!/^[A-Za-z0-9_-]{40,100}$/.test(state))return respondError(res,400,'INVALID_GITHUB_CALLBACK');
+  const conn=await pool.getConnection();let flow;
+  try{await conn.beginTransaction();const [rows]=await conn.execute('SELECT interaction_uid,expires_at FROM hmp_oauth_github_states WHERE state_hash=? FOR UPDATE',[hash(state)]);flow=rows[0];if(flow)await conn.execute('DELETE FROM hmp_oauth_github_states WHERE state_hash=?',[hash(state)]);await conn.commit();}catch(e){await conn.rollback();throw e;}finally{conn.release();}
+  if(!flow||Number(flow.expires_at)<=now())return respondError(res,400,'EXPIRED_LOGIN_STATE');
+  const tokenRes=await githubFetch(GITHUB_TOKEN,{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json'},body:JSON.stringify({client_id:config.clientId,client_secret:config.clientSecret,code,redirect_uri:config.githubCallback})},fetchFn);
+  const tokenJson=await tokenRes.json();if(typeof tokenJson.access_token!=='string'||!tokenJson.access_token)return respondError(res,401,'GITHUB_LOGIN_FAILED');
+  const userRes=await githubFetch(GITHUB_USER,{headers:{Accept:'application/vnd.github+json',Authorization:`Bearer ${tokenJson.access_token}`,'X-GitHub-Api-Version':'2022-11-28','User-Agent':'Hostinger-Manager-Plus'}},fetchFn);
+  const user=await userRes.json();if(!Number.isSafeInteger(user.id)||!config.allowedGithubIds.has(String(user.id)))return respondError(res,403,'GITHUB_ACCOUNT_NOT_ALLOWED');
+  await finishLogin(req,res,flow.interaction_uid,String(user.id));
+ }
+ async function interaction(req,res,url){
+  const uid=decodeURIComponent(url.pathname.slice('/oauth/interaction/'.length));
+  if(!/^[A-Za-z0-9_-]{10,100}$/.test(uid))return respondError(res,400,'INVALID_INTERACTION');
+  const details=await provider.interactionDetails(req,res);
+  if(details.uid!==uid)return respondError(res,400,'INVALID_INTERACTION');
+  const requested=checkProviderRequest(details,config.resource);
+  if(req.method==='GET'){
+   if(details.prompt?.name==='login')return html(res,200,'Meld je aan bij Hostinger',`<p>Log in met je goedgekeurde GitHub-account om de Hostinger-app te koppelen.</p><a class="button" rel="noreferrer" href="/oauth/github/start?uid=${encodeURIComponent(uid)}">Doorgaan met GitHub</a><p class="muted">Alleen de toegestane account-ID kan toegang krijgen.</p>`);
+   if(details.prompt?.name!=='consent'||!details.session?.accountId)return respondError(res,400,'UNSUPPORTED_INTERACTION');
+   const csrf=b64url(randomBytes(32));await pool.execute('INSERT INTO hmp_oauth_interaction_csrf(interaction_uid,token_hash,expires_at) VALUES(?,?,?) ON DUPLICATE KEY UPDATE token_hash=VALUES(token_hash),expires_at=VALUES(expires_at)',[uid,hash(csrf),now()+600]);
+   const labels={ 'hosting:read':'Websites en hostinginformatie lezen','hosting:stage':'Voorbereiden van goedgekeurde staging-bestandswijzigingen','offline_access':'Toegang behouden met vernieuwde tokens' };
+   const list=requested.map(s=>`<li>${escapeHtml(labels[s])}</li>`).join('');
+   return html(res,200,'Toegang voor ChatGPT toestaan',`<p>ChatGPT vraagt toestemming voor:</p><ul>${list}</ul><p class="muted">Bestandswijzigingen blijven per actie afgeschermd en vereisen expliciete goedkeuring.</p><form method="post"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><button class="button" name="decision" value="approve">Toestaan</button><button class="button secondary" name="decision" value="deny">Weigeren</button></form>`);
+  }
+  if(req.method!=='POST')return respondError(res,405,'METHOD_NOT_ALLOWED');
+  const origin=req.headers.origin;if(origin&&origin!==config.issuer)return respondError(res,403,'INVALID_ORIGIN');
+  const form=await readForm(req);const csrf=form.get('csrf')??'';const decision=form.get('decision');
+  const conn=await pool.getConnection();let saved;
+  try{await conn.beginTransaction();const [rows]=await conn.execute('SELECT token_hash,expires_at FROM hmp_oauth_interaction_csrf WHERE interaction_uid=? FOR UPDATE',[uid]);saved=rows[0];if(saved)await conn.execute('DELETE FROM hmp_oauth_interaction_csrf WHERE interaction_uid=?',[uid]);await conn.commit();}catch(e){await conn.rollback();throw e;}finally{conn.release();}
+  if(!saved||Number(saved.expires_at)<=now()||csrf.length>100||!timingSafeEqual(Buffer.from(hash(csrf)),Buffer.from(saved.token_hash)))return respondError(res,403,'INVALID_CSRF');
+  if(decision==='deny')return provider.interactionFinished(req,res,{error:'access_denied',error_description:'De gebruiker heeft toegang geweigerd.'},{mergeWithLastSubmission:true});
+  if(decision!=='approve'||details.prompt?.name!=='consent')return respondError(res,400,'INVALID_DECISION');
+  const grant=new provider.Grant({accountId:details.session.accountId,clientId:details.params.client_id});
+  if(requested.length)grant.addOIDCScope(requested.join(' '));
+  const resourceScopes=requested.filter(s=>s.startsWith('hosting:')).join(' ');if(resourceScopes)grant.addResourceScope(config.resource,resourceScopes);
+  const grantId=await grant.save();
+  return provider.interactionFinished(req,res,{consent:{grantId}},{mergeWithLastSubmission:true});
+ }
+ async function handle(req,res){
+  // Hostinger terminates TLS before Node. The outer MCP server has already
+  // checked the exact Host header, so canonicalize proxy metadata here.
+  req.headers.host=new URL(config.issuer).host;
+  req.headers['x-forwarded-host']=new URL(config.issuer).host;
+  req.headers['x-forwarded-proto']='https';
+  const url=new URL(req.url,config.issuer);
+  if(url.pathname==='/oauth/github/start')return githubStart(req,res,url);
+  if(url.pathname==='/oauth/github/callback')return githubCallback(req,res,url);
+  if(url.pathname.startsWith('/oauth/interaction/'))return interaction(req,res,url);
+  await oidcCallback(req,res);
+ }
+ return {handle,provider,pool,config,async close(){await pool.end();}};
+}
+
+export const OAUTH_CLIENT_ID=CLIENT_ID;

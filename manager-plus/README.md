@@ -1,11 +1,12 @@
-# Hostinger Manager Plus 0.3.2 — integration candidate
+# Hostinger Manager Plus 0.3.2
 
 This package supplements the official Hostinger MCP connection. Prefer the provider's supported tools for provider operations; do not duplicate their account or billing management. GitHub stores and validates the central server software only, never customer website files, private operation plans, credentials or backups.
 
 ## What is here
 
-- A dependency-free Node.js 22 HTTP MCP backend with live provider inventory and text-preview methods, exact target resolution, file-input metadata, and a fail-closed unconfigured state.
-- A read-only signed gateway candidate for a separately authorized central OAuth resource; the public source contains no operator-specific OAuth origins or identities.
+- A Node.js 22 HTTP MCP backend with live provider inventory and text-preview methods, exact target resolution, file-input metadata, and a fail-closed unconfigured state.
+- A Hostinger-hosted OAuth/OIDC issuer option with GitHub allowlisting, PKCE S256, explicit consent, MySQL-backed sessions and tokens, issuer-bound JWTs, and exact resource/scope checks. This option runs directly on Hostinger and does not require Cloudflare.
+- The older read-only signed-gateway mode remains available as a separate option; it is not used by the Hostinger OAuth mode.
 - A separately scoped standalone staging file-plan implementation (private backup, exact digest, approval and rollback). It is not enabled in central gateway mode and is not a cross-account file-access mechanism.
 - Tests use synthetic identities, keys, sites and disposable files. No provider token or customer website is needed.
 
@@ -15,7 +16,7 @@ Run from this directory as an ordinary non-root POSIX user:
     npm run build
     npm test
 
-See [INSTALL.md](INSTALL.md) for the GitHub/Hostinger bootstrap and security gates. The root Python bridge remains independently maintained; this package does not activate it. No live operation denied by an existing security or authorization control may be retried through this package. The gateway's actual Cloudflare build, live OAuth flow, filesystem access, real attachment transfer and provider calls require separate acceptance. A green local/CI suite is not live deployment evidence.
+See [INSTALL.md](INSTALL.md) for Hostinger deployment and required OAuth settings. OAuth login and consent are implemented here; Hostinger credentials, GitHub OAuth credentials and the allowed GitHub account ID must be entered as protected Hostinger environment settings before the service can become ready. The root Python bridge remains independently maintained; this package does not activate it. File changes remain staging-only, require a per-file approval plan, and depend on a verified private state directory and actual Hostinger filesystem access. A green local test suite is not live deployment evidence.
 
 ## References
 

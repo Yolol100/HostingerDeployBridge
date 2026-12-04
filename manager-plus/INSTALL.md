@@ -1,52 +1,71 @@
-# Install the central backend from GitHub
+# Hostinger Manager Plus op Red
 
-## 1. Isolated Hostinger app
+## Doel
 
-Use a suitable existing plan with a confirmed free website slot. Create one separate Node.js Web App using a temporary provider domain. Never select a client website, WordPress installation or an existing document root. In the Hostinger onboarding select Import your Git repository, authorize the official Hostinger GitHub App for this repository only, choose the approved deployment branch, and set:
+De Node.js-app op Hostinger verzorgt zelf de MCP-server en OAuth/OIDC-login. GitHub bewaart de broncode en levert na een geaccepteerde wijziging automatisch uit naar de ingestelde branch. Cloudflare is voor deze route niet nodig.
 
-| Field | Value |
+De app is geen algemene WordPress- of hPanel-beheerder: de huidige MCP-tools zijn gericht op Hostinger-inventaris en gecontroleerde staging-bestandsacties. Domeinen, nieuwe hosting, WordPress-gebruikers en Elementor-acties vereisen aparte tools en ondersteunde Hostinger- of WordPress-API's.
+
+## Hostinger-app
+
+Gebruik de aparte Node.js-app `ambient-red-salmon-75.hostingersite.com`, gekoppeld aan de GitHub-branch `main`. Verwachte instellingen:
+
+| Instelling | Waarde |
 |---|---|
-| Root directory | manager-plus |
-| Framework | Other |
+| Root directory | `manager-plus` |
 | Node.js | 22.x |
-| Package manager | npm |
-| Build command | npm run build |
-| Entry file | src/start.mjs |
-| Output | No static output; backend server |
+| Build command | `npm run build` |
+| Entry file | `src/start.mjs` |
+| Publieke URL | `https://ambient-red-salmon-75.hostingersite.com` |
 
-The dedicated entry file starts the server even when imported by the provider's launch wrapper. The application listens on the provider PORT and expects the actual public HTTPS Host header. If a dashboard requires a different root/entry convention, verify it on the disposable app. Do not copy secrets into previews: keep pull-request previews off and restrict automatic deployments to reviewed, CI-accepted releases. Connect GitHub once for this central app only. Keep the deployment branch distinct from arbitrary development branches. Confirm the app's exact domain, version and build result after deployment.
+Controleer na iedere uitrol de Hostinger-buildstatus, `/healthz`, OAuth-discovery en de MCP-protected-resource metadata. Een geslaagde build alleen bewijst nog geen werkende login of gekoppelde ChatGPT-app.
 
-## 2. Initial safe configuration
+## Vereiste beschermde Hostinger-instellingen
 
-Set runtime values in the trusted hosting dashboard, not in GitHub or chat. Use the real public origin (no trailing slash) in HMP_PUBLIC_URL. Without valid complete configuration the backend returns 503 and does not expose tools.
+Zet onderstaande waarden alleen in Hostinger, nooit in GitHub of ChatGPT. Hostinger heeft voor Red al een MySQL-database aangemaakt; de databasevariabelen worden door Hostinger beheerd.
 
-| Key | Required value |
+| Variabele | Inhoud |
 |---|---|
-| HMP_AUTH_MODE | central-gateway-read-only |
-| HMP_ENABLE_LOCAL_WRITES | false |
-| HMP_DURABLE_STATE_CONFIRMED | false |
-| HMP_STAGING_POLICIES | [] |
-| HMP_FILE_DOWNLOAD_HOSTS | [] |
-| HMP_PUBLIC_URL | Exact new HTTPS origin |
-| HMP_GATEWAY_ORIGIN | Exact approved gateway origin |
-| HMP_BRIDGE_SUBJECT | Verified approved user subject |
-| HMP_BRIDGE_KEY_ID | Dedicated signing key ID |
-| HMP_BRIDGE_PUBLIC_JWK | Public RSA JWK (at least 2048 bits) |
-| HMP_HOSTINGER_API_TOKEN | Separately authorized provider credential, protected configuration |
-| HMP_ALLOWED_ORDERS | Explicit private JSON list of permitted hosting order IDs |
+| `HMP_PUBLIC_URL` | `https://ambient-red-salmon-75.hostingersite.com` |
+| `HMP_AUTH_MODE` | `hostinger-oauth` |
+| `HMP_OAUTH_GITHUB_CLIENT_ID` | Client-ID van een GitHub OAuth App |
+| `HMP_OAUTH_GITHUB_CLIENT_SECRET` | Client secret van die GitHub OAuth App |
+| `HMP_ALLOWED_GITHUB_IDS` | JSON-array met de toegestane numerieke GitHub-account-ID, bijvoorbeeld `[123456]` |
+| `HMP_OAUTH_COOKIE_KEY` | Willekeurige geheime waarde van minimaal 32 bytes |
+| `HMP_OAUTH_SIGNING_PRIVATE_JWK` | RSA private JWK van minstens 2048 bits; alleen deze app mag die sleutel bewaren |
+| `HMP_HOSTINGER_API_TOKEN` | Hostinger API-token met alleen benodigde toegang |
+| `HMP_ALLOWED_ORDERS` | JSON-array van expliciet toegestane Hostinger order-ID's |
+| `HMP_ENABLE_LOCAL_WRITES` | `false` totdat private opslag en staging-scope live zijn gecontroleerd |
+| `HMP_DURABLE_STATE_CONFIRMED` | `false` totdat duurzame private opslag is bevestigd |
+| `HMP_STAGING_POLICIES` | `[]` totdat specifieke staging-sites zijn beoordeeld |
+| `HMP_FILE_DOWNLOAD_HOSTS` | `[]` totdat toegestane uploadbronnen zijn vastgesteld |
 
-Do not extract or reuse the credential of an existing ChatGPT connector. Authorize the provider credential through the official owner-controlled dashboard. Do not commit actual values.
+De GitHub OAuth App callback-URL moet exact zijn:
 
-## 3. Gateway and authorization
+`https://ambient-red-salmon-75.hostingersite.com/oauth/github/callback`
 
-The gateway source lives in gateway/. The pinned OAuth dependency requires an independently verified lockfile, actual Worker build, dry run and runtime tests before deployment. Its AUTH_SERVER binding must refer to the intended existing authorization service. Reuse that service only after validating its existing audience and grants, and test all original consent, refresh and revocation paths. Add a new hosting:read resource without broadening WordPress grants. The generic auth-extension/resource-policy.mjs requires an independently approved exact staging resource as its second argument; do not take that value from an OAuth request. Integration with a specific auth source is operator-owned and deliberately not bundled as a public live configuration.
+Dit GitHub-login is apart van de GitHub-repositorykoppeling die Hostinger gebruikt voor deployments. De OAuth-app meldt de gebruiker aan; de repositorykoppeling haalt alleen de broncode op.
 
-Configure gateway HMP_MCP_RESOURCE (exact HTTPS /mcp), HMP_AUTH_ISSUER, HMP_BACKEND_ORIGIN, HMP_TENANT, HMP_SUBJECT, HMP_KEY_ID, and HMP_SIGNING_PRIVATE_JWK. Generate a dedicated key in a trusted operator-controlled environment, store the private key only in the secure gateway secret, and place only the public key in Hostinger. The gateway validates authorization and passes only short-lived signed request assertions, not the user's OAuth token. No production write capability is enabled; the replay cache is process-local.
+Zonder complete instellingen start de app fail-closed en toont `/healthz` `503 setup_required`. Gebruik geen volledige vervanging van alle Hostinger-omgevingsvariabelen zonder de volledige bestaande set eerst veilig te kunnen behouden.
 
-## 4. ChatGPT connection acceptance
+## ChatGPT MCP-koppeling
 
-Retain the existing Hostinger plugin. Its provider backend and authorization cannot be changed by a GitHub commit. Once the gateway is verified, use the official custom MCP connection/scan flow to connect an eligible private plugin with OAuth. One plugin has one connected MCP server. Only modify the existing plugin if its owner and backend support adding these tools; otherwise use a separate private companion, keeping the existing provider connector intact. A scan must show exactly the allowed tools, with separate consent. Run live tests against a disposable fixture: authenticated inventory, exact target, provider text preview, authorized attachment digest, wrong audience/scope/subject, expiry, revocation, replay and unconfigured service. Check original WordPress connection remains unchanged.
+De vaste publieke OAuth-client-ID van deze implementatie is `chatgpt-hostinger-manager-plus`. MCP-resource: `https://ambient-red-salmon-75.hostingersite.com/mcp`. OAuth-discovery: `/.well-known/oauth-authorization-server`; protected-resource metadata: `/.well-known/oauth-protected-resource/mcp`.
 
-## 5. Release boundaries
+Configureer de eigen ChatGPT MCP-plugin/app tegen deze resource met OAuth authorization code + PKCE S256. De login is beperkt tot de numerieke GitHub-ID in `HMP_ALLOWED_GITHUB_IDS`. De OAuth-toestemmingspagina vraagt alleen de hosting-scopes die deze app aanbiedt. Bestandsacties houden hun afzonderlijke plan- en goedkeuringsstappen.
 
-Backend /healthz 200 is configuration evidence only. No general binary download, ZIP deployment, arbitrary file write, cross-account filesystem access or live rollback is promised. Before enabling any further write route verify the actual authorized filesystem access, exact bytes, file ownership and mode, durable private state, concurrency controls, rollback and user approval. Never route around security refusals. Do not attach real customer files to public PRs or logs. Use the official provider operations for supported management and report the exact missing capability when blocked.
+## Bestaande gatewaymodus
+
+`central-gateway-read-only` en de oude gateway-code zijn apart gehouden voor compatibiliteit. Ze horen niet bij de directe Hostinger-route en hoeven daarvoor niet te worden ingezet. Schakel Cloudflare niet in voor deze OAuth-configuratie.
+
+## Lokale controles
+
+Voer vanuit deze map uit:
+
+```sh
+npm ci --ignore-scripts
+npm run build
+npm test
+```
+
+Tests gebruiken synthetische accounts, tokens en gegevens. Live OAuth, Hostinger API-toegang, duurzame bestandsopslag en de daadwerkelijke ChatGPT-pluginverbinding moeten daarnaast op Red afzonderlijk worden gecontroleerd.

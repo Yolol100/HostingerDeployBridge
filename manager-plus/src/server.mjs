@@ -5,6 +5,7 @@ import {HostingerProvider} from './provider.mjs';
 import {ScopedStorage,stagingPolicies} from './core.mjs';
 import {BRIDGE_TOOLS} from './bridge-protocol.mjs';
 import {createBridgeVerifier} from './bridge-verifier.mjs';
+import {createOAuthIssuer,oauthConfig} from './oauth-issuer.mjs';
 
 export const VERSION='0.3.2';
 const VERSIONS=['2025-03-26','2025-06-18','2025-11-25'];
@@ -58,16 +59,17 @@ const MAX_BODY=256*1024;
 const HEADERS={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
 function send(res,status,value=null,extra={}){const b=value===null?null:JSON.stringify(value);res.writeHead(status,{...HEADERS,...extra,...(b===null?{}:{'Content-Type':'application/json; charset=utf-8','Content-Length':Buffer.byteLength(b)})});res.end(b??undefined);}
 async function body(req){let total=0;const chunks=[];const advertised=req.headers['content-length'];need(advertised===undefined||/^\d+$/.test(advertised)&&Number(advertised)<=MAX_BODY,'BODY_TOO_LARGE');for await(const c of req){total+=c.length;need(total<=MAX_BODY,'BODY_TOO_LARGE');chunks.push(c);}const raw=Buffer.concat(chunks);try{return {message:JSON.parse(raw),raw};}catch{throw new GateError('INVALID_JSON');}}
-export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,allowedOrigins=['https://chatgpt.com'],acceptedHosts=[],toolCatalog=TOOLS,validateMessage,protectedMetadata=true}){
+export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oauthHandler,allowedOrigins=['https://chatgpt.com'],acceptedHosts=[],toolCatalog=TOOLS,validateMessage,protectedMetadata=true}){
  const resource=new URL('/mcp',publicUrl).href,metadata=new URL('/.well-known/oauth-protected-resource/mcp',publicUrl).href;
- const host=new URL(publicUrl).host;const hosts=new Set([host,...acceptedHosts]);let active=0;
+ const host=new URL(publicUrl).host;const hosts=new Set([host,...acceptedHosts]);const origins=new Set([...allowedOrigins,new URL(publicUrl).origin]);let active=0;
  const server=http.createServer({maxHeaderSize:32768,requestTimeout:30000,headersTimeout:10000},async(req,res)=>{
   try{
-   if(!hosts.has(req.headers.host)||req.headers.origin!==undefined&&!allowedOrigins.includes(req.headers.origin))return send(res,403,{error:'INVALID_HOST_OR_ORIGIN'});
+   if(!hosts.has(req.headers.host)||req.headers.origin!==undefined&&!origins.has(req.headers.origin))return send(res,403,{error:'INVALID_HOST_OR_ORIGIN'});
    if(req.url==='/healthz'&&req.method==='GET')return send(res,ready?200:503,{service:'Hostinger Manager Plus',version:VERSION,status:ready?'configured':'setup_required'});
    if((req.url==='/.well-known/oauth-protected-resource/mcp'||req.url==='/.well-known/oauth-protected-resource')&&req.method==='GET'){
     if(!ready)return send(res,503,{error:'SETUP_REQUIRED'});if(!protectedMetadata)return send(res,404,{error:'NOT_FOUND'});return send(res,200,{resource,authorization_servers:[issuer],scopes_supported:['hosting:read','hosting:stage'],bearer_methods_supported:['header'],resource_name:'Hostinger Manager Plus'});
    }
+   if(req.url!=='/mcp'&&oauthHandler){await oauthHandler(req,res);return;}
    if(req.url!=='/mcp')return send(res,404,{error:'NOT_FOUND'});
    if(!ready)return send(res,503,{error:'SETUP_REQUIRED'});
    if(active>=8)return send(res,429,{error:'BUSY'},{'Retry-After':'5'});active++;
@@ -99,14 +101,19 @@ export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,al
 function envJSON(env,key,defaultValue){const raw=env[key];if(raw===undefined)return defaultValue;return JSON.parse(raw);}
 export function configure(env=process.env){
  const publicUrl=env.HMP_PUBLIC_URL;need(typeof publicUrl==='string','PUBLIC_URL_REQUIRED');const u=safeUrl(publicUrl,[new URL(publicUrl).hostname],false);need(u.pathname==='/'&&publicUrl===u.origin,'PUBLIC_URL_MUST_BE_ORIGIN');
- const mode=env.HMP_AUTH_MODE??'standalone';need(['standalone','central-gateway-read-only'].includes(mode),'INVALID_AUTH_MODE');
- const bridge=mode==='central-gateway-read-only';const issuer=bridge?env.HMP_GATEWAY_ORIGIN:env.HMP_OAUTH_ISSUER;let authentication;
+ const mode=env.HMP_AUTH_MODE??'standalone';need(['standalone','central-gateway-read-only','hostinger-oauth'].includes(mode),'INVALID_AUTH_MODE');
+ const bridge=mode==='central-gateway-read-only',hostingerOAuth=mode==='hostinger-oauth';const issuer=bridge?env.HMP_GATEWAY_ORIGIN:hostingerOAuth?publicUrl:env.HMP_OAUTH_ISSUER;let authentication;
  if(bridge){need(env.HMP_ENABLE_LOCAL_WRITES!=='true'&&env.HMP_DURABLE_STATE_CONFIRMED!=='true','CENTRAL_MODE_READ_ONLY');authentication=createBridgeVerifier({issuer,backend:publicUrl,subject:env.HMP_BRIDGE_SUBJECT,kid:env.HMP_BRIDGE_KEY_ID,publicJwk:envJSON(env,'HMP_BRIDGE_PUBLIC_JWK',null)});}
+ else if(hostingerOAuth){
+  const c=oauthConfig(env,publicUrl);
+  const jwksUrl=new URL('/jwks',publicUrl).href;
+  authentication={authenticate:createVerifier({issuer,audience:c.resource,allowedSubjects:[...c.allowedGithubIds],jwksUrl,fetchJwks:async()=>({keys:[c.publicJwk]})})};
+ }
  else{const jwksUrl=env.HMP_OAUTH_JWKS_URL;need(typeof issuer==='string'&&typeof jwksUrl==='string','OAUTH_CONFIGURATION_REQUIRED');authentication={authenticate:createVerifier({issuer,audience:new URL('/mcp',publicUrl).href,allowedSubjects:envJSON(env,'HMP_ALLOWED_SUBJECTS',[]),jwksUrl})};}
  const provider=new HostingerProvider({token:env.HMP_HOSTINGER_API_TOKEN,orders:envJSON(env,'HMP_ALLOWED_ORDERS',[])});
  const policies=stagingPolicies(envJSON(env,'HMP_STAGING_POLICIES',[]));if(bridge)need(policies.size===0,'CENTRAL_MODE_NO_STAGING_POLICIES');const downloadHosts=envJSON(env,'HMP_FILE_DOWNLOAD_HOSTS',[]);need(Array.isArray(downloadHosts)&&downloadHosts.length<=30&&downloadHosts.every(h=>typeof h==='string'&&domain(h)===h),'INVALID_DOWNLOAD_HOSTS');
  const storage=new ScopedStorage({provider,policies,stateDir:env.HMP_PRIVATE_STATE_DIR,enabled:env.HMP_ENABLE_LOCAL_WRITES==='true'&&env.HMP_DURABLE_STATE_CONFIRMED==='true',downloadHosts});
- return {publicUrl,issuer,...authentication,invoke:handler({provider,storage,policies}),ready:true,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{})};
+ return {publicUrl,issuer,...authentication,invoke:handler({provider,storage,policies}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{})};
 }
 export function startServer(env=process.env){
  let options;try{options=configure(env);}catch{ // A partially configured service exposes no tools or provider access.
@@ -114,7 +121,11 @@ export function startServer(env=process.env){
   options={publicUrl:origin,ready:false,authenticate:async()=>{throw new GateError('SETUP_REQUIRED');},invoke:async()=>{throw new GateError('SETUP_REQUIRED');}};
  }
  const port=Number(env.PORT??3000);need(Number.isInteger(port)&&port>0&&port<=65535,'INVALID_PORT');
- return createServer(options).listen(port,'0.0.0.0',()=>console.log('Hostinger Manager Plus '+VERSION+' '+(options.ready?'configured':'setup_required')));
+ const listen=next=>createServer(next).listen(port,'0.0.0.0',()=>console.log('Hostinger Manager Plus '+VERSION+' '+(next.ready?'configured':'setup_required')));
+ if(!options.oauthEnabled)return listen(options);
+ return createOAuthIssuer({env,publicUrl:options.publicUrl}).then(oauth=>{
+  const server=listen({...options,oauthHandler:oauth.handle});server.once('close',()=>oauth.close().catch(()=>{}));return server;
+ }).catch(()=>listen({...options,ready:false,authenticate:async()=>{throw new GateError('SETUP_REQUIRED');},invoke:async()=>{throw new GateError('SETUP_REQUIRED');}}));
 }
 
 // Preserve direct CLI use; Hostinger uses the dedicated import-safe entry.

@@ -1,0 +1,129 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {generateKeyPairSync} from 'node:crypto';
+import http from 'node:http';
+import Provider from 'oidc-provider';
+import {createOAuthIssuer,oauthConfig,OAUTH_CLIENT_ID} from '../src/oauth-issuer.mjs';
+
+const ORIGIN='https://ambient-red-salmon-75.hostingersite.com';
+const {privateKey}=generateKeyPairSync('rsa',{modulusLength:2048});
+const env={HMP_OAUTH_GITHUB_CLIENT_ID:'synthetic-client-id',HMP_OAUTH_GITHUB_CLIENT_SECRET:'synthetic-client-secret',HMP_ALLOWED_GITHUB_IDS:'[123456]',HMP_OAUTH_COOKIE_KEY:'x'.repeat(48),HMP_OAUTH_SIGNING_PRIVATE_JWK:JSON.stringify({...privateKey.export({format:'jwk'}),kid:'fixture-key'}),DB_HOST:'127.0.0.1',DB_PORT:'3306',DB_NAME:'fixture',DB_USER:'fixture',DB_PASSWORD:'synthetic'};
+
+test('Hostinger OAuth config fixes the ChatGPT resource and GitHub callback to Red',()=>{
+ const c=oauthConfig(env,ORIGIN);
+ assert.equal(c.issuer,ORIGIN);
+ assert.equal(c.resource,ORIGIN+'/mcp');
+ assert.equal(c.githubCallback,ORIGIN+'/oauth/github/callback');
+ assert.deepEqual([...c.allowedGithubIds],['123456']);
+ assert.equal(c.publicJwk.kid,'fixture-key');
+});
+
+test('Hostinger OAuth config fails closed for missing login, allowlist, weak key, or cookie secret',()=>{
+ for(const change of [
+  {HMP_OAUTH_GITHUB_CLIENT_SECRET:''},
+  {HMP_ALLOWED_GITHUB_IDS:'[]'},
+  {HMP_OAUTH_COOKIE_KEY:'short'},
+  {HMP_OAUTH_SIGNING_PRIVATE_JWK:JSON.stringify({kty:'RSA',n:'abc',e:'AQAB'})},
+ ])assert.throws(()=>oauthConfig({...env,...change},ORIGIN));
+});
+
+class TestAdapter{
+ static store=new Map();
+ constructor(model){this.model=model;}
+ key(id){return `${this.model}:${id}`;}
+ async upsert(id,payload,expiresIn){TestAdapter.store.set(this.key(id),structuredClone(payload));}
+ async find(id){return structuredClone(TestAdapter.store.get(this.key(id)));}
+ async findByUid(uid){for(const [key,payload] of TestAdapter.store)if(key.startsWith('Session:')&&payload.uid===uid)return structuredClone(payload);}
+ async findByUserCode(code){for(const [key,payload] of TestAdapter.store)if(key.startsWith(this.model+':')&&payload.userCode===code)return structuredClone(payload);}
+ async consume(id){const p=TestAdapter.store.get(this.key(id));if(p)p.consumed=Math.floor(Date.now()/1000);}
+ async destroy(id){TestAdapter.store.delete(this.key(id));}
+ async revokeByGrantId(grantId){for(const [key,payload] of TestAdapter.store)if(payload.grantId===grantId)TestAdapter.store.delete(key);}
+}
+function poolFactory(){return {execute:async()=>[[],[]],getConnection:async()=>{throw Error('not used')},end:async()=>{}};}
+function request(url){return new Promise((resolve,reject)=>http.get(url,res=>{let s='';res.setEncoding('utf8');res.on('data',x=>s+=x);res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,body:s}));}).on('error',reject));}
+
+function statefulPoolFactory(){
+ const states=new Map(),csrf=new Map();
+ const pool={
+  async execute(sql,args=[]){
+   if(sql.startsWith('CREATE TABLE'))return [[],[]];
+   if(sql.includes('INSERT INTO hmp_oauth_github_states')){states.set(args[0],{interaction_uid:args[1],expires_at:args[2]});return [{affectedRows:1},[]];}
+   if(sql.includes('INSERT INTO hmp_oauth_interaction_csrf')){csrf.set(args[0],{token_hash:args[1],expires_at:args[2]});return [{affectedRows:1},[]];}
+   throw Error('Unexpected SQL in fixture: '+sql);
+  },
+  async getConnection(){return {
+   async beginTransaction(){},async commit(){},async rollback(){},release(){},
+   async execute(sql,args=[]){
+    if(sql.includes('SELECT interaction_uid,expires_at'))return [[states.get(args[0])].filter(Boolean),[]];
+    if(sql.includes('DELETE FROM hmp_oauth_github_states')){states.delete(args[0]);return [{affectedRows:1},[]];}
+    if(sql.includes('SELECT token_hash,expires_at'))return [[csrf.get(args[0])].filter(Boolean),[]];
+    if(sql.includes('DELETE FROM hmp_oauth_interaction_csrf')){csrf.delete(args[0]);return [{affectedRows:1},[]];}
+    throw Error('Unexpected transaction SQL in fixture: '+sql);
+   }
+  };},
+  async end(){},
+ };
+ return pool;
+}
+function postRequest(url,headers,body){return new Promise((resolve,reject)=>{const u=new URL(url);const r=http.request(u,{method:'POST',headers:{Host:new URL(ORIGIN).host,...headers}},res=>{let s='';res.setEncoding('utf8');res.on('data',x=>s+=x);res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,body:s}));});r.on('error',reject);r.end(body);});}
+function getRequest(url,headers={}){return new Promise((resolve,reject)=>{const u=new URL(url);const r=http.request(u,{method:'GET',headers:{Host:new URL(ORIGIN).host,...headers}},res=>{let s='';res.setEncoding('utf8');res.on('data',x=>s+=x);res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,body:s}));});r.on('error',reject);r.end();});}
+function updateCookies(jar,setCookie){for(const line of setCookie??[]){const pair=line.split(';',1)[0];const [name,...rest]=pair.split('=');if(name&&rest.length)jar.set(name,rest.join('='));}}
+function cookieHeader(jar){return [...jar].map(([k,v])=>`${k}=${v}`).join('; ');}
+function localPath(location,port){const u=new URL(location,ORIGIN);return `http://127.0.0.1:${port}${u.pathname}${u.search}`;}
+
+test('OAuth issuer exposes standards metadata, PKCE S256, RFC 9207 issuer binding and a pinned public client',async t=>{
+ TestAdapter.store.clear();
+ const issuer=await createOAuthIssuer({env,publicUrl:ORIGIN,poolFactory,providerFactory:(c,options)=>new Provider(c.issuer,{...options,adapter:TestAdapter})});
+ t.after(()=>issuer.close());
+ const server=http.createServer((req,res)=>issuer.handle(req,res));server.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));t.after(()=>new Promise(r=>server.close(r)));
+ const result=await request(`http://127.0.0.1:${server.address().port}/.well-known/oauth-authorization-server`);
+ assert.equal(result.status,200);const metadata=JSON.parse(result.body);
+ assert.equal(metadata.issuer,ORIGIN);
+ assert.equal(metadata.authorization_response_iss_parameter_supported,true);
+ assert.deepEqual(metadata.code_challenge_methods_supported,['S256']);
+ assert.equal(metadata.authorization_endpoint,ORIGIN+'/authorize');
+ assert.equal(metadata.token_endpoint,ORIGIN+'/token');
+ assert.equal(metadata.registration_endpoint,undefined);
+ assert.equal(metadata.jwks_uri,ORIGIN+'/jwks');
+ assert.equal(OAUTH_CLIENT_ID,'chatgpt-hostinger-manager-plus');
+ assert.ok(metadata.scopes_supported.includes('hosting:read'));
+ assert.ok(metadata.scopes_supported.includes('hosting:stage'));
+});
+
+test('OAuth authorization completes GitHub login, explicit consent, PKCE token exchange and refresh issuance',async t=>{
+ TestAdapter.store.clear();
+ const upstream=[];
+ const fetchFn=async(url,options)=>{
+  upstream.push({url:String(url),options});
+  if(String(url)==='https://github.com/login/oauth/access_token')return new Response(JSON.stringify({access_token:'synthetic-github-token',token_type:'bearer',scope:'read:user'}),{status:200,headers:{'content-type':'application/json'}});
+  if(String(url)==='https://api.github.com/user')return new Response(JSON.stringify({id:123456,login:'approved-user'}),{status:200,headers:{'content-type':'application/json'}});
+  throw Error('Unexpected upstream URL');
+ };
+ const issuer=await createOAuthIssuer({env,publicUrl:ORIGIN,poolFactory:statefulPoolFactory,fetchFn,providerFactory:(c,options)=>new Provider(c.issuer,{...options,adapter:TestAdapter})});
+ t.after(()=>issuer.close());
+ const server=http.createServer((req,res)=>issuer.handle(req,res));server.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));t.after(()=>new Promise(r=>server.close(r)));
+ const port=server.address().port;
+ const jar=new Map(),callback='https://chatgpt.com/connector_platform_oauth_redirect';
+ const verifier='qwertyuiopasdfghjklzxcvbnmqwertyuiopasdfghjkl';
+ const challenge=(await import('node:crypto')).createHash('sha256').update(verifier).digest('base64url');
+ const auth=new URL(ORIGIN+'/authorize');for(const [k,v] of Object.entries({client_id:OAUTH_CLIENT_ID,redirect_uri:callback,response_type:'code',scope:'hosting:read offline_access',resource:ORIGIN+'/mcp',state:'chatgpt-state-fixture',code_challenge:challenge,code_challenge_method:'S256',prompt:'consent'}))auth.searchParams.set(k,v);
+ let response=await getRequest(`http://127.0.0.1:${server.address().port}${auth.pathname}${auth.search}`);updateCookies(jar,response.headers['set-cookie']);
+ assert.equal(response.status,303);assert.match(new URL(response.headers.location,ORIGIN).pathname,/^\/oauth\/interaction\//);
+ response=await getRequest(localPath(response.headers.location,port),{Cookie:cookieHeader(jar)});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,200);assert.match(response.body,/Doorgaan met GitHub/);
+ const uid=response.body.match(/\/oauth\/github\/start\?uid=([^"&]+)/)?.[1];assert.ok(uid);
+ response=await getRequest(`http://127.0.0.1:${server.address().port}/oauth/github/start?uid=${uid}`,{Cookie:cookieHeader(jar)});assert.equal(response.status,302);
+ const githubUrl=new URL(response.headers.location);assert.equal(githubUrl.origin,'https://github.com');const githubState=githubUrl.searchParams.get('state');assert.ok(githubState);
+ response=await getRequest(`http://127.0.0.1:${server.address().port}/oauth/github/callback?code=fixture-code&state=${githubState}`,{Cookie:cookieHeader(jar)});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,303);
+ response=await getRequest(localPath(response.headers.location,port),{Cookie:cookieHeader(jar)});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,303);
+ const consentUrl=localPath(response.headers.location,port),consentUid=new URL(consentUrl).pathname.split('/').at(-1);
+ response=await getRequest(consentUrl,{Cookie:cookieHeader(jar)});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,200);assert.match(response.body,/hostinginformatie lezen/);
+ const csrf=response.body.match(/name="csrf" value="([A-Za-z0-9_-]+)"/)?.[1];assert.ok(csrf);
+ const form=new URLSearchParams({csrf,decision:'approve'}).toString();
+ response=await postRequest(`http://127.0.0.1:${server.address().port}/oauth/interaction/${consentUid}`,{Cookie:cookieHeader(jar),Origin:ORIGIN,'Content-Type':'application/x-www-form-urlencoded'},form);updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,303,response.body);
+ const nextUrl=localPath(response.headers.location,port);response=await getRequest(nextUrl,{Cookie:cookieHeader(jar)});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,303,response.body);
+ const callbackUrl=new URL(response.headers.location);assert.equal(callbackUrl.origin,'https://chatgpt.com');assert.equal(callbackUrl.searchParams.get('state'),'chatgpt-state-fixture');assert.equal(callbackUrl.searchParams.get('iss'),ORIGIN);const code=callbackUrl.searchParams.get('code');assert.ok(code);
+ const tokenBody=new URLSearchParams({grant_type:'authorization_code',code,redirect_uri:callback,client_id:OAUTH_CLIENT_ID,code_verifier:verifier,resource:ORIGIN+'/mcp'}).toString();
+ response=await postRequest(`http://127.0.0.1:${server.address().port}/token`,{'Content-Type':'application/x-www-form-urlencoded',Accept:'application/json'},tokenBody);assert.equal(response.status,200,response.body);const token=JSON.parse(response.body);assert.equal(token.token_type,'Bearer');assert.ok(token.refresh_token);assert.ok(token.access_token);
+ const claims=JSON.parse(Buffer.from(token.access_token.split('.')[1],'base64url').toString('utf8'));assert.equal(claims.iss,ORIGIN);assert.equal(claims.aud,ORIGIN+'/mcp');assert.equal(claims.sub,'123456');assert.ok(claims.scope.includes('hosting:read'));
+ assert.deepEqual(upstream.map(x=>x.url),['https://github.com/login/oauth/access_token','https://api.github.com/user']);
+});
