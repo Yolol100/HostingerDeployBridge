@@ -100,3 +100,11 @@ independent SHA-256. For rollback remove the public key in hPanel, remove the
 slot from the configuration and remove its secret; verify fallback reads and
 OAuth still work. Do not use the Hostinger API operation that replaces all
 environment values to add a single secret.
+
+For packages without an eligible staging site, a public read probe may use
+the primary site only with `site` equal to `parent`, the exact primary
+document root, one root-level `license.txt` or `robots.txt`, and
+`public_probe_sha256` set to an independently verified HTTPS download hash.
+The tool must match both the live provider mapping and that digest. It
+returns only the file path, byte count, and digest, not the contents. Public
+probes never authorize editing the site or reading any other file.
