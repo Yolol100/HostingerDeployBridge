@@ -86,3 +86,19 @@ test('over a real local SFTP connection the approved fixture is the only object 
   await assert.rejects(reader.runCanary(identity.domain,CANARY_APPROVAL),{code:'CANARY_ALREADY_ATTEMPTED'});
  }finally{for(const c of clients)c.end();await new Promise(ok=>server.close(ok));}
 });
+test('already installed app can apply only the canonical SFTP canary plan',async()=>{
+ const {handler}=await import('../src/server.mjs');
+ let calls=[];
+ const run=handler({provider:{},storage:{apply:async()=>({normal:true})},policies:new Map(),
+  sftp:{runCanary:async(site,hash)=>{calls.push([site,hash]);return {invoked:true};}}});
+ const actor={subject:'owner',scopes:new Set(['hosting:read','hosting:stage'])};
+ const args={plan_id:'sftp-write-canary-v1',approval_sha256:CANARY_APPROVAL,site:CANARY_PLAN.site,path:CANARY_PLAN.directory+'/'+CANARY_PLAN.file};
+ await assert.rejects(run('apply_file_plan',args,{...actor,scopes:new Set(['hosting:read'])}),{code:'INSUFFICIENT_SCOPE'});
+ await assert.rejects(run('apply_file_plan',{...args,site:'concept-webactueel-4.com'},actor),{code:'CANARY_APPROVAL_REQUIRED'});
+ await assert.rejects(run('apply_file_plan',{...args,path:'anything.txt'},actor),{code:'CANARY_APPROVAL_REQUIRED'});
+ await assert.rejects(run('apply_file_plan',{...args,approval_sha256:'wrong'},actor),{code:'CANARY_APPROVAL_REQUIRED'});
+ assert.equal(calls.length,0);
+ assert.equal((await run('apply_file_plan',args,actor)).invoked,true);
+ assert.deepEqual(calls,[[CANARY_PLAN.site,CANARY_APPROVAL]]);
+ assert.equal((await run('apply_file_plan',{...args,plan_id:'ordinary-plan'},actor)).normal,true);
+});
