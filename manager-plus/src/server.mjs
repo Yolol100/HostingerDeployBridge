@@ -7,7 +7,7 @@ import {BRIDGE_TOOLS} from './bridge-protocol.mjs';
 import {createBridgeVerifier} from './bridge-verifier.mjs';
 import {createOAuthIssuer,oauthConfig} from './oauth-issuer.mjs';
 
-export const VERSION='0.3.8';
+export const VERSION='0.3.9';
 const VERSIONS=['2025-03-26','2025-06-18','2025-11-25'];
 const MODERN_VERSION='2026-07-28';
 const MCP_META='io.modelcontextprotocol/';
@@ -144,7 +144,7 @@ export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oa
      case 'tools/list':return reply({tools:toolCatalog});
      case 'tools/call':{
       try{const p=msg.params;need(p&&typeof p.name==='string','INVALID_TOOL_CALL');need(toolCatalog.some(t=>t.name===p.name),'UNKNOWN_OR_DISABLED_TOOL');const data=await invoke(p.name,p.arguments??{},actor);return reply(result(data));}
-      catch(e){if(e.code==='INSUFFICIENT_SCOPE')return send(res,403,{error:'INSUFFICIENT_SCOPE'},{'WWW-Authenticate':'Bearer resource_metadata="'+metadata+'", scope="hosting:read hosting:stage", error="insufficient_scope"'});const reason=e instanceof GateError?e.code:'UNVERIFIED_OPERATION_FAILED';return reply({...result({status:'BLOCKED_OR_FAILED',reason}),isError:true});}
+      catch(e){if(e.code==='INSUFFICIENT_SCOPE')return send(res,403,{error:'INSUFFICIENT_SCOPE'},{'WWW-Authenticate':'Bearer resource_metadata="'+metadata+'", scope="hosting:read hosting:stage", error="insufficient_scope"'});const reason=e instanceof GateError?e.code:'UNVERIFIED_OPERATION_FAILED';return reply({...result({status:'BLOCKED_OR_FAILED',reason,...(msg.params?.name==='inspect_attachment'&&e instanceof GateError&&e.attachmentDiagnostic?{attachment_diagnostic:e.attachmentDiagnostic}:{})}),isError:true});}
      }
      default:return error(-32601,'Method not found');
     }

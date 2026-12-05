@@ -84,6 +84,12 @@ test('real local HTTP MCP handshake, OAuth, direct attachment, apply and rollbac
  const meta=await request(url+'/.well-known/oauth-protected-resource/mcp',{headers:{host:'bridge.example.test'}});assert.equal((await meta.json()).resource,AUD);
  assert.equal((await rpc('initialize',{protocolVersion:'2025-11-25'})).body.result.protocolVersion,'2025-11-25');assert.equal((await rpc('tools/list',{})).body.result.tools.length,TOOLS.length);
  assert.equal((await rpc('tools/call',{name:'list_websites',arguments:{query:'example'}})).body.result.structuredContent.total,1);
+ const hosts=f.storage.downloadHosts;f.storage.downloadHosts=[];
+ const incoming=await rpc('tools/call',{name:'inspect_attachment',arguments:{file:{file_id:'example-private-id',download_url:'https://files.oaiusercontent.com/example-private-path?sig=example-private-sig'}}});
+ f.storage.downloadHosts=hosts;
+ assert.equal(incoming.body.result.isError,true);
+ assert.deepEqual(incoming.body.result.structuredContent,{status:'BLOCKED_OR_FAILED',reason:'FILE_DOWNLOAD_ORIGINS_NOT_CONFIGURED',attachment_diagnostic:{link_format:'https',host_class:'openai_files',configured_origin:false}});
+ assert.doesNotMatch(JSON.stringify(incoming.body),/example-private|oaiusercontent/);
  const plan=await rpc('tools/call',{name:'prepare_attachment',arguments:{site:SITE,path:REL,operation:'replace',file:{file_id:'file-example',download_url:'https://files.example.test/signed'}}});assert.equal(plan.body.result.structuredContent.status,'PLAN_PREPARED_NO_WEBSITE_WRITE');assert.deepEqual(await fs.readFile(f.full),old);
  const args=f.args(plan.body.result.structuredContent);const denied=await rpc('tools/call',{name:'apply_file_plan',arguments:args},{authorization:token({scope:'hosting:read'})});assert.equal(denied.status,403);
  assert.equal((await rpc('tools/call',{name:'apply_file_plan',arguments:args})).body.result.structuredContent.status,'APPLIED_BYTES_AND_MODE_VERIFIED');assert.deepEqual(await fs.readFile(f.full),next);
@@ -91,3 +97,44 @@ test('real local HTTP MCP handshake, OAuth, direct attachment, apply and rollbac
  assert.equal((await rpc('tools/list',{}, {authorization:'Bearer invalid'})).status,401);assert.equal((await rpc('tools/list',{}, {host:'evil.test'})).status,403);assert.equal((await rpc('tools/list',{}, {origin:'https://evil.test'})).status,403);assert.equal((await rpc('tools/list',{}, {accept:'application/json'})).status,406);assert.equal((await rpc('unknown',{})).body.error.code,-32601);
 });
 test('unconfigured runtime exposes no MCP tools',async t=>{const s=createServer({publicUrl:'https://bridge.example.test',ready:false,authenticate:async()=>{throw Error('must not run')},invoke:async()=>{throw Error('must not run')}});s.listen(0,'127.0.0.1');await once(s,'listening');t.after(()=>new Promise(r=>s.close(r)));const url='http://127.0.0.1:'+s.address().port;assert.equal((await request(url+'/healthz',{headers:{host:'bridge.example.test'}})).status,503);assert.equal((await request(url+'/mcp',{method:'POST',headers:{host:'bridge.example.test'},body:'{}'})).status,503);assert.throws(()=>configure({}));});
+
+test('disabled attachment download reports only fixed diagnostic categories without touching disk or network',async t=>{
+ const f=await fixture(t);
+ f.storage.downloadHosts=[];
+ f.storage.download=async()=>assert.fail('must not fetch');
+ const attempts=[
+  ['https://files.oaiusercontent.com/SECRET_PATH?token=SECRET_QUERY','https','openai_files'],
+  ['https://secret-subdomain.oaiusercontent.com/SECRET_PATH','https','other_openai_file_domain'],
+  ['https://SECRET_USER@files.oaiusercontent.com:9443/SECRET_PATH','has_credentials','openai_files'],
+  ['https://files.oaiusercontent.com:9443/SECRET_PATH','nonstandard_port','openai_files'],
+  ['http://files.oaiusercontent.com/SECRET_PATH','not_https','openai_files'],
+  ['https://files.oaiusercontent.com.other.test/SECRET_PATH','https','other_domain'],
+  ['https://127.0.0.1/SECRET_PATH','invalid_host','ip_literal'],
+  ['SECRET_PATH','invalid','unavailable']
+ ];
+ for(const [download_url,link_format,host_class] of attempts) {
+  await assert.rejects(f.storage.inspectAttachment({file_id:'SENSITIVE_ID',download_url}),err=>{
+   assert.equal(err.code,'FILE_DOWNLOAD_ORIGINS_NOT_CONFIGURED');
+   assert.deepEqual(err.attachmentDiagnostic,{link_format,host_class,configured_origin:false});
+   assert.doesNotMatch(JSON.stringify(err.attachmentDiagnostic),/secret|sensitive|oaiusercontent/i);
+   return true;
+  });
+ }
+ assert.deepEqual(await fs.readdir(f.stateDir),[]);
+ assert.deepEqual(await fs.readFile(f.full),old);
+});
+
+test('attachment diagnosis never adds a download origin and existing link rejection is preserved',async t=>{
+ const f=await fixture(t);
+ let fetches=0;
+ f.storage.download=async(raw,{hosts})=>{safeUrl(raw,hosts);fetches++;return next;};
+ const file={file_id:'file-fixture',download_url:'https://files.oaiusercontent.com/signed?sig=secret'};
+ await assert.rejects(f.storage.inspectAttachment(file),err=>{
+  assert.equal(err.code,'UNAPPROVED_HTTPS_ORIGIN');
+  assert.deepEqual(err.attachmentDiagnostic,{link_format:'https',host_class:'openai_files',configured_origin:false});
+  return true;
+ });
+ assert.equal(fetches,0);
+ assert.equal((await f.storage.inspectAttachment({...file,download_url:'https://files.example.test/path?token=fixture'})).sha256,sha(next));
+ assert.equal(fetches,1);
+});

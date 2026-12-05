@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import {constants as FC} from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {GateError,need,obj,domain,relative,filePath,sha,httpsBytes} from './security.mjs';
+import {GateError,need,obj,domain,relative,filePath,sha,httpsBytes,attachmentLinkDiagnostic} from './security.mjs';
 import {providerRoot} from './provider.mjs';
 
 const LIMIT=8*1024*1024, TEXT_LIMIT=64*1024, MAX_PLANS=32;
@@ -74,8 +74,16 @@ export class ScopedStorage {
   async inspectAttachment(file){
     obj(file,['download_url','file_id'],['mime_type','file_name']);
     need(typeof file.file_id==='string'&&/^[A-Za-z0-9_-]{1,200}$/.test(file.file_id),'INVALID_FILE_REFERENCE');
-    need(this.downloadHosts.length>0,'FILE_DOWNLOAD_ORIGINS_NOT_CONFIGURED');
-    const data=await this.download(file.download_url,{hosts:this.downloadHosts,limit:LIMIT,statuses:[200]});
+    let data;
+    try {
+      need(this.downloadHosts.length>0,'FILE_DOWNLOAD_ORIGINS_NOT_CONFIGURED');
+      data=await this.download(file.download_url,{hosts:this.downloadHosts,limit:LIMIT,statuses:[200]});
+    } catch (error) {
+      if (error instanceof GateError && ['FILE_DOWNLOAD_ORIGINS_NOT_CONFIGURED','UNAPPROVED_HTTPS_ORIGIN','INVALID_URL'].includes(error.code)) {
+        error.attachmentDiagnostic=attachmentLinkDiagnostic(file.download_url,this.downloadHosts);
+      }
+      throw error;
+    }
     need(Buffer.isBuffer(data)&&data.length<=LIMIT,'INVALID_ATTACHMENT_BYTES');
     return {status:'ATTACHMENT_BYTES_RECEIVED',size_bytes:data.length,sha256:sha(data),website_changed:false};
   }
