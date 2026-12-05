@@ -220,3 +220,12 @@ SFTP lifecycle is narrowed to hmp-file-lifecycle/probe.css; the isolated private
 directory, durable state, OAuth scope, plan-specific consent and all existing
 readback requirements still apply. The option defaults off and cannot add
 any production domain or implicitly enable a staging site.
+
+### CDN de testsite apart beheren
+
+`HMP_STAGING_CDN_PURGE_SITES` is opt-in en standaard leeg. Een regel heeft
+`site`, `parent`, `order` en `relative_root`. Alleen de eigenaar met
+stagingrechten kan na expliciet akkoord precies die testsite legen. De app
+controleert vóór een purge de gepinde submap, hostingorder, directe Hostinger-
+registratie en actieve CDN-status. Er is geen terugval naar het hoofddomein.
+Dit leegt geen cache van een WordPress-plugin.

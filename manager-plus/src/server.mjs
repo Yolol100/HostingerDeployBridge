@@ -51,10 +51,10 @@ export const TOOLS=[
  tool('file_plan_status','Read private plan status','Verify ownership and report whether an exact plan is prepared, applied, rolled back or requires recovery.',approval),
  tool('run_sftp_write_canary','Run one approved staging file fixture','Only test.concept-webactueel-4.com/hmp-qa-sftp-proef/bewijs.txt. Creates, replaces, restores and removes its own fixture. Never call without exact user approval.',object({site,approval_sha256:str}),true,true),
  tool('clear_staging_cache','Clear verified staging cache','Use Hostinger API to clear only the explicitly approved staging installation. WordPress plugin cache may require separate action.',object({site,confirm_site:site}),true,true),
- tool('clear_site_cdn','Purge one approved Hostinger CDN','After the user explicitly approves the exact domain, purge only its Hostinger CDN. Supports individually enabled primary sites. Does not clear WordPress plugin or origin caches.',object({site,confirm_site:site}),true,true)
+ tool('clear_site_cdn','Purge one approved Hostinger CDN','After the user explicitly approves the exact domain, purge only its Hostinger CDN. Supports individually enabled primary sites or independently mapped staging. Does not clear WordPress plugin or origin caches.',object({site,confirm_site:site}),true,true)
 ];
 function result(data){return {content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data};}
-export function handler({provider,storage,policies,sftp,sftpStage,cdnTargets=new Map(),cdnProvider}){
+export function handler({provider,storage,policies,sftp,sftpStage,cdnTargets=new Map(),stagingCdnTargets=new Map(),cdnProvider}){
  return async function call(name,args,actor){
   const desc=TOOLS.find(t=>t.name===name);need(desc,'UNKNOWN_TOOL');
   need(actor?.scopes?.has('hosting:read'),'INSUFFICIENT_SCOPE');if(!desc.annotations.readOnlyHint)need(actor.scopes.has('hosting:stage'),'INSUFFICIENT_SCOPE');
@@ -96,7 +96,9 @@ export function handler({provider,storage,policies,sftp,sftpStage,cdnTargets=new
      capabilities:{provider_files:'mapped_not_probed',exact_read:route==='sftp_staging'?'staging_policy_and_pinned_sftp_paths':sftp?.configured(r.domain)?'pinned_sftp_paths_only':local&&storage.enabled?'local_staging_policy_only':'not_configured',
       stage_file_plan_route:stagePermission?route:null,stage_write_authorized:stagePermission&&route!==null,
       cache:local?.policy.allowCache&&stagePermission?'hostinger_staging_only':'not_configured',
-      hostinger_cdn:stagePermission&&cdnTargets.get(r.domain)===r.order&&r.parent===r.domain&&r.relativeRoot===''?'configured_not_probed':'not_configured',
+      hostinger_cdn:stagePermission&&((cdnTargets.get(r.domain)===r.order&&r.parent===r.domain&&r.relativeRoot==='')||
+       (remote&&r.parent!==r.domain&&stagingCdnTargets.get(r.domain)?.order===r.order&&
+       stagingCdnTargets.get(r.domain)?.parent===r.parent&&stagingCdnTargets.get(r.domain)?.relativeRoot===r.relativeRoot))?'configured_not_probed':'not_configured',
       production_file_writes:'not_exposed',wp_rocket:'not_exposed'},
      note:'Configuration is not proof of filesystem access or a successful write. Always verify the exact file. Provider previews are not backups.'};
    }
@@ -139,8 +141,15 @@ export function handler({provider,storage,policies,sftp,sftpStage,cdnTargets=new
    case 'clear_site_cdn':{
     obj(args,['site','confirm_site']);const exact=domain(args.site);
     need(exact===domain(args.confirm_site),'CONFIRM_EXACT_SITE');
-    const order=cdnTargets.get(exact);need(cdnProvider&&Number.isSafeInteger(order),'CDN_SITE_NOT_AUTHORIZED');
+    const order=cdnTargets.get(exact), staged=stagingCdnTargets.get(exact);
+    need(cdnProvider&&(Number.isSafeInteger(order)||staged),'CDN_SITE_NOT_AUTHORIZED');
     const r=await provider.resolve(exact);
+    if(staged){
+      need(sftpStage?.enabled&&sftpStage.policies.has(exact)&&r.domain===exact&&r.parent===staged.parent&&r.order===staged.order&&r.relativeRoot===staged.relativeRoot,'CDN_SITE_MAPPING_CHANGED');
+      const sc=await sftpStage.scope(exact);
+      need(['domain','parent','account','order','root','relativeRoot'].every(k=>sc.site[k]===r[k]),'CDN_SITE_MAPPING_CHANGED');
+      return cdnProvider.purgeStagingCdn(r);
+    }
     need(r.domain===exact&&r.parent===exact&&r.relativeRoot===''&&r.order===order,'CDN_SITE_MAPPING_CHANGED');
     return cdnProvider.purgeCdn(r);
    }
@@ -268,8 +277,18 @@ export function configure(env=process.env){
  const fixtureOnlySites=new Set(fixtureNames);
  for(const site of fixtureOnlySites){domain(site);const b=bindings.get(site);const scope=sftpStagePolicies.get(site);need(b?.parent!==site&&scope?.site===site&&scope.allowCreate,'INVALID_NATIVE_FIXTURE_SCOPE');}
  const sftpStage=stageEnabled?new SftpStageStorage({transport:sftp,provider:readProvider,policies:sftpStagePolicies,stateDir:env.HMP_SFTP_LIFECYCLE_STATE_DIR,enabled:true,downloadHosts,fixtureOnlySites}):undefined;
+ const stagingCdnRows=envJSON(env,'HMP_STAGING_CDN_PURGE_SITES',[]);
+ need(Array.isArray(stagingCdnRows)&&stagingCdnRows.length<=10&&(!stagingCdnRows.length||stageEnabled&&ownerCount===1),'INVALID_STAGING_CDN_PURGE_CONFIG');
+ const stagingCdnTargets=new Map();
+ for(const row of stagingCdnRows){
+  obj(row,['site','parent','order','relative_root']);const site=domain(row.site),parent=domain(row.parent),relativeRoot=relative(row.relative_root);
+  const policy=sftpStagePolicies.get(site),b=bindings.get(site);
+  need(!cdnTargets.has(site)&&!stagingCdnTargets.has(site)&&policy?.parent===parent&&b?.parent===parent&&site!==parent&&
+    b?.order===row.order&&provider.orders.includes(row.order)&&b.root.endsWith('/'+relativeRoot),'INVALID_STAGING_CDN_PURGE_CONFIG');
+  stagingCdnTargets.set(site,{parent,order:row.order,relativeRoot});
+ }
  const storage=new ScopedStorage({provider,policies,stateDir:env.HMP_PRIVATE_STATE_DIR,enabled:env.HMP_ENABLE_LOCAL_WRITES==='true'&&env.HMP_DURABLE_STATE_CONFIRMED==='true',downloadHosts});
- return {publicUrl,issuer,...authentication,invoke:handler({provider:readProvider,storage,policies,sftp,sftpStage,cdnTargets,cdnProvider:provider}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{toolCatalog:TOOLS.filter(t=>(canaryEnabled||t.name!=='run_sftp_write_canary')&&(stageEnabled||!t.name.startsWith('prepare_sftp_stage_'))&&(cdnTargets.size>0||t.name!=='clear_site_cdn'))})};
+ return {publicUrl,issuer,...authentication,invoke:handler({provider:readProvider,storage,policies,sftp,sftpStage,cdnTargets,stagingCdnTargets,cdnProvider:provider}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{toolCatalog:TOOLS.filter(t=>(canaryEnabled||t.name!=='run_sftp_write_canary')&&(stageEnabled||!t.name.startsWith('prepare_sftp_stage_'))&&(cdnTargets.size>0||stagingCdnTargets.size>0||t.name!=='clear_site_cdn'))})};
 }
 export function startServer(env=process.env){
  let options;try{options=configure(env);}catch{ // A partially configured service exposes no tools or provider access.

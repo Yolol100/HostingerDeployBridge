@@ -82,6 +82,21 @@ export class HostingerProvider {
     need(receipt===null||(receipt?.error===undefined&&receipt?.success!==false&&(receipt?.success===true||receipt?.message==='Request accepted')),'CDN_PURGE_NOT_ACKNOWLEDGED');
     return {status:'PROVIDER_CDN_PURGE_ACKNOWLEDGED',site:site.domain,scope:'cdn',note:'Hostinger CDN only. Plugin caches were not changed; frontend verification is separate.'};
   }
+  async purgeStagingCdn(site){
+    domain(site.domain);domain(site.parent);
+    need(this.orders.includes(site.order)&&site.domain!==site.parent&&site.domain.endsWith('.'+site.parent)&&
+      site.relativeRoot&&site.parentRoot&&site.root===site.parentRoot+'/'+site.relativeRoot,'EXACT_STAGING_CDN_SITE_REQUIRED');
+    const listed=await this.call('/websites',{domain:site.domain,order_id:site.order,page:1,per_page:100});
+    need(listed?.meta?.current_page===1&&listed.meta.total===1&&Array.isArray(listed.data)&&listed.data.length===1,'STAGING_CDN_DIRECT_MAPPING_REQUIRED');
+    const w=listed.data[0];
+    need(w.domain===site.domain&&w.parent_domain===site.parent&&w.root_directory===site.root&&w.username===site.account&&w.order_id===site.order&&w.is_enabled===true,'STAGING_CDN_DIRECT_MAPPING_REQUIRED');
+    const route='/accounts/'+segment(site.account)+'/websites/'+segment(site.domain)+'/cdn';
+    const status=await this.call(route+'/status');
+    need(status?.is_enabled===true,'STAGING_CDN_NOT_VERIFIED_ENABLED');
+    const receipt=await this.call(route+'/purge',{},'DELETE',[200,202,204]);
+    need(receipt===null||(receipt?.error===undefined&&receipt?.success!==false&&(receipt?.success===true||receipt?.message==='Request accepted')),'CDN_PURGE_NOT_ACKNOWLEDGED');
+    return {status:'PROVIDER_CDN_PURGE_ACKNOWLEDGED',site:site.domain,scope:'cdn',note:'Hostinger staging CDN only. WordPress cache is separate.'};
+  }
   async clearCache(site){
     need(site.relativeRoot&&site.parent!==site.domain,'STAGING_CACHE_SCOPE_REQUIRED');
     const receipt=await this.call('/accounts/'+segment(site.account)+'/websites/'+segment(site.parent)+'/cache/clear',{directory:site.relativeRoot,scope:'all'},'DELETE');
@@ -97,6 +112,7 @@ export class HostingerProvider {
  * Traverse actual API pagination; never silently stop at an arbitrary total.
  */
 export class ActiveReadProvider extends HostingerProvider {
+  async purgeStagingCdn(){throw new GateError('READ_ONLY_PROVIDER');}
   // Hostinger may expose one subdomain both as a website and as a child
   // of its parent. Coalesce only corroborated identical filesystem targets.
   // The configured provider used by ScopedStorage is deliberately unchanged.

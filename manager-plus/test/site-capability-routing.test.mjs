@@ -100,3 +100,49 @@ test('one Hostinger Retry-After cooldown is shared by read and write providers w
  ms=18001;assert.deepEqual(await a.call('/websites'),{ok:true});
  assert.equal(calls,2);
 });
+
+test('CDN staging plan checks confirmation, role, pinned scope and never falls back to parent',async()=>{
+ const stagingCdnTargets=new Map([[site,{parent,order:101,relativeRoot:'test'}]]);
+ const hits=[];
+ const cdnProvider={purgeCdn:async()=>assert.fail('no parent purge'),purgeStagingCdn:async value=>{hits.push(value);return {status:'PROVIDER_CDN_PURGE_ACKNOWLEDGED'};}};
+ const use=opts=>invoke({stagingCdnTargets,sftpStage:fake(),cdnProvider,...opts});
+ assert.equal((await use({})('resolve_site',{site},write)).capabilities.hostinger_cdn,'configured_not_probed');
+ assert.equal((await use({})('resolve_site',{site},read)).capabilities.hostinger_cdn,'not_configured');
+ await assert.rejects(use({})('clear_site_cdn',{site,confirm_site:parent},write),{code:'CONFIRM_EXACT_SITE'});
+ await assert.rejects(use({})('clear_site_cdn',{site,confirm_site:site},read),{code:'INSUFFICIENT_SCOPE'});
+ await assert.rejects(use({})('clear_site_cdn',{site:parent,confirm_site:parent},write),{code:'CDN_SITE_NOT_AUTHORIZED'});
+ await assert.rejects(use({sftpStage:fake({...r,root:root+'/wrong'})})('clear_site_cdn',{site,confirm_site:site},write),{code:'CDN_SITE_MAPPING_CHANGED'});
+ assert.equal(hits.length,0);
+ assert.equal((await use({})('clear_site_cdn',{site,confirm_site:site},write)).status,'PROVIDER_CDN_PURGE_ACKNOWLEDGED');
+ assert.deepEqual(hits,[r]);
+});
+test('provider stages CDN only after exact direct inventory match and enabled status',async()=>{
+ const {HostingerProvider,ActiveReadProvider}=await import('../src/provider.mjs');
+ const t={...r,parentRoot:root};
+ const exact={domain:site,parent_domain:parent,order_id:r.order,root_directory:r.root,username:r.account,is_enabled:true};
+ const sequence=[];
+ let entry=exact, enabled=true, count=1;
+ const options={token:'synthetic-only-token',orders:[101],request:async(url,req)=>{
+  const u=new URL(url);sequence.push([req.method,u.pathname]);
+  if(u.pathname.endsWith('/websites')){
+   assert.equal(u.searchParams.get('domain'),site);
+   assert.equal(u.searchParams.get('order_id'),'101');
+   return {data:[entry],meta:{total:count,current_page:1}};
+  }
+  if(u.pathname.endsWith('/cdn/status'))return {is_enabled:enabled};
+  assert.equal(u.pathname,'/api/hosting/v1/accounts/fixture/websites/test.example.test/cdn/purge');
+  assert.equal(req.method,'DELETE');return {message:'Request accepted'};
+ }};
+ const provider=new HostingerProvider(options);
+ entry={...exact,parent_domain:'wrong.test'};
+ await assert.rejects(provider.purgeStagingCdn(t),{code:'STAGING_CDN_DIRECT_MAPPING_REQUIRED'});
+ entry=exact;count=2;
+ await assert.rejects(provider.purgeStagingCdn(t),{code:'STAGING_CDN_DIRECT_MAPPING_REQUIRED'});
+ count=1;enabled=false;
+ await assert.rejects(provider.purgeStagingCdn(t),{code:'STAGING_CDN_NOT_VERIFIED_ENABLED'});
+ await assert.rejects(new ActiveReadProvider(options).purgeStagingCdn(t),{code:'READ_ONLY_PROVIDER'});
+ assert.ok(sequence.every(([verb])=>verb==='GET'));
+ enabled=true;
+ assert.equal((await provider.purgeStagingCdn(t)).site,site);
+ assert.equal(sequence.filter(([verb])=>verb==='DELETE').length,1);
+});
