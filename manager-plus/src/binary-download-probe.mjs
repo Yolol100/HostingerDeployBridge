@@ -1,9 +1,10 @@
+import {readFileSync} from 'node:fs';
 import {randomBytes} from 'node:crypto';
 import {need,sha} from './security.mjs';
 import {BINARY_QA_SHA256} from './sftp-stage-storage.mjs';
 
 export const PROBE_NAME='download_binary_probe';
-export const PROBE_URI='ui://hosting-manager-plus/binary-download-probe.html';
+export const PROBE_URI='ui://hosting-manager-plus/binary-download-probe-v2.html';
 export const PROBE_ORIGIN='https://ambient-red-salmon-75.hostingersite.com';
 const ROUTE='/_hmp/download-probe/';
 const PNG=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGNgsKm48+EXAAiBA3tZR6ijAAAAAElFTkSuQmCC','base64');
@@ -43,32 +44,13 @@ export function createBinaryDownloadProbe({origin, now=Date.now, stagingRead}){
   res.end(PNG);
   return true;
  }
+ const widgetCode=readFileSync(new URL('../dist/binary-probe-widget.js',import.meta.url),'utf8');
+ // Escape a closing script boundary if it occurs in generated JS strings.
+ const escapeAttr=v=>v.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;');
  const html=`<!doctype html><html lang="nl"><meta charset="utf-8"><title>Hosting Manager Plus downloadproef</title>
+ <main data-download-origin="${escapeAttr(origin)}">
  <p>Download het onschuldige PNG-proefbestand. Deze download werkt één keer.</p>
  <button id="download" type="button" disabled>Download proefbestand</button><p id="state" role="status"></p>
- <script>
- const b=document.getElementById('download'), status=document.getElementById('state');
- let current=null;
- function accept(input){
-  const m=input?.binaryProbe;
-  if(!m||typeof m.href!=='string'||!Number.isSafeInteger(m.expires_at)||Date.now()>=m.expires_at)return;
-  const url=new URL(m.href);
-  if(url.origin!==${JSON.stringify(origin)}||!/^\\/_hmp\\/download-probe\\/[A-Za-z0-9_-]{43}$/.test(url.pathname)||url.search||url.hash||url.username||url.password)return;
-  current=m; b.disabled=false; status.textContent='';
- }
- function update(){try{
-  const m=window.openai?.toolResponseMetadata;
-  const tool=m?.mcp_tool_result??m?.call_tool_result;
-  accept(tool?._meta??m);
- }catch{}}
- window.addEventListener('openai:set_globals',update);
- b.addEventListener('click',()=>{
-  if(!current||Date.now()>=current.expires_at){b.disabled=true;status.textContent='Verlopen. Start de proef opnieuw.';return;}
-  if(typeof window.openai?.openExternal!=='function'){status.textContent='Deze ChatGPT-weergave ondersteunt geen download.';return;}
-  window.openai.openExternal({href:current.href,redirectUrl:false});
-  b.disabled=true;current=null;status.textContent='Download aangevraagd.';
- });
- update();
- </script></html>`;
+ </main><script type="module">${widgetCode.replace(/<\/script/gi,'<\\/script')}</script></html>`;
  return {issue,serve,resource:{uri:PROBE_URI,mimeType:'text/html;profile=mcp-app',text:html,_meta:{ui:{csp:{redirectDomains:[origin],connectDomains:[],resourceDomains:[]}}}}};
 }

@@ -66,3 +66,10 @@ synthetic PNG with no-store and never a caller path or arbitrary bytes.
 The fixture proof does not establish safe delivery of customer data.
 A general download function would require owner-verified delivery and actual
 ChatGPT Client validation without exposing tokens or broadening file scope.
+
+The download card uses the MCP Apps SDK to initialize the view and accept
+tool results through the host bridge. Run `npm run build` before testing
+the opted-in probe; the widget bundle is generated under `dist/`, not
+checked into source. If the host does not render the card, inspect only
+the resource-read status and the browser UI. The server logs the fixed
+`resources/read` method label, not URLs, arguments, or capability values.

@@ -203,7 +203,7 @@ export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oa
   // account IDs, token values, arguments, request bodies or response contents.
   const pathname=(req.url??'').split('?')[0];
   const route=pathname==='/mcp'?'mcp':pathname==='/healthz'?'health':pathname.startsWith('/.well-known/')?'metadata':pathname==='/token'?'token':pathname==='/authorize'||pathname.startsWith('/authorize/')?'authorize':pathname.startsWith('/oauth/interaction/')?'interaction':pathname==='/oauth/github/start'?'github_start':pathname==='/oauth/github/callback'?'github_callback':'other';
-  let rpc='none',auth='not_checked',reason='none';
+  let rpc=pathname==='/mcp'&&req.headers['mcp-method']==='resources/read'?'resources/read':'none',auth='not_checked',reason='none';
   res.once('finish',()=>{
    const minute=Math.floor(Date.now()/60000);if(minute!==traceWindow){traceWindow=minute;traceCount=0;}
    if(traceCount>=120)return;traceCount++;
