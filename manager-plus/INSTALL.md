@@ -140,3 +140,25 @@ independently verified HTTPS SHA-256 digests. Each entry contains `path` and
 `sha256`. The existing exact-text tool exposes lossless UTF-8 only after
 matching the live provider root, SSH host key, safe path and complete digest.
 It must refuse if the public file changes. This grants no mutation permission.
+
+### Durable staging SFTP lifecycle (off by default)
+
+This separate lifecycle is limited to explicitly enrolled SFTP subdomains,
+never primary sites. Each policy in `HMP_SFTP_LIFECYCLE_POLICIES` uses the
+same verified staging site, parent and exact provider root as its SFTP
+binding, precisely `prefixes:["hmp-file-lifecycle"]`, and
+`allowCache:false`. The remote `hmp-file-lifecycle` directory must already be
+owner-only (0700). The app must have a separate private durable local state
+directory in `HMP_SFTP_LIFECYCLE_STATE_DIR`, outside all web roots; verify
+persistence across restart before setting `HMP_SFTP_LIFECYCLE_DURABLE_CONFIRMED=true`.
+
+Plain text and CSS fixtures only, max 64 KiB, owner-only files. Plans record
+an independently read and verified original backup with digest, precise
+site and path, and a hash bound to the owner. Replacing or deleting requires
+the expected prior hash. Every apply and rollback still needs approval of
+the exact plan; journal/lock and pre/post readbacks prevent blind retries.
+SFTP creation and deleted-file restoration require server hardlink support
+for no-clobber; replace requires POSIX atomic rename. The candidate file is
+verified and fsynced first. No non-atomic fallback is permitted. Unsupported
+server behavior or ambiguous results demand manual reconciliation before retry.
+The additional text/delete tools are shown only when lifecycle is enabled.
