@@ -205,3 +205,10 @@ does not grant staging writes. The separate private lifecycle policy,
 scope, verified identity and exact file approval remain required. Remove
 the exact secondary entry to disable it; do not revoke the shared package
 key unless every enrolled site using that package should be disconnected.
+
+For the existing native ChatGPT QA plan tools, HMP_SFTP_NATIVE_FIXTURE_SITES
+may explicitly name already enrolled staging lifecycle sites. On these sites
+SFTP lifecycle is narrowed to hmp-file-lifecycle/probe.css; the isolated private
+directory, durable state, OAuth scope, plan-specific consent and all existing
+readback requirements still apply. The option defaults off and cannot add
+any production domain or implicitly enable a staging site.

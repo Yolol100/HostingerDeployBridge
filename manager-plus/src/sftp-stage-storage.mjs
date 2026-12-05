@@ -5,6 +5,7 @@ import {GateError,domain,need,obj,sha} from './security.mjs';
 
 const MAX=64*1024;
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+export const NATIVE_QA_FIXTURE='hmp-file-lifecycle/probe.css';
 const validFile=p=>typeof p==='string'&&/^hmp-file-lifecycle\/[a-z0-9][a-z0-9_-]{0,60}\.(txt|css)$/.test(p);
 
 function rpc(s,method,...args){
@@ -44,8 +45,8 @@ function usableReceipt(meta,data,wanted){
 }
 
 export class SftpStageStorage extends ScopedStorage{
- constructor({transport,...options}){super(options);this.transport=transport;}
- target(site,rel){return this.enabled&&this.policies.has(site)&&validFile(rel);}
+ constructor({transport,fixtureOnlySites=new Set(),...options}){super(options);this.transport=transport;this.fixtureOnlySites=fixtureOnlySites;}
+ target(site,rel){return this.enabled&&this.policies.has(site)&&validFile(rel)&&(!this.fixtureOnlySites.has(site)||rel===NATIVE_QA_FIXTURE);}
  allowedOperations(){return ['replace','create','delete'];}
  async validatePreparation(_sc,_state,old){need(Number.isSafeInteger(old.parent.uid)&&Number.isSafeInteger(old.parent.gid),'SFTP_STAGE_OWNER_UNVERIFIED');}
  plannedPlacement(old){return {mode:0o600,uid:old.parent.uid,gid:old.meta?.gid??old.parent.gid};}
