@@ -32,8 +32,10 @@ Hostinger must use `src/start.mjs` as its entry file. The dedicated entry starts
 ### Read-only ZIP attachment inspection
 
 The existing `inspect_attachment` action still reports the original attachment
-size and SHA-256. Set optional `inspect_zip: true` to also count ZIP central
-directory entries, without reading or returning their payloads or names. This
+size and SHA-256. For recognized ZIP bytes it also counts ZIP central directory
+entries without reading or returning payloads or names, so clients that pass only
+a file still work. Pass `inspect_zip: false` to skip directory inspection, or
+`true` to require it rather than treating rejection as a separate archive status. This
 bounded check supports ZIP files up to 8 MiB, at most 128 entries, and at most
 32 MiB of declared uncompressed data. Ambiguous paths, link entries and
 unsupported formats fail closed. The result is not a content integrity check
