@@ -120,3 +120,12 @@ test('real local SSH protocol: Ed25519 auth, SFTP binary packet read and pin rej
   await new Promise(ok=>server.close(ok));
  }
 });
+test('private key file route is separate from environment secrets',()=>{
+ const settings={HMP_SFTP_TEST_BINDINGS:JSON.stringify([config]),HMP_SFTP_PRIVATE_DIR:'/home/u999/.ssh'};
+ let invoked=0;
+ const readProtectedKey=(dir,slot)=>{invoked++;assert.equal(dir,settings.HMP_SFTP_PRIVATE_DIR);assert.equal(slot,1);return Buffer.from(key);};
+ assert.equal(sftpConfig(settings,{readProtectedKey}).size,1);
+ assert.equal(invoked,1);
+ assert.throws(()=>sftpConfig({...settings,...env()},{readProtectedKey}),{code:'AMBIGUOUS_SFTP_KEY_SOURCE'});
+ assert.throws(()=>sftpConfig({...settings,HMP_SFTP_PRIVATE_DIR:'/tmp'}),{code:'INVALID_SFTP_KEY_DIRECTORY'});
+});

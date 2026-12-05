@@ -84,7 +84,10 @@ provider `root`, plan's public IPv4 `ip`, independently confirmed Ed25519
 `fingerprint` in Hostinger's SHA256 format, numeric `key_slot` (1–7), and
 `files` (explicit .txt or .md fixture paths). The paired
 `HMP_SFTP_KEY_<slot>_BASE64` is the base64-encoded OpenSSH private key; supply
-it only through the app-server's protected secret configuration. Register only
+it only through the app-server's protected secret configuration. Alternatively,
+set `HMP_SFTP_PRIVATE_DIR` to the app service account's own `/home/u…/.ssh`
+(mode 0700) and place the private OpenSSH key there as
+`hmp-staging-sftp-<slot>` (mode 0600). Do not set both sources. Register only
 the matching public key on the intended hosting plan. Use a distinct,
 revocable key per plan. A standard Cloud plan key may permit shell access at
 the provider even though this app only requests SFTP; the app's path policy

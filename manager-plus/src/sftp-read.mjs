@@ -1,4 +1,5 @@
 import {createHash,timingSafeEqual} from 'node:crypto';
+import fs from 'node:fs';
 import posix from 'node:path/posix';
 import ssh2 from 'ssh2';
 import {GateError,need,obj,domain,filePath,publicIPv4,sha} from './security.mjs';
@@ -8,7 +9,26 @@ const SIZE_LIMIT=64*1024, DEADLINE_MS=8000;
 const base64=(s,n)=>typeof s==='string'&&s.length<=n&&Buffer.from(s,'base64').toString('base64')===s&&s.length>0;
 const keyHash=raw=>createHash('sha256').update(raw).digest();
 
-export function sftpConfig(env){
+// The file alternative keeps private material out of the deployment API. The
+// directory and key must belong to the running service UID, with no broad ACL.
+function protectedKey(dir,slot){
+ need(typeof dir==='string'&&/^\/home\/u[0-9]{1,20}\/\.ssh$/.test(dir),'INVALID_SFTP_KEY_DIRECTORY');
+ let fd;
+ try{
+  const owner=process.getuid();
+  const d=fs.lstatSync(dir);
+  need(fs.realpathSync(dir)===dir&&d.isDirectory()&&d.uid===owner&&(d.mode&0o777)===0o700,'INVALID_SFTP_KEY_DIRECTORY');
+  fd=fs.openSync(posix.join(dir,'hmp-staging-sftp-'+slot),fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+  const f=fs.fstatSync(fd);
+  need(f.isFile()&&f.uid===owner&&f.nlink===1&&(f.mode&0o777)===0o600&&f.size>0&&f.size<=8192,'INVALID_SFTP_PRIVATE_KEY_FILE');
+  const bytes=Buffer.alloc(f.size+1);
+  need(fs.readSync(fd,bytes,0,bytes.length,0)===f.size,'INVALID_SFTP_PRIVATE_KEY_FILE');
+  return bytes.subarray(0,f.size);
+ }catch(e){throw e instanceof GateError?e:new GateError('INVALID_SFTP_PRIVATE_KEY_FILE');}
+ finally{if(fd!==undefined)fs.closeSync(fd);}
+}
+
+export function sftpConfig(env,{readProtectedKey=protectedKey}={}){
  const raw=env.HMP_SFTP_TEST_BINDINGS;
  if(raw===undefined||raw==='')return new Map();
  need(typeof raw==='string'&&raw.length<=16000,'INVALID_SFTP_CONFIGURATION');
@@ -29,8 +49,9 @@ export function sftpConfig(env){
   need(Array.isArray(files)&&files.length>0&&files.length<=8&&new Set(files).size===files.length,'INVALID_SFTP_TEST_FILES');
   for(const name of files)need(filePath(name)&&/\.(txt|md)$/i.test(name),'INVALID_SFTP_TEST_FILE');
   const private64=env['HMP_SFTP_KEY_'+key_slot+'_BASE64'];
-  need(base64(private64,12000),'INVALID_SFTP_PRIVATE_KEY');
-  const privateKey=Buffer.from(private64,'base64');
+  need(!(private64!==undefined&&env.HMP_SFTP_PRIVATE_DIR!==undefined),'AMBIGUOUS_SFTP_KEY_SOURCE');
+  if(private64!==undefined)need(base64(private64,12000),'INVALID_SFTP_PRIVATE_KEY');
+  const privateKey=private64===undefined?readProtectedKey(env.HMP_SFTP_PRIVATE_DIR,key_slot):Buffer.from(private64,'base64');
   const parsed=ssh2.utils.parseKey(privateKey);
   need(!Array.isArray(parsed)&&parsed?.type==='ssh-ed25519'&&parsed.isPrivateKey(),'INVALID_SFTP_PRIVATE_KEY');
   const id=sha(parsed.getPublicSSH());
