@@ -73,3 +73,12 @@ the opted-in probe; the widget bundle is generated under `dist/`, not
 checked into source. If the host does not render the card, inspect only
 the resource-read status and the browser UI. The server logs the fixed
 `resources/read` method label, not URLs, arguments, or capability values.
+
+The authenticated resource reader serves the current download card on the
+current URI and the one exact historical URI retained by some clients. Only
+the current URI is advertised. Other URIs remain rejected. The fixed
+`UI_RESOURCE_CURRENT`, `UI_RESOURCE_LEGACY`, `UI_RESOURCE_UNKNOWN`, and
+`UI_RESOURCE_UNAVAILABLE` log categories distinguish an actual resource
+response from a JSON-RPC error with HTTP 200, without logging the URI or
+anything from private metadata. A server response still does not prove
+the client rendered the card or completed a download.

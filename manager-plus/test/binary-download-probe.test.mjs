@@ -1,16 +1,17 @@
+import {ReadResourceResultSchema,ListResourcesResultSchema,TextResourceContentsSchema} from '@modelcontextprotocol/core';
 import {request} from 'node:http';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mountProbe} from '../widget/binary-probe-view.mjs';
 import {createServer,handler,TOOLS} from '../src/server.mjs';
-import {createBinaryDownloadProbe,PROBE_NAME,PROBE_URI,widgetMeta} from '../src/binary-download-probe.mjs';
+import {createBinaryDownloadProbe,PROBE_NAME,PROBE_URI,PROBE_URI_LEGACY,widgetMeta} from '../src/binary-download-probe.mjs';
 import {BINARY_QA_SHA256} from '../src/sftp-stage-storage.mjs';
 import {sha} from '../src/security.mjs';
 
 async function fixture(t,{probe=true}={}){
  let now=Date.now();
  const local='http://127.0.0.1';
- let port, url;
+ let port, url;const diagnostics=[];
  const tickets=createBinaryDownloadProbe({origin:'https://hmp.example.test',now:()=>now});
  const active=probe?tickets:undefined;
  const server=createServer({publicUrl:local,issuer:local,
@@ -19,7 +20,7 @@ async function fixture(t,{probe=true}={}){
    return {subject:'owner',scopes:new Set(['hosting:read'])};
   },
   invoke:handler({policies:new Map(),binaryDownloadProbe:active}),
-  ...(probe?{binaryDownloadProbe:active,toolCatalog:TOOLS}:{}),acceptedHosts:['127.0.0.1'],modernProtocol:true
+  ...(probe?{binaryDownloadProbe:active,toolCatalog:TOOLS}:{}),acceptedHosts:['127.0.0.1'],modernProtocol:true,diagnostic:x=>diagnostics.push(x)
  });
  await new Promise((res,rej)=>{server.listen(0,'127.0.0.1',res);server.once('error',rej)});
  t.after(()=>new Promise(r=>server.close(r)));
@@ -30,11 +31,12 @@ async function fixture(t,{probe=true}={}){
    r.on('end',()=>{const b=Buffer.concat(chunks);resolve({status:r.statusCode,headers:{get:name=>r.headers[name]},json:async()=>JSON.parse(b),arrayBuffer:async()=>b});});
   });q.on('error',reject);q.end(body);
  });
- const call=(method,params,authenticated=true)=>send('/mcp',{method:'POST',headers:{
+ const call=(method,params,authenticated=true,modernMode=false)=>send('/mcp',{method:'POST',headers:{
   host:'127.0.0.1',
   'content-type':'application/json',accept:'application/json, text/event-stream',
-  ...(authenticated?{authorization:'Bearer fixture-owner'}:{})
- },body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
+  ...(authenticated?{authorization:'Bearer fixture-owner'}:{}),
+  ...(modernMode?{'mcp-protocol-version':'2026-07-28','mcp-method':method}:{})
+ },body:JSON.stringify({jsonrpc:'2.0',id:1,method,params:modernMode?{...params,_meta:{'io.modelcontextprotocol/protocolVersion':'2026-07-28','io.modelcontextprotocol/clientCapabilities':{}}}:params})});
  const modern=()=>send('/mcp',{method:'POST',headers:{
     host:'127.0.0.1','content-type':'application/json',accept:'application/json, text/event-stream',
     authorization:'Bearer fixture-owner','mcp-protocol-version':'2026-07-28','mcp-method':'tools/call','mcp-name':PROBE_NAME
@@ -43,7 +45,7 @@ async function fixture(t,{probe=true}={}){
  }})});
  const http=(href,method='GET')=>send(new URL(href).pathname,{method,headers:{host:'127.0.0.1'}});
  const make=()=>call('tools/call',{name:PROBE_NAME,arguments:{source:'self_test'}}).then(r=>r.json());
- return {call,http,make,modern,advance:n=>{now+=n}};
+ return {call,http,make,modern,diagnostics,advance:n=>{now+=n}};
 }
 test('authenticated MCP fixture downloads exact bytes once; token lives only in widget metadata',async t=>{
  const f=await fixture(t);
@@ -130,4 +132,38 @@ test('modern MCP reply keeps widget-only URL separate and preserves protocol met
  assert.equal(result._meta['io.modelcontextprotocol/serverInfo'].name,'hostinger-manager-plus');
  assert.match(result._meta.binaryProbe.href,/^https:\/\/hmp\.example\.test\//);
  assert.ok(!JSON.stringify([result.content,result.structuredContent]).includes(result._meta.binaryProbe.href));
+});
+
+test('both exact card URIs return an SDK-valid card, current is the only advertised URI',async t=>{
+ const f=await fixture(t);
+ for(const modernMode of [false,true]){
+  const listed=await (await f.call('resources/list',{},true,modernMode)).json();
+  const catalog=ListResourcesResultSchema.parse(listed.result);
+  assert.deepEqual(catalog.resources.map(r=>r.uri),[PROBE_URI]);
+  const results=[];
+  for(const uri of [PROBE_URI,PROBE_URI_LEGACY]){
+   const read=await f.call('resources/read',{uri},true,modernMode);
+   const value=await read.json();
+   assert.equal(read.status,200);
+   assert.equal(value.error,undefined);
+   if(modernMode)assert.equal(value.result.resultType,'complete');
+   const {contents}=ReadResourceResultSchema.parse(value.result);
+   assert.equal(contents.length,1);
+   const card=TextResourceContentsSchema.parse(contents[0]);
+   assert.equal(card.uri,uri);
+   assert.equal(card.mimeType,'text/html;profile=mcp-app');
+   assert.match(card.text,/<button id="download"/);
+   results.push(card.text);
+  }
+  assert.equal(...results);
+ }
+ const unknown='ui://hosting-manager-plus/another-private-card.html';
+ const r=await f.call('resources/read',{uri:unknown});
+ assert.equal(r.status,200);
+ assert.equal((await r.json()).error.code,-32602);
+ assert.equal((await f.call('resources/read',{uri:PROBE_URI_LEGACY},false,true)).status,401);
+ assert.ok(f.diagnostics.some(x=>x.endsWith('reason=UI_RESOURCE_CURRENT')));
+ assert.ok(f.diagnostics.some(x=>x.endsWith('reason=UI_RESOURCE_LEGACY')));
+ assert.ok(f.diagnostics.some(x=>x.endsWith('reason=UI_RESOURCE_UNKNOWN')));
+ assert.ok(f.diagnostics.every(x=>!x.includes('another-private-card')&&!x.includes(PROBE_URI_LEGACY)&&!x.includes(PROBE_URI)));
 });

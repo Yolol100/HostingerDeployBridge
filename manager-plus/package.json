@@ -21,6 +21,7 @@
     "yauzl": "3.4.0"
   },
   "devDependencies": {
+    "@modelcontextprotocol/core": "2.4.0",
     "@modelcontextprotocol/ext-apps": "2.0.4",
     "esbuild": "0.28.2"
   }

@@ -4,6 +4,7 @@ import {need,sha} from './security.mjs';
 import {BINARY_QA_SHA256} from './sftp-stage-storage.mjs';
 
 export const PROBE_NAME='download_binary_probe';
+export const PROBE_URI_LEGACY='ui://hosting-manager-plus/binary-download-probe.html';
 export const PROBE_URI='ui://hosting-manager-plus/binary-download-probe-v2.html';
 export const PROBE_ORIGIN='https://ambient-red-salmon-75.hostingersite.com';
 const ROUTE='/_hmp/download-probe/';
