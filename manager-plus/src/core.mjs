@@ -8,6 +8,7 @@ import {providerRoot} from './provider.mjs';
 const LIMIT=8*1024*1024, TEXT_LIMIT=64*1024, MAX_PLANS=32;
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const HASH=/^[a-f0-9]{64}$/;
+export const ATTACHMENT_SOURCE_PROBE_FILENAME = /^hmp-origin-probe-[a-f0-9]{24}\.css$/;
 // File IDs are opaque provider metadata: never use them as a URL, path, key,
  // or authority. Only bound and validate the value as a single printable token.
 function validAttachmentRef(v){return typeof v==='string'&&v.length>0&&v.length<=512&&!/[^!-~]/.test(v);}
@@ -38,8 +39,8 @@ export function stagingPolicies(rows){
 }
 
 export class ScopedStorage {
-  constructor({provider,policies,stateDir,enabled=false,downloadHosts=[],download=httpsBytes,now=()=>Date.now()}){
-    this.provider=provider;this.policies=policies;this.enabled=enabled===true;this.stateDir=stateDir;this.downloadHosts=downloadHosts;this.download=download;this.now=now;
+  constructor({provider,policies,stateDir,enabled=false,downloadHosts=[],attachmentSourceProbeName=null,download=httpsBytes,now=()=>Date.now()}){
+    this.provider=provider;this.policies=policies;this.enabled=enabled===true;this.stateDir=stateDir;this.downloadHosts=downloadHosts;this.attachmentSourceProbeName=attachmentSourceProbeName;this.download=download;this.now=now;
   }
   async scope(site,rel=null){
     const r=await this.provider.resolve(domain(site));const p=this.policies.get(site);
@@ -76,6 +77,16 @@ export class ScopedStorage {
   }
   async inspectAttachment(file){
     obj(file,['download_url','file_id'],['mime_type','file_name']);
+    if(this.attachmentSourceProbeName&&file.file_name===this.attachmentSourceProbeName){
+      // Owner-only, exact synthetic filename, classify without resolving or fetching.
+      const diagnostic=attachmentLinkDiagnostic(file.download_url,this.downloadHosts);
+      let hostname=null;
+      if(diagnostic.link_format==='https'){
+        const host=new URL(file.download_url).hostname;
+        if(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.oaiusercontent\.com$/.test(host))hostname=host;
+      }
+      return {status:'ATTACHMENT_SOURCE_PROBE_NO_FETCH',...diagnostic,hostname,file_reference_valid:validAttachmentRef(file.file_id),website_changed:false};
+    }
     need(validAttachmentRef(file.file_id),'INVALID_FILE_REFERENCE');
     let data;
     try {

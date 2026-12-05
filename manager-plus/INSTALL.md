@@ -40,6 +40,13 @@ Zet onderstaande waarden alleen in Hostinger, nooit in GitHub of ChatGPT. Hostin
 | `HMP_STAGING_POLICIES` | `[]` totdat specifieke staging-sites zijn beoordeeld |
 | `HMP_FILE_DOWNLOAD_HOSTS` | `[]` totdat toegestane uploadbronnen zijn vastgesteld |
 
+Voor een eenmalige herkomstcontrole kan de enkele OAuth-eigenaar met uitgeschakelde
+downloads tijdelijk `HMP_ATTACHMENT_SOURCE_PROBE_NAME` zetten op een synthetisch
+bestand `hmp-origin-probe-<24 hextekens>.css`. De inspectietool geeft uitsluitend
+de gevalideerde HTTPS-hostnaam (geen bestands-ID, pad of query) en benadert het
+bestand niet. De instelling is standaard uit. Verwijder de instelling vóór het
+configureren van downloads; gebruik geen wildcard en verifieer de exacte host apart.
+
 De GitHub OAuth App callback-URL moet exact zijn:
 
 `https://ambient-red-salmon-75.hostingersite.com/oauth/github/callback`

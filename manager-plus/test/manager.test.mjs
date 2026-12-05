@@ -145,6 +145,25 @@ test('file references are opaque bounded tokens; rejected inputs cannot trigger 
  assert.equal(fetches,2);
 });
 
+test('optional synthetic attachment source probe exposes only a vetted hostname, never fetching',async t=>{
+ const f=await fixture(t);
+ f.storage.download=async()=>assert.fail('diagnostic must not fetch');
+ const file_name='hmp-origin-probe-75f4b8a0b1d3ac702e5aa101.css';
+ const probe={file_id:'',file_name,download_url:'https://example-files.oaiusercontent.com/DO_NOT_SHOW?secret=DO_NOT_SHOW'};
+ await assert.rejects(f.storage.inspectAttachment(probe),{code:'INVALID_FILE_REFERENCE'});
+ f.storage.attachmentSourceProbeName=file_name;
+ const result=await f.storage.inspectAttachment(probe);
+ assert.deepEqual(result,{status:'ATTACHMENT_SOURCE_PROBE_NO_FETCH',link_format:'https',host_class:'other_openai_file_domain',configured_origin:false,hostname:'example-files.oaiusercontent.com',file_reference_valid:false,website_changed:false});
+ assert.doesNotMatch(JSON.stringify(result),/DO_NOT_SHOW|hmp-origin-probe|download_url/);
+ for(const download_url of ['https://oaiusercontent.com.example.test/x','https://a.b.oaiusercontent.com/x','https://name:secret@example-files.oaiusercontent.com/x','https://example-files.oaiusercontent.com:9443/x','https://example-files.oaiusercontent.com/#fragment','http://example-files.oaiusercontent.com/x','https://127.0.0.1/x']){
+  assert.equal((await f.storage.inspectAttachment({...probe,download_url})).hostname,null);
+ }
+ await assert.rejects(f.storage.inspectAttachment({...probe,file_name:'other.css'}),{code:'INVALID_FILE_REFERENCE'});
+ await assert.rejects(f.storage.prepareAttachment(SUB,{site:SITE,path:REL,operation:'replace',file:probe}),{code:'INVALID_FILE_REFERENCE'});
+ assert.deepEqual(await fs.readdir(f.stateDir),[]);
+ assert.deepEqual(await fs.readFile(f.full),old);
+});
+
 test('attachment diagnosis never adds a download origin and existing link rejection is preserved',async t=>{
  const f=await fixture(t);
  let fetches=0;

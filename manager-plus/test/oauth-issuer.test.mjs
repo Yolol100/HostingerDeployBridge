@@ -4,7 +4,7 @@ import {generateKeyPairSync} from 'node:crypto';
 import http from 'node:http';
 import Provider from 'oidc-provider';
 import {createOAuthIssuer,oauthConfig,OAUTH_CLIENT_ID} from '../src/oauth-issuer.mjs';
-import {createServer} from '../src/server.mjs';
+import {configure,createServer} from '../src/server.mjs';
 import {createVerifier} from '../src/security.mjs';
 
 const ORIGIN='https://ambient-red-salmon-75.hostingersite.com';
@@ -27,6 +27,15 @@ test('Hostinger OAuth config fails closed for missing login, allowlist, weak key
   {HMP_OAUTH_COOKIE_KEY:'short'},
   {HMP_OAUTH_SIGNING_PRIVATE_JWK:JSON.stringify({kty:'RSA',n:'abc',e:'AQAB'})},
  ])assert.throws(()=>oauthConfig({...env,...change},ORIGIN));
+});
+
+test('attachment source probe is only available on the single-owner app with downloads disabled',()=>{
+ const name='hmp-origin-probe-75f4b8a0b1d3ac702e5aa101.css';
+ const setup={...env,HMP_PUBLIC_URL:ORIGIN,HMP_AUTH_MODE:'hostinger-oauth',HMP_HOSTINGER_API_TOKEN:'x'.repeat(48),HMP_ALLOWED_ORDERS:'[1]',HMP_ATTACHMENT_SOURCE_PROBE_NAME:name};
+ assert.equal(configure(setup).ready,true);
+ for(const change of [{HMP_ALLOWED_GITHUB_IDS:'[123456,123457]'},{HMP_ATTACHMENT_SOURCE_PROBE_NAME:'other.css'},{HMP_ATTACHMENT_SOURCE_PROBE_NAME:name+'\n'},{HMP_FILE_DOWNLOAD_HOSTS:'["files.oaiusercontent.com"]'}]){
+  assert.throws(()=>configure({...setup,...change}),{code:'INVALID_ATTACHMENT_SOURCE_PROBE_CONFIG'});
+ }
 });
 
 class TestAdapter{
