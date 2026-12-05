@@ -6,8 +6,9 @@ import {ScopedStorage,stagingPolicies} from './core.mjs';
 import {BRIDGE_TOOLS} from './bridge-protocol.mjs';
 import {createBridgeVerifier} from './bridge-verifier.mjs';
 import {createOAuthIssuer,oauthConfig} from './oauth-issuer.mjs';
+import {createSftpReader,sftpConfig} from './sftp-read.mjs';
 
-export const VERSION='0.3.12';
+export const VERSION='0.3.13';
 const VERSIONS=['2025-03-26','2025-06-18','2025-11-25'];
 const MODERN_VERSION='2026-07-28';
 const MCP_META='io.modelcontextprotocol/';
@@ -37,7 +38,7 @@ export const TOOLS=[
  tool('resolve_site','Verify the exact target','Resolve a site to its current parent, relative root and allowed capabilities. Never assume a test-looking name authorizes writes.',object({site})),
  tool('list_files','Browse website files','List provider file metadata for an explicit site-relative directory. This is not binary readback.',object({site,directory:rel,offset:{type:'integer',minimum:0}},['site','directory'])),
  tool('read_preview','Read provider text preview','Read up to 200 lines of a supported text file. Not a lossless backup.',object({site,path:rel})),
- tool('read_exact_text','Read exact authorized staging text','Read original UTF-8 bytes and SHA-256 from a verified, locally accessible staging scope.',object({site,path:rel})),
+ tool('read_exact_text','Read exact authorized staging text','Read original UTF-8 bytes and SHA-256 from verified local staging or an independently approved SFTP test file.',object({site,path:rel})),
  tool('inspect_attachment','Verify attached file reception','Download the selected ChatGPT attachment into bounded memory and report its byte count and SHA-256. No storage or website changes.',object({file}),false,false,{'openai/fileParams':['file']}),
  tool('prepare_attachment','Prepare attached file upload','Receive the selected ChatGPT file directly, create a durable private backup and exact-file plan. No website write. Existing-file replacement or explicitly allowed creation.',object({site,path:rel,operation:{type:'string',enum:['replace','create']},file}),true,false,{'openai/fileParams':['file']}),
  tool('prepare_text_change','Prepare exact text replacement','Prepare complete UTF-8 replacement text against an independently read exact original digest. No website write.',object({site,path:rel,expected_sha256:str,text:str}),true),
@@ -47,7 +48,7 @@ export const TOOLS=[
  tool('clear_staging_cache','Clear verified staging cache','Use Hostinger API to clear only the explicitly approved staging installation. WordPress plugin cache may require separate action.',object({site,confirm_site:site}),true,true)
 ];
 function result(data){return {content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data};}
-export function handler({provider,storage,policies}){
+export function handler({provider,storage,policies,sftp}){
  return async function call(name,args,actor){
   const desc=TOOLS.find(t=>t.name===name);need(desc,'UNKNOWN_TOOL');
   need(actor?.scopes?.has('hosting:read'),'INSUFFICIENT_SCOPE');if(!desc.annotations.readOnlyHint)need(actor.scopes.has('hosting:stage'),'INSUFFICIENT_SCOPE');
@@ -66,7 +67,7 @@ export function handler({provider,storage,policies}){
    case 'resolve_site':{obj(args,['site']);const r=await provider.resolve(domain(args.site));let configured=false;try{await storage.scope(r.domain);configured=true;}catch{}return {site:r.domain,parent:r.parent,relative_root:r.relativeRoot,environment:configured?'approved_staging':'primary_or_unclassified',file_write_configured:storage.enabled&&configured,local_storage_preflight:'REQUIRED_PER_FILE',provider_read_available:true,note:'Configuration is not proof of filesystem access or a successful write.'};}
    case 'list_files':{obj(args,['site','directory'],['offset']);const r=await provider.resolve(domain(args.site));return provider.listFiles(r,relative(args.directory,true),args.offset??0);}
    case 'read_preview':{obj(args,['site','path']);need(/\.(php|css|js|mjs|html|htm|json|txt|md)$/i.test(args.path),'TEXT_FILE_REQUIRED');const r=await provider.resolve(domain(args.site));return provider.preview(r,filePath(args.path));}
-   case 'read_exact_text':{obj(args,['site','path']);return storage.readText(args.site,args.path);}
+   case 'read_exact_text':{obj(args,['site','path']);if(sftp?.configured(args.site))return sftp.read(args.site,args.path);return storage.readText(args.site,args.path);}
    case 'inspect_attachment':obj(args,['file']);return storage.inspectAttachment(args.file);
    case 'prepare_attachment':return storage.prepareAttachment(actor.subject,args);
    case 'prepare_text_change':return storage.prepareText(actor.subject,args);
@@ -179,8 +180,10 @@ export function configure(env=process.env){
  const provider=new HostingerProvider(providerOptions);
  const readProvider=ownerActiveReadScope({mode,publicUrl,ownerCount,override:env.HMP_READ_ORDER_SCOPE})?new ActiveReadProvider(providerOptions):provider;
  const policies=stagingPolicies(envJSON(env,'HMP_STAGING_POLICIES',[]));if(bridge)need(policies.size===0,'CENTRAL_MODE_NO_STAGING_POLICIES');const downloadHosts=envJSON(env,'HMP_FILE_DOWNLOAD_HOSTS',[]);need(Array.isArray(downloadHosts)&&downloadHosts.length<=30&&downloadHosts.every(h=>typeof h==='string'&&domain(h)===h),'INVALID_DOWNLOAD_HOSTS');
+ const bindings=sftpConfig(env);need(!bindings.size||hostingerOAuth,'SFTP_OWNER_OAUTH_REQUIRED');
+ const sftp=bindings.size?createSftpReader({bindings,provider:readProvider}):undefined;
  const storage=new ScopedStorage({provider,policies,stateDir:env.HMP_PRIVATE_STATE_DIR,enabled:env.HMP_ENABLE_LOCAL_WRITES==='true'&&env.HMP_DURABLE_STATE_CONFIRMED==='true',downloadHosts});
- return {publicUrl,issuer,...authentication,invoke:handler({provider:readProvider,storage,policies}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{})};
+ return {publicUrl,issuer,...authentication,invoke:handler({provider:readProvider,storage,policies,sftp}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{})};
 }
 export function startServer(env=process.env){
  let options;try{options=configure(env);}catch{ // A partially configured service exposes no tools or provider access.

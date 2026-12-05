@@ -1,0 +1,116 @@
+import {createHash,timingSafeEqual} from 'node:crypto';
+import posix from 'node:path/posix';
+import ssh2 from 'ssh2';
+import {GateError,need,obj,domain,filePath,publicIPv4,sha} from './security.mjs';
+import {providerRoot} from './provider.mjs';
+
+const SIZE_LIMIT=64*1024, DEADLINE_MS=8000;
+const base64=(s,n)=>typeof s==='string'&&s.length<=n&&Buffer.from(s,'base64').toString('base64')===s&&s.length>0;
+const keyHash=raw=>createHash('sha256').update(raw).digest();
+
+export function sftpConfig(env){
+ const raw=env.HMP_SFTP_TEST_BINDINGS;
+ if(raw===undefined||raw==='')return new Map();
+ need(typeof raw==='string'&&raw.length<=16000,'INVALID_SFTP_CONFIGURATION');
+ let rows;try{rows=JSON.parse(raw);}catch{throw new GateError('INVALID_SFTP_CONFIGURATION');}
+ need(Array.isArray(rows)&&rows.length<=7,'INVALID_SFTP_CONFIGURATION');
+ const out=new Map(), orders=new Set(), keys=new Set(), fingerprints=new Set();
+ for(const row of rows){
+  obj(row,['site','parent','order','account','root','ip','fingerprint','key_slot','files']);
+  const {site,parent,order,account,root,ip,fingerprint,key_slot,files}=row;
+  need(domain(site)&&domain(parent)&&site.endsWith('.'+parent),'INVALID_SFTP_TEST_SITE');
+  need(Number.isSafeInteger(order)&&order>0&&typeof account==='string'&&/^u[0-9]{1,20}$/.test(account),'INVALID_SFTP_ACCOUNT');
+  need(providerRoot(root).startsWith('/home/'+account+'/domains/'+parent+'/public_html/'),'INVALID_SFTP_TEST_ROOT');
+  need(publicIPv4(ip),'INVALID_SFTP_HOST');
+  need(typeof fingerprint==='string'&&/^SHA256:[A-Za-z0-9+/]{43}$/.test(fingerprint),'INVALID_SFTP_HOST_KEY');
+  const pin=Buffer.from(fingerprint.slice(7)+'=','base64');
+  need(pin.toString('base64')===fingerprint.slice(7)+'=','INVALID_SFTP_HOST_KEY');
+  need(Number.isSafeInteger(key_slot)&&key_slot>=1&&key_slot<=7&&!keys.has(key_slot)&&!orders.has(order)&&!out.has(site),'DUPLICATE_SFTP_BINDING');
+  need(Array.isArray(files)&&files.length>0&&files.length<=8&&new Set(files).size===files.length,'INVALID_SFTP_TEST_FILES');
+  for(const name of files)need(filePath(name)&&/\.(txt|md)$/i.test(name),'INVALID_SFTP_TEST_FILE');
+  const private64=env['HMP_SFTP_KEY_'+key_slot+'_BASE64'];
+  need(base64(private64,12000),'INVALID_SFTP_PRIVATE_KEY');
+  const privateKey=Buffer.from(private64,'base64');
+  const parsed=ssh2.utils.parseKey(privateKey);
+  need(!Array.isArray(parsed)&&parsed?.type==='ssh-ed25519'&&parsed.isPrivateKey(),'INVALID_SFTP_PRIVATE_KEY');
+  const id=sha(parsed.getPublicSSH());
+  need(!fingerprints.has(id),'REUSED_SFTP_PRIVATE_KEY');
+  fingerprints.add(id);orders.add(order);keys.add(key_slot);
+  out.set(site,{site,parent,order,account,root,ip,pin,privateKey,files:new Set(files)});
+ }
+ return out;
+}
+
+function call(sftp,method,...args){
+ return new Promise((resolve,reject)=>sftp[method](...args,(err,...v)=>err?reject(new GateError('SFTP_OPERATION_FAILED')):resolve(v)));
+}
+const one=async(...args)=>(await call(...args))[0];
+
+export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.Client()}){
+ let busy=false;
+ return {
+  configured:site=>bindings.has(site),
+  async read(site,file){
+   domain(site);filePath(file);
+   const conf=bindings.get(site);
+   need(conf?.files.has(file),'SFTP_TEST_FILE_NOT_ALLOWED');
+   // Require fresh provider evidence; never infer a subdomain's document root from its name.
+   const verified=await provider.resolve(site);
+   need(verified?.domain===site&&verified.parent===conf.parent&&verified.order===conf.order&&verified.account===conf.account&&verified.root===conf.root,'SFTP_SCOPE_MISMATCH');
+   need(!busy,'SFTP_BUSY');busy=true;
+   let client,timer,ended=false;
+   try{
+    client=clientFactory();
+    const workload=new Promise((resolve,reject)=>{
+     client.on('error',()=>reject(new GateError('SFTP_CONNECTION_FAILED')));
+     client.on('close',()=>{if(!ended)reject(new GateError('SFTP_CONNECTION_CLOSED'));});
+     client.once('ready',()=>{
+      client.sftp((err,sftp)=>{
+       if(err){reject(new GateError('SFTP_UNAVAILABLE'));return;}
+       readExact(sftp,conf.root,file).then(resolve,reject);
+      });
+     });
+     client.connect({host:conf.ip,port:65002,username:conf.account,privateKey:conf.privateKey,
+      readyTimeout:DEADLINE_MS,algorithms:{serverHostKey:['ssh-ed25519']},
+      hostVerifier:raw=>Buffer.isBuffer(raw)&&timingSafeEqual(keyHash(raw),conf.pin)});
+    });
+    const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>reject(new GateError('SFTP_TIMEOUT')),DEADLINE_MS);});
+    return await Promise.race([workload,timeout]);
+   }catch(e){throw e instanceof GateError?e:new GateError('SFTP_CONNECTION_FAILED');}
+   finally{ended=true;clearTimeout(timer);client?.destroy();busy=false;}
+  }
+ };
+}
+
+async function assertPath(sftp,root,file){
+ need(await one(sftp,'realpath',root)===root,'SFTP_ROOT_MISMATCH');
+ let cursor=root;
+ const parts=file.split('/');
+ for(const [i,part] of parts.entries()){
+  cursor=posix.join(cursor,part);
+  const attr=await one(sftp,'lstat',cursor);
+  need(i===parts.length-1?attr.isFile():attr.isDirectory(),'SFTP_UNSAFE_PATH');
+ }
+ need(await one(sftp,'realpath',cursor)===cursor,'SFTP_UNSAFE_PATH');
+ return cursor;
+}
+async function readExact(sftp,root,file){
+ const remote=await assertPath(sftp,root,file);
+ const handle=await one(sftp,'open',remote,'r');
+ try{
+  const before=await one(sftp,'fstat',handle);
+  need(before.isFile()&&Number.isSafeInteger(before.size)&&before.size>=0&&before.size<=SIZE_LIMIT,'SFTP_FILE_TOO_LARGE_OR_NOT_REGULAR');
+  const bytes=Buffer.alloc(before.size);
+  for(let offset=0;offset<bytes.length;){
+   const want=Math.min(16384,bytes.length-offset);
+   const [n]=await call(sftp,'read',handle,bytes,offset,want,offset);
+   need(Number.isSafeInteger(n)&&n>0&&n<=want,'SFTP_INCOMPLETE_READ');
+   offset+=n;
+  }
+  const after=await one(sftp,'fstat',handle), current=await one(sftp,'lstat',remote);
+  await assertPath(sftp,root,file);
+  need([after,current].every(a=>a.isFile()&&a.size===before.size&&a.mtime===before.mtime),'SFTP_READ_CHANGED');
+  let content;try{content=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);}catch{throw new GateError('SFTP_FILE_NOT_UTF8');}
+  return {path:file,content,size_bytes:bytes.length,sha256:sha(bytes),source:'sftp_exact_read_only'};
+ }finally{await one(sftp,'close',handle);}
+}
