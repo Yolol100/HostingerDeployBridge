@@ -131,7 +131,7 @@ async function exerciseOAuth(t,{offlineScope=true,remember=true,assertModern=tru
  assert.equal(interactionCookie.path,'/oauth');assert.equal(interactionCookie.attrs.get('httponly'),true);assert.equal(interactionCookie.attrs.get('secure'),true);assert.equal(String(interactionCookie.attrs.get('samesite')).toLowerCase(),'lax');
  for(const route of ['/oauth/github/start','/oauth/github/callback'])assert.match(cookieHeader(jar,ORIGIN+route),/_interaction=/);
  for(const route of ['/mcp','/healthz','/oauth-other'])assert.doesNotMatch(cookieHeader(jar,ORIGIN+route),/(?:^|; )_interaction=/);
- response=await getRequest(localPath(response.headers.location,port),{Cookie:jar});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,200);assert.match(response.body,/Doorgaan met GitHub/);assert.equal(response.headers['referrer-policy'],'no-referrer');
+ response=await getRequest(localPath(response.headers.location,port),{Cookie:jar});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,200);assert.match(response.body,/Doorgaan met GitHub/);assert.equal(response.headers['referrer-policy'],'no-referrer');assert.match(response.headers['content-security-policy'],/; form-action 'self';/);
  const uid=response.body.match(/\/oauth\/github\/start\?uid=([^"&]+)/)?.[1];assert.ok(uid);
  response=await getRequest(`http://127.0.0.1:${server.address().port}/oauth/github/start?uid=${uid}`,{Cookie:jar});assert.equal(response.status,302);
  const githubUrl=new URL(response.headers.location);assert.equal(githubUrl.origin,'https://github.com');const githubState=githubUrl.searchParams.get('state');assert.ok(githubState);
@@ -142,6 +142,7 @@ async function exerciseOAuth(t,{offlineScope=true,remember=true,assertModern=tru
  // A same-origin browser navigation POST sends Origin: null under no-referrer.
  // Keep strict origin validation, and preserve the real origin for this form only.
  assert.equal(response.headers['referrer-policy'],'same-origin');
+ assert.match(response.headers['content-security-policy'],/; form-action 'self' https:\/\/chatgpt\.com\/connector_platform_oauth_redirect;/);
  const browserOrigin=response.headers['referrer-policy']==='no-referrer'?'null':ORIGIN;
  const csrf=response.body.match(/name="csrf" value="([A-Za-z0-9_-]+)"/)?.[1];assert.ok(csrf);
  const form=new URLSearchParams({csrf,decision:remember&&!offlineScope?'approve_persistent':'approve'}).toString();
@@ -156,6 +157,8 @@ async function exerciseOAuth(t,{offlineScope=true,remember=true,assertModern=tru
  response=await postRequest(formUrl,{...formHeaders,Origin:browserOrigin},form);updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,303,response.body);
  const nextUrl=localPath(response.headers.location,port);response=await getRequest(nextUrl,{Cookie:jar});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,303,response.body);
  const callbackUrl=new URL(response.headers.location);assert.equal(callbackUrl.origin,'https://chatgpt.com');assert.equal(callbackUrl.searchParams.get('state'),'chatgpt-state-fixture');assert.equal(callbackUrl.searchParams.get('iss'),ORIGIN);const code=callbackUrl.searchParams.get('code');assert.ok(code);
+ assert.ok(oauthTrace.includes('HMP_OAUTH_CALLBACK outcome=code_issued'));
+ assert.ok(!oauthTrace.some(line=>line.includes(code)||line.includes(callbackUrl.searchParams.get('state'))));
  const tokenBody=new URLSearchParams({grant_type:'authorization_code',code,redirect_uri:callback,client_id:OAUTH_CLIENT_ID,code_verifier:verifier,resource:ORIGIN+'/mcp'}).toString();
  response=await postRequest(`http://127.0.0.1:${server.address().port}/token`,{'Content-Type':'application/x-www-form-urlencoded',Accept:'application/json'},tokenBody);assert.equal(response.status,200,response.body);const token=JSON.parse(response.body);assert.equal(token.token_type,'Bearer');assert.equal(Boolean(token.refresh_token),remember);assert.ok(token.access_token);
  assert.deepEqual(oauthTrace.filter(x=>x.startsWith('HMP_OAUTH_GRANT')),['HMP_OAUTH_GRANT type=authorization_code refresh_issued='+(remember?'yes':'no')]);
@@ -179,6 +182,7 @@ async function exerciseOAuth(t,{offlineScope=true,remember=true,assertModern=tru
    assert.match(new URL(reused.headers.location,ORIGIN).pathname,/^\/oauth\/interaction\//,'reuse skipped explicit persistent-consent choice');
    const choiceUrl=localPath(reused.headers.location,port);
    reused=await getRequest(choiceUrl,{Cookie:jar});updateCookies(jar,reused.headers['set-cookie']);
+   assert.match(reused.headers['content-security-policy'],/; form-action 'self' https:\/\/chatgpt\.com\/connector_platform_oauth_redirect;/);
    assert.equal(reused.status,200);assert.match(reused.body,/Toestaan en verbonden blijven/);assert.doesNotMatch(reused.body,/Doorgaan met GitHub/);
    const secondCsrf=reused.body.match(/name="csrf" value="([^"]+)"/)?.[1];assert.ok(secondCsrf);
    reused=await postRequest(choiceUrl,{...formHeaders,Origin:ORIGIN},new URLSearchParams({csrf:secondCsrf,decision:'approve_persistent'}).toString());updateCookies(jar,reused.headers['set-cookie']);
@@ -219,7 +223,7 @@ async function exerciseOAuth(t,{offlineScope=true,remember=true,assertModern=tru
  const modern=async(method,params={},headers={},access=rt.access_token,id=77)=>postRequest(mcpUrl,{'Content-Type':'application/json',Accept:'application/json, text/event-stream',Authorization:'Bearer '+access,'MCP-Protocol-Version':'2026-07-28','Mcp-Method':method,...(method==='tools/call'?{'Mcp-Name':params.name}:{}),...headers},JSON.stringify({jsonrpc:'2.0',id,method,params:{_meta:modernMeta,...params}}));
  const discovery=await modern('server/discover');
  assert.equal(discovery.status,200,discovery.body);const discovered=JSON.parse(discovery.body);
- assert.equal(discovered.id,77);assert.equal(discovered.result.resultType,'complete');assert.ok(discovered.result.supportedVersions.includes('2026-07-28'));assert.ok(discovered.result.capabilities.tools);assert.equal(discovered.result._meta['io.modelcontextprotocol/serverInfo'].version,'0.3.11');
+ assert.equal(discovered.id,77);assert.equal(discovered.result.resultType,'complete');assert.ok(discovered.result.supportedVersions.includes('2026-07-28'));assert.ok(discovered.result.capabilities.tools);assert.equal(discovered.result._meta['io.modelcontextprotocol/serverInfo'].version,'0.3.12');
  const modernList=await modern('tools/list');assert.equal(modernList.status,200,modernList.body);const listed=JSON.parse(modernList.body).result;
  assert.equal(listed.resultType,'complete');assert.ok(listed.tools.some(t=>t.name==='list_websites'));assert.deepEqual(listed.tools,JSON.parse((await mcp(rt.access_token,'tools/list')).body).result.tools);
  const call=await modern('tools/call',{name:'list_websites',arguments:{}});assert.equal(call.status,200,call.body);assert.equal(JSON.parse(call.body).result.resultType,'complete');assert.equal(JSON.parse(call.body).result.structuredContent.subject_verified,true);
