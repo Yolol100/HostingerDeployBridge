@@ -112,12 +112,36 @@ export function wpStagingCommand(site,root,phase){
    if ($latest>time()) WP_CLI::error('HMP_ELEMENTOR_CSS_CLOCK_UNVERIFIED');
    while (time()<=$latest && hrtime(true)<$deadline) usleep(25000);
    if (time()<=$latest || $manifest()!==$before) WP_CLI::error('HMP_ELEMENTOR_CSS_BASELINE_BUSY');
-   Elementor\\Plugin::$instance->files_manager->generate_css();
+   $docs=new WP_Query([
+    'post_type'=>get_post_types(),'posts_per_page'=>501,'fields'=>'ids','no_found_rows'=>true,
+    'meta_query'=>[['key'=>Elementor\\Core\\Base\\Document::BUILT_WITH_ELEMENTOR_META_KEY,'compare'=>'EXISTS']],
+   ]);
+   if (count($docs->posts)>500) WP_CLI::error('HMP_ELEMENTOR_CSS_SCOPE_TOO_LARGE');
+   $expected=[];
+   foreach ($docs->posts as $id) {
+    $name='post-'.(int)$id.'.css';
+    if (!isset($before[$name]) || !Elementor\\Plugin::$instance->documents->get_doc_for_frontend($id)) continue;
+    if (!is_writable($css.'/'.$name)) WP_CLI::error('HMP_ELEMENTOR_CSS_NOT_WRITABLE');
+    $expected[]=$name;
+   }
+   if (!$expected || $manifest()!==$before || time()<=$latest) WP_CLI::error('HMP_ELEMENTOR_CSS_BASELINE_BUSY');
+   $write_failure=false;
+   set_error_handler(static function($level,$message) use (&$write_failure){
+    if ($level===E_WARNING && preg_match('/(?:file_put_contents|unlink)\\(/',$message)) $write_failure=true;
+    return false;
+   });
+   try { Elementor\\Plugin::$instance->files_manager->generate_css(); }
+   finally { restore_error_handler(); }
+   if ($write_failure) WP_CLI::error('HMP_ELEMENTOR_CSS_WRITE_NOT_VERIFIED');
    if ($event_baseline!==array_map('did_action',$do_not_dispatch))
     WP_CLI::error('HMP_ELEMENTOR_UNEXPECTED_CACHE_EVENT');
    $after=$manifest();
    $rebuilt=0;
    foreach ($after as $name=>$info) if (isset($before[$name]) && $before[$name]!==$info && $info[2]>0) ++$rebuilt;
+   foreach ($expected as $name) {
+    if (!isset($after[$name]) || $after[$name][2]<=0 || $before[$name]===$after[$name])
+     WP_CLI::error('HMP_ELEMENTOR_CSS_WRITE_NOT_VERIFIED');
+   }
    if (!$rebuilt) WP_CLI::error('HMP_ELEMENTOR_REBUILD_NOT_VERIFIED');
    echo "\\n";
    ${quote}['phase'=>'elementor_css','before'=>count($before),'after'=>count($after),'rebuilt'=>$rebuilt,'global_flush'=>false]);
@@ -158,7 +182,7 @@ export function execFixedWp(client,command){
    channel.on('exit',(_code,signal)=>{if(signal)signalled=true;});
    channel.once('close',(code,signal)=>{
     if(code!==0||signal||signalled){
-     const known=['HMP_TARGET_UNVERIFIED','HMP_TARGET_DATABASE_UNVERIFIED','HMP_ELEMENTOR_UNAVAILABLE','HMP_ELEMENTOR_DIRECTORY_UNVERIFIED','HMP_ELEMENTOR_CALLBACKS_UNVERIFIED','HMP_ELEMENTOR_UNEXPECTED_CACHE_EVENT','HMP_ELEMENTOR_UNSAFE_CSS_TREE','HMP_ELEMENTOR_NO_CSS_BASELINE','HMP_ELEMENTOR_CSS_CLOCK_UNVERIFIED','HMP_ELEMENTOR_CSS_BASELINE_BUSY','HMP_ELEMENTOR_REBUILD_NOT_VERIFIED','HMP_ROCKET_UNAVAILABLE','HMP_ROCKET_CACHE_ROOT_UNVERIFIED','HMP_ROCKET_CACHE_NOT_WARM','HMP_ROCKET_ALIAS_CONFIGURATION_UNVERIFIED','HMP_ROCKET_CACHE_HOST_UNVERIFIED','HMP_ROCKET_UNSAFE_CACHE_TREE','HMP_ROCKET_EVENT_ISOLATION_UNVERIFIED','HMP_ROCKET_PURGE_NOT_VERIFIED'];
+     const known=['HMP_TARGET_UNVERIFIED','HMP_TARGET_DATABASE_UNVERIFIED','HMP_ELEMENTOR_UNAVAILABLE','HMP_ELEMENTOR_DIRECTORY_UNVERIFIED','HMP_ELEMENTOR_CALLBACKS_UNVERIFIED','HMP_ELEMENTOR_UNEXPECTED_CACHE_EVENT','HMP_ELEMENTOR_UNSAFE_CSS_TREE','HMP_ELEMENTOR_NO_CSS_BASELINE','HMP_ELEMENTOR_CSS_SCOPE_TOO_LARGE','HMP_ELEMENTOR_CSS_NOT_WRITABLE','HMP_ELEMENTOR_CSS_WRITE_NOT_VERIFIED','HMP_ELEMENTOR_CSS_CLOCK_UNVERIFIED','HMP_ELEMENTOR_CSS_BASELINE_BUSY','HMP_ELEMENTOR_REBUILD_NOT_VERIFIED','HMP_ROCKET_UNAVAILABLE','HMP_ROCKET_CACHE_ROOT_UNVERIFIED','HMP_ROCKET_CACHE_NOT_WARM','HMP_ROCKET_ALIAS_CONFIGURATION_UNVERIFIED','HMP_ROCKET_CACHE_HOST_UNVERIFIED','HMP_ROCKET_UNSAFE_CACHE_TREE','HMP_ROCKET_EVENT_ISOLATION_UNVERIFIED','HMP_ROCKET_PURGE_NOT_VERIFIED'];
      const safe=known.find(x=>new RegExp('(?:^|\\s)'+x+'(?:\\s|$)').test(diagnostic));
      reject(new GateError(safe??'WP_CACHE_COMMAND_NOT_VERIFIED'));return;
     }
