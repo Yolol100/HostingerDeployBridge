@@ -6,6 +6,8 @@ import {GateError,domain,need,obj,sha} from './security.mjs';
 const MAX=64*1024;
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 export const NATIVE_QA_FIXTURE='hmp-file-lifecycle/probe.css';
+export const BINARY_QA_FIXTURE='hmp-file-lifecycle/probe.png';
+export const BINARY_QA_SHA256='206836e72fd44a33398ee4f75588c3d58f0c190f05a4f1335f436cfa8f134ae2';
 const validFile=p=>typeof p==='string'&&/^hmp-file-lifecycle\/[a-z0-9][a-z0-9_-]{0,60}\.(txt|css)$/.test(p);
 
 function rpc(s,method,...args){
@@ -27,9 +29,10 @@ async function checkedDirectory(s,root,allowAbsent=false){
  return {dir,uid:a.uid,gid:a.gid};
 }
 
-async function fileSnapshot(s,full,parent){
+async function fileSnapshot(s,full,parent,expectedSize=null){
  const a=await lstat(s,full);if(a===null)return {data:null,meta:null,parent};
  need(safeFile(a,parent.uid)&&await rpc(s,'realpath',full)===full,'SFTP_UNSAFE_TARGET');
+ if(expectedSize!==null)need(a.size===expectedSize,'SFTP_BINARY_FIXTURE_BYTES_CHANGED');
  const h=await rpc(s,'open',full,'r');
  try{
   const before=await rpc(s,'fstat',h);need(safeFile(before,parent.uid)&&same(identity(a),identity(before)),'SFTP_FILE_CHANGED');
@@ -47,8 +50,26 @@ function usableReceipt(meta,data,wanted){
 }
 
 export class SftpStageStorage extends ScopedStorage{
- constructor({transport,fixtureOnlySites=new Set(),...options}){super(options);this.transport=transport;this.fixtureOnlySites=fixtureOnlySites;}
+ constructor({transport,fixtureOnlySites=new Set(),binaryFixtureSites=new Set(),...options}){
+  super(options);this.transport=transport;this.fixtureOnlySites=fixtureOnlySites;
+  this.binaryFixtureSites=new Set(binaryFixtureSites);
+ }
  target(site,rel){return this.enabled&&this.policies.has(site)&&validFile(rel)&&(!this.fixtureOnlySites.has(site)||rel===NATIVE_QA_FIXTURE);}
+ // Internal read-only canary; intentionally not reachable through MCP, a URL,
+ // text read actions or write plans. The fixture digest is not caller-supplied.
+ async readBinaryFixture(site,rel){
+  need(this.enabled&&this.binaryFixtureSites.has(site)&&this.fixtureOnlySites.has(site)&&rel===BINARY_QA_FIXTURE,'SFTP_BINARY_FIXTURE_NOT_ALLOWED');
+  const sc=await this.scope(site,rel);
+  return this.transport.withStagingSession(site,async(s,root)=>{
+   need(root===sc.site.root,'TARGET_CHANGED_AFTER_PLAN');
+   const parent=await checkedDirectory(s,root,true);
+   need(!parent.absent,'SFTP_BINARY_FIXTURE_MISSING');
+   const snap=await fileSnapshot(s,root+'/'+BINARY_QA_FIXTURE,parent,72);
+   need(snap.data!==null,'SFTP_BINARY_FIXTURE_MISSING');
+   need(snap.data.length===72&&snap.meta.sha256===BINARY_QA_SHA256,'SFTP_BINARY_FIXTURE_BYTES_CHANGED');
+   return {data:snap.data,receipt:{status:'STAGING_BINARY_FIXTURE_VERIFIED',mime_type:'image/png',filename:'probe.png',size_bytes:72,sha256:BINARY_QA_SHA256,website_changed:false}};
+  });
+ }
  allowedOperations(){return ['replace','create','delete'];}
  async validatePreparation(_sc,_state,old){need(Number.isSafeInteger(old.parent.uid)&&Number.isSafeInteger(old.parent.gid),'SFTP_STAGE_OWNER_UNVERIFIED');}
  plannedPlacement(old){return {mode:0o600,uid:old.parent.uid,gid:old.meta?.gid??old.parent.gid};}

@@ -41,3 +41,28 @@ bounded check supports ZIP files up to 8 MiB, at most 128 entries, and at most
 unsupported formats fail closed. The result is not a content integrity check
 for each ZIP entry, a security clearance, a restore plan, or permission to
 extract. No website or stored file is changed.
+
+### Internal binary download canary
+
+The internal SFTP read verifies only the pinned 72-byte synthetic PNG at
+`hmp-file-lifecycle/probe.png`, on a site opted into both fixture scopes.
+It requires an exact staging mapping and a verified SFTP identity, an owned
+private directory, stable file metadata and a predetermined SHA-256.
+No arbitrary binary paths, file bytes in tool responses or new write plans
+are enabled. The real SSH test verifies identical bytes and an unchanged
+file; it does not verify a live staging or ChatGPT browser download.
+
+The disabled-by-default `HMP_BINARY_DOWNLOAD_PROBE=true` enables the test
+tool and its UI only on the existing single-owner OAuth deployment. Its
+`self_test` source serves the fixed synthetic PNG without touching a site.
+The separate optional `HMP_BINARY_DOWNLOAD_STAGING_SITE=test.webactueel.nl`
+must also match the existing exact authorized staging fixture before the
+`staging_fixture` source works. Neither flag should be enabled until review
+and the exact test scope are confirmed. Production website files are unsupported.
+
+The short, one-use download ticket is delivered only in private widget
+metadata. The user must press Download; the endpoint serves only the pinned
+synthetic PNG with no-store and never a caller path or arbitrary bytes.
+The fixture proof does not establish safe delivery of customer data.
+A general download function would require owner-verified delivery and actual
+ChatGPT Client validation without exposing tokens or broadening file scope.
