@@ -1,5 +1,5 @@
 import yauzl from 'yauzl';
-import {GateError, need} from './security.mjs';
+import {GateError, need, sha} from './security.mjs';
 
 const MAX_ENTRIES=128;
 const MAX_ARCHIVE=8*1024*1024;
@@ -53,4 +53,29 @@ export async function inspectZipDirectory(data){
    z.readEntry();
   });
  }finally{z.close();}
+}
+
+// Bounded, fixed synthetic extraction control. No names or payload from callers
+// can choose a destination. No extracted bytes are written to disk.
+export const ZIP_CANARY_BYTES=148;
+export const ZIP_CANARY_SHA='c7194116e2daacd14f22ee2931174a0627909640f780c4d5b64858f7d9e6719f';
+export const ZIP_CANARY_CONTENT_SHA='dae3a2a1cffd3e001453ee8f77fd969382f0f5b6e5753b90ccc2cfdd6faccb54';
+export async function extractZipCanary(data){
+ need(Buffer.isBuffer(data)&&data.length===ZIP_CANARY_BYTES&&sha(data)===ZIP_CANARY_SHA,'ZIP_CANARY_ARCHIVE_MISMATCH');
+ let zip;
+ try{
+  zip=await new Promise((resolve,reject)=>yauzl.fromBuffer(data,{...parseOpts,autoClose:false},(e,value)=>e?reject(e):resolve(value)));
+  need(zip.entryCount===1,'ZIP_CANARY_LAYOUT_INVALID');
+  const entry=await new Promise((resolve,reject)=>{
+   zip.once('error',reject);zip.once('entry',resolve);zip.once('end',()=>reject(new GateError('ZIP_CANARY_LAYOUT_INVALID')));zip.readEntry();
+  });
+  need(entry.fileName==='probe.css'&&entry.compressionMethod===0&&entry.generalPurposeBitFlag===0&&entry.uncompressedSize===32&&entry.compressedSize===32&&entry.crc32===0x62e69a8e&&((entry.externalFileAttributes>>>16)&0xf000)===0x8000,'ZIP_CANARY_LAYOUT_INVALID');
+  const stream=await new Promise((resolve,reject)=>zip.openReadStream(entry,(e,s)=>e?reject(e):resolve(s)));
+  const chunks=[];let size=0;
+  for await(const c of stream){size+=c.length;need(size<=32,'ZIP_CANARY_ENTRY_SIZE_INVALID');chunks.push(c);}
+  need(size===32&&sha(Buffer.concat(chunks))===ZIP_CANARY_CONTENT_SHA,'ZIP_CANARY_ENTRY_MISMATCH');
+  return {status:'ZIP_CANARY_EXTRACTED_IN_MEMORY', archive_sha256:ZIP_CANARY_SHA, entry:'probe.css', entry_size_bytes:size,
+   entry_sha256:ZIP_CANARY_CONTENT_SHA,entry_data_verified:true,extraction_performed:true,website_changed:false};
+ }catch(e){throw e instanceof GateError?e:new GateError('ZIP_CANARY_EXTRACTION_FAILED');}
+ finally{zip?.close();}
 }
