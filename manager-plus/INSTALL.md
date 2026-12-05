@@ -171,3 +171,24 @@ creation from supplied synthetic CSS bytes. Use the actual verified existing
 file hash and the exact text `[[HMP QA DELETE V1]]` to prepare deletion of that
 fixture. Neither form applies a change. The returned operation, hashes, exact
 scope and separate approval remain mandatory before apply or restore.
+
+### Website capability report and optional single-site CDN purge (0.3.20)
+
+Use `list_websites` for the live inventory and its totals by website type and
+hosting package. A valid provider mapping does not prove that a given file is
+accessible. Use `resolve_site` to show exact target, staging policy and available
+routes for that identity. Keep unsupported platforms on inventory-only access.
+Consolidation requires the same domain, account, order, type and filesystem root;
+contradictory or unverifiable duplicate records fail closed.
+
+The separate `clear_site_cdn` tool is hidden by default. Enable only verified,
+explicitly authorized primary Shared/Cloud sites in `HMP_CDN_PURGE_SITES`, a JSON
+array of `{"site":"example.test","order":123456}` records, each on an order
+already in `HMP_ALLOWED_ORDERS`. This requires the existing single-owner OAuth
+mode and a session with `hosting:stage`. Only purge after explicit confirmation
+of the exact domain. This action never changes files, settings or WordPress
+plugin caches. A provider receipt acknowledges the request, not delivery of
+fresh content. Verify the public response independently. To remove this tool,
+remove the allowlist and restart, preserving all other settings. The expected
+unsupported cases are WP Rocket (separate integration), inventory-only sites
+and subdomain or alias cache scopes, not silent fallback to a broader purge.
