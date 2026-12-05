@@ -4,6 +4,7 @@ import posix from 'node:path/posix';
 import ssh2 from 'ssh2';
 import {GateError,need,obj,domain,filePath,publicIPv4,sha} from './security.mjs';
 import {providerRoot} from './provider.mjs';
+import {CANARY_SITE,CANARY_APPROVAL,executeSftpCanary} from './sftp-write-canary.mjs';
 
 const SIZE_LIMIT=64*1024, DEADLINE_MS=8000;
 const base64=(s,n)=>typeof s==='string'&&s.length<=n&&Buffer.from(s,'base64').toString('base64')===s&&s.length>0;
@@ -73,43 +74,53 @@ function call(sftp,method,...args){
 }
 const one=async(...args)=>(await call(...args))[0];
 
-export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.Client()}){
- let busy=false;
+export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.Client(),canaryEnabled=false}){
+ let busy=false,canaryAttempted=false;
+ async function session(site,conf,operation,deadline=DEADLINE_MS){
+  const verified=await provider.resolve(site);
+  need(verified?.domain===site&&verified.parent===conf.parent&&verified.order===conf.order&&verified.account===conf.account&&verified.root===conf.root,'SFTP_SCOPE_MISMATCH');
+  need(!busy,'SFTP_BUSY');busy=true;
+  let client,timer,ended=false;
+  try{
+   client=clientFactory();
+   const workload=new Promise((resolve,reject)=>{
+    client.on('error',()=>reject(new GateError('SFTP_CONNECTION_FAILED')));
+    client.on('close',()=>{if(!ended)reject(new GateError('SFTP_CONNECTION_CLOSED'));});
+    client.once('ready',()=>{
+     client.sftp((err,sftp)=>{
+      if(err){reject(new GateError('SFTP_UNAVAILABLE'));return;}
+      Promise.resolve().then(()=>operation(sftp)).then(resolve,reject);
+     });
+    });
+    client.connect({host:conf.ip,port:65002,username:conf.account,privateKey:conf.privateKey,
+     readyTimeout:DEADLINE_MS,algorithms:{serverHostKey:['ssh-ed25519']},
+     hostVerifier:raw=>Buffer.isBuffer(raw)&&timingSafeEqual(keyHash(raw),conf.pin)});
+   });
+   const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>reject(new GateError('SFTP_TIMEOUT')),deadline);});
+   return await Promise.race([workload,timeout]);
+  }catch(e){throw e instanceof GateError?e:new GateError('SFTP_CONNECTION_FAILED');}
+  finally{ended=true;clearTimeout(timer);client?.destroy();busy=false;}
+ }
  return {
   configured:site=>bindings.has(site),
   async read(site,file){
    domain(site);filePath(file);
    const conf=bindings.get(site);
    need(conf?.files.has(file),'SFTP_TEST_FILE_NOT_ALLOWED');
-   // Require fresh provider evidence; never infer a subdomain's document root from its name.
-   const verified=await provider.resolve(site);
-   need(verified?.domain===site&&verified.parent===conf.parent&&verified.order===conf.order&&verified.account===conf.account&&verified.root===conf.root,'SFTP_SCOPE_MISMATCH');
-   need(!busy,'SFTP_BUSY');busy=true;
-   let client,timer,ended=false;
-   try{
-    client=clientFactory();
-    const workload=new Promise((resolve,reject)=>{
-     client.on('error',()=>reject(new GateError('SFTP_CONNECTION_FAILED')));
-     client.on('close',()=>{if(!ended)reject(new GateError('SFTP_CONNECTION_CLOSED'));});
-     client.once('ready',()=>{
-      client.sftp((err,sftp)=>{
-       if(err){reject(new GateError('SFTP_UNAVAILABLE'));return;}
-       readExact(sftp,conf.root,file).then(resolve,reject);
-      });
-     });
-     client.connect({host:conf.ip,port:65002,username:conf.account,privateKey:conf.privateKey,
-      readyTimeout:DEADLINE_MS,algorithms:{serverHostKey:['ssh-ed25519']},
-      hostVerifier:raw=>Buffer.isBuffer(raw)&&timingSafeEqual(keyHash(raw),conf.pin)});
-    });
-    const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>reject(new GateError('SFTP_TIMEOUT')),DEADLINE_MS);});
-    const result=await Promise.race([workload,timeout]);
-    if(conf.publicDigest!==undefined){
-     need(result.sha256===conf.publicDigest,'SFTP_PUBLIC_DIGEST_MISMATCH');
-     return {path:result.path,size_bytes:result.size_bytes,sha256:result.sha256,source:'sftp_public_probe_read_only'};
-    }
-    return result;
-   }catch(e){throw e instanceof GateError?e:new GateError('SFTP_CONNECTION_FAILED');}
-   finally{ended=true;clearTimeout(timer);client?.destroy();busy=false;}
+   const result=await session(site,conf,sftp=>readExact(sftp,conf.root,file));
+   if(conf.publicDigest!==undefined){
+    need(result.sha256===conf.publicDigest,'SFTP_PUBLIC_DIGEST_MISMATCH');
+    return {path:result.path,size_bytes:result.size_bytes,sha256:result.sha256,source:'sftp_public_probe_read_only'};
+   }
+   return result;
+  },
+  async runCanary(site,approval){
+   need(canaryEnabled&&site===CANARY_SITE&&approval===CANARY_APPROVAL,'CANARY_APPROVAL_REQUIRED');
+   const conf=bindings.get(site);
+   need(conf&&conf.parent!==site&&conf.publicDigest===undefined&&conf.root.endsWith('/public_html/test'),'CANARY_STAGING_ONLY');
+   need(!canaryAttempted,'CANARY_ALREADY_ATTEMPTED');canaryAttempted=true;
+   try{return await session(site,conf,sftp=>executeSftpCanary(sftp,conf.root,approval),19000);}
+   catch(e){if(['SFTP_TIMEOUT','SFTP_CONNECTION_CLOSED','SFTP_CONNECTION_FAILED'].includes(e?.code))throw new GateError('CANARY_STOPPED_CHECK_OWN_FIXTURE');throw e;}
   }
  };
 }

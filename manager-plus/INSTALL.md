@@ -108,3 +108,21 @@ document root, one root-level `license.txt` or `robots.txt`, and
 The tool must match both the live provider mapping and that digest. It
 returns only the file path, byte count, and digest, not the contents. Public
 probes never authorize editing the site or reading any other file.
+
+### One-off SFTP write round-trip fixture (not general SFTP writing)
+
+Off by default. This probe is restricted to the test subdomain
+`test.concept-webactueel-4.com` and the new private directory
+`hmp-qa-sftp-proef` containing only `bewijs.txt`. It must be separately
+authorized for that exact site and fixture, with no existing folder or file.
+The required OAuth scopes are `hosting:read` and `hosting:stage`. Calculate
+the build's exact descriptor and hash with
+`node --input-type=module -e 'import {CANARY_PLAN,CANARY_APPROVAL} from "./src/sftp-write-canary.mjs"; console.log(JSON.stringify(CANARY_PLAN),CANARY_APPROVAL)'`.
+After authorization only, set `HMP_SFTP_WRITE_CANARY_APPROVAL` to that hash
+and invoke `run_sftp_write_canary` once with the exact site and hash. On
+success verify no folder remains independently and remove the environment
+variable. On interrupted or ambiguous result disable it first, inspect
+only the exact fixture, and do not retry or remove changed files. No cached
+approval survives as a reusable operational permission. This fixed-size
+private fixture tests one read/write round trip, not general production
+edits, durable recovery, or ChatGPT attachment upload.
