@@ -114,6 +114,11 @@ export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.C
  }
  return {
   configured:site=>bindings.has(site),
+  async withStagingSession(site,operation){
+   const conf=bindings.get(site);
+   need(conf&&conf.parent!==site&&conf.publicDigest===undefined,'STAGING_SFTP_ONLY');
+   return session(site,conf,sftp=>operation(sftp,conf.root),17000);
+  },
   async read(site,file){
    domain(site);filePath(file);
    const conf=bindings.get(site);

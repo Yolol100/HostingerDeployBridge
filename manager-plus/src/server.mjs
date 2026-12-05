@@ -7,9 +7,10 @@ import {BRIDGE_TOOLS} from './bridge-protocol.mjs';
 import {createBridgeVerifier} from './bridge-verifier.mjs';
 import {createOAuthIssuer,oauthConfig} from './oauth-issuer.mjs';
 import {createSftpReader,sftpConfig} from './sftp-read.mjs';
+import {SftpStageStorage} from './sftp-stage-storage.mjs';
 import {CANARY_APPROVAL,CANARY_SITE,CANARY_PLAN} from './sftp-write-canary.mjs';
 
-export const VERSION='0.3.17';
+export const VERSION='0.3.18';
 const VERSIONS=['2025-03-26','2025-06-18','2025-11-25'];
 const MODERN_VERSION='2026-07-28';
 const MCP_META='io.modelcontextprotocol/';
@@ -42,6 +43,8 @@ export const TOOLS=[
  tool('read_exact_text','Read exact authorized staging text','Read original UTF-8 bytes and SHA-256 from verified local staging or an independently approved SFTP test file. A public probe reports byte count and hash only; an explicitly pinned public theme stylesheet can return exact text.',object({site,path:rel})),
  tool('inspect_attachment','Verify attached file reception','Download the selected ChatGPT attachment into bounded memory and report its byte count and SHA-256. No storage or website changes.',object({file}),false,false,{'openai/fileParams':['file']}),
  tool('prepare_attachment','Prepare attached file upload','Receive the selected ChatGPT file directly, create a durable private backup and exact-file plan. No website write. Existing-file replacement or explicitly allowed creation.',object({site,path:rel,operation:{type:'string',enum:['replace','create']},file}),true,false,{'openai/fileParams':['file']}),
+ tool('prepare_sftp_stage_text','Prepare a staging file from text','Create or replace one isolated staging text or CSS fixture; no site writes until the exact plan is approved.',object({site,path:rel,operation:{type:'string',enum:['create','replace']},text:str,expected_sha256:str},['site','path','operation','text']),true),
+ tool('prepare_sftp_stage_delete','Prepare deletion of one staging file','Privately back up the exact file and prepare a deletion plan; no site writes until exact approval.',object({site,path:rel,expected_sha256:str}),true),
  tool('prepare_text_change','Prepare exact text replacement','Prepare complete UTF-8 replacement text against an independently read exact original digest. No website write.',object({site,path:rel,expected_sha256:str,text:str}),true),
  tool('apply_file_plan','Apply approved staging file plan','Modify only the exact approved file after reviewing target, digests and backup. Ask for approval of this exact change; do not infer it from a prepared plan.',approval,true,true),
  tool('rollback_file_plan','Restore approved staging file','Restore the exact verified original or remove only the file created by this plan, if current bytes and identity still match. Ask for approval.',approval,true,true),
@@ -50,10 +53,11 @@ export const TOOLS=[
  tool('clear_staging_cache','Clear verified staging cache','Use Hostinger API to clear only the explicitly approved staging installation. WordPress plugin cache may require separate action.',object({site,confirm_site:site}),true,true)
 ];
 function result(data){return {content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data};}
-export function handler({provider,storage,policies,sftp}){
+export function handler({provider,storage,policies,sftp,sftpStage}){
  return async function call(name,args,actor){
   const desc=TOOLS.find(t=>t.name===name);need(desc,'UNKNOWN_TOOL');
   need(actor?.scopes?.has('hosting:read'),'INSUFFICIENT_SCOPE');if(!desc.annotations.readOnlyHint)need(actor.scopes.has('hosting:stage'),'INSUFFICIENT_SCOPE');
+  const selected=sftpStage?.target(args?.site,args?.path)?sftpStage:storage;
   switch(name){
    case 'list_websites':{
     obj(args,[],['query','offset','limit']);const q=args.query??'',offset=args.offset??0,limit=args.limit??250;
@@ -69,19 +73,28 @@ export function handler({provider,storage,policies,sftp}){
    case 'resolve_site':{obj(args,['site']);const r=await provider.resolve(domain(args.site));let configured=false;try{await storage.scope(r.domain);configured=true;}catch{}return {site:r.domain,parent:r.parent,relative_root:r.relativeRoot,environment:configured?'approved_staging':'primary_or_unclassified',file_write_configured:storage.enabled&&configured,local_storage_preflight:'REQUIRED_PER_FILE',provider_read_available:true,note:'Configuration is not proof of filesystem access or a successful write.'};}
    case 'list_files':{obj(args,['site','directory'],['offset']);const r=await provider.resolve(domain(args.site));return provider.listFiles(r,relative(args.directory,true),args.offset??0);}
    case 'read_preview':{obj(args,['site','path']);need(/\.(php|css|js|mjs|html|htm|json|txt|md)$/i.test(args.path),'TEXT_FILE_REQUIRED');const r=await provider.resolve(domain(args.site));return provider.preview(r,filePath(args.path));}
-   case 'read_exact_text':{obj(args,['site','path']);if(sftp?.configured(args.site))return sftp.read(args.site,args.path);return storage.readText(args.site,args.path);}
+   case 'read_exact_text':{obj(args,['site','path']);if(selected===sftpStage)return sftpStage.readText(args.site,args.path);if(sftp?.configured(args.site))return sftp.read(args.site,args.path);return storage.readText(args.site,args.path);}
    case 'run_sftp_write_canary':obj(args,['site','approval_sha256']);need(sftp,'CANARY_APPROVAL_REQUIRED');return sftp.runCanary(args.site,args.approval_sha256);
    case 'inspect_attachment':obj(args,['file']);return storage.inspectAttachment(args.file);
-   case 'prepare_attachment':return storage.prepareAttachment(actor.subject,args);
-   case 'prepare_text_change':return storage.prepareText(actor.subject,args);
+   case 'prepare_attachment':return selected.prepareAttachment(actor.subject,args);
+   case 'prepare_sftp_stage_text':{
+    obj(args,['site','path','operation','text'],['expected_sha256']);
+    need(selected===sftpStage&&sftpStage,'STAGING_SFTP_ONLY');
+    need(typeof args.text==='string'&&Buffer.byteLength(args.text)<=65536&&['create','replace'].includes(args.operation),'INVALID_TEXT_CHANGE');
+    const hash=args.expected_sha256??null;
+    need(args.operation==='create'?hash===null:typeof hash==='string'&&/^[a-f0-9]{64}$/.test(hash),'BASELINE_DIGEST_REQUIRED');
+    return sftpStage.prepare(actor.subject,args.site,args.path,args.operation,Buffer.from(args.text),hash);
+   }
+   case 'prepare_sftp_stage_delete':need(selected===sftpStage&&sftpStage,'STAGING_SFTP_ONLY');return sftpStage.prepareDelete(actor.subject,args);
+   case 'prepare_text_change':return selected.prepareText(actor.subject,args);
    case 'apply_file_plan':{
-    if(args?.plan_id!=='sftp-write-canary-v1')return storage.apply(actor.subject,args);
+    if(args?.plan_id!=='sftp-write-canary-v1')return selected.apply(actor.subject,args);
     obj(args,['plan_id','approval_sha256','site','path']);
     need(sftp&&args.site===CANARY_SITE&&args.path===CANARY_PLAN.directory+'/'+CANARY_PLAN.file&&args.approval_sha256===CANARY_APPROVAL,'CANARY_APPROVAL_REQUIRED');
     return sftp.runCanary(args.site,args.approval_sha256);
    }
-   case 'rollback_file_plan':return storage.rollback(actor.subject,args);
-   case 'file_plan_status':return storage.status(actor.subject,args);
+   case 'rollback_file_plan':return selected.rollback(actor.subject,args);
+   case 'file_plan_status':return selected.status(actor.subject,args);
    case 'clear_staging_cache':obj(args,['site','confirm_site']);return storage.clearCache(args.site,args.confirm_site);
    default:throw new GateError('UNKNOWN_TOOL');
   }
@@ -191,8 +204,12 @@ export function configure(env=process.env){
  const bindings=sftpConfig(env);need(!bindings.size||hostingerOAuth,'SFTP_OWNER_OAUTH_REQUIRED');
  const canaryEnabled=hostingerOAuth&&bindings.has(CANARY_SITE)&&env.HMP_SFTP_WRITE_CANARY_APPROVAL===CANARY_APPROVAL;
  const sftp=bindings.size?createSftpReader({bindings,provider:readProvider,canaryEnabled}):undefined;
+ const sftpStagePolicies=stagingPolicies(envJSON(env,'HMP_SFTP_LIFECYCLE_POLICIES',[]));
+ const stageEnabled=hostingerOAuth&&Boolean(sftp)&&env.HMP_SFTP_LIFECYCLE_DURABLE_CONFIRMED==='true'&&sftpStagePolicies.size>0;
+ if(stageEnabled)for(const p of sftpStagePolicies.values()){const b=bindings.get(p.site);need(b&&b.parent!==p.site&&b.parent===p.parent&&b.root===p.root&&p.prefixes.length===1&&p.prefixes[0]==='hmp-file-lifecycle'&&!p.allowCache,'INVALID_SFTP_LIFECYCLE_POLICY');}
+ const sftpStage=stageEnabled?new SftpStageStorage({transport:sftp,provider:readProvider,policies:sftpStagePolicies,stateDir:env.HMP_SFTP_LIFECYCLE_STATE_DIR,enabled:true,downloadHosts}):undefined;
  const storage=new ScopedStorage({provider,policies,stateDir:env.HMP_PRIVATE_STATE_DIR,enabled:env.HMP_ENABLE_LOCAL_WRITES==='true'&&env.HMP_DURABLE_STATE_CONFIRMED==='true',downloadHosts});
- return {publicUrl,issuer,...authentication,invoke:handler({provider:readProvider,storage,policies,sftp}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{toolCatalog:TOOLS.filter(t=>canaryEnabled||t.name!=='run_sftp_write_canary')})};
+ return {publicUrl,issuer,...authentication,invoke:handler({provider:readProvider,storage,policies,sftp,sftpStage}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{toolCatalog:TOOLS.filter(t=>(canaryEnabled||t.name!=='run_sftp_write_canary')&&(stageEnabled||!t.name.startsWith('prepare_sftp_stage_')))})};
 }
 export function startServer(env=process.env){
  let options;try{options=configure(env);}catch{ // A partially configured service exposes no tools or provider access.
