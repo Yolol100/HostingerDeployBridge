@@ -1,3 +1,4 @@
+import {inspectZipDirectory} from './zip-inspection.mjs';
 import fs from 'node:fs/promises';
 import {constants as FC} from 'node:fs';
 import path from 'node:path';
@@ -74,7 +75,7 @@ export class ScopedStorage {
     const text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(r.data);need(Buffer.from(text).equals(r.data),'NOT_EXACT_UTF8');
     return {site,path:rel,sha256:r.meta.sha256,size_bytes:r.meta.size,content:text,exact_bytes_verified:true};
   }
-  async inspectAttachment(file){
+  async inspectAttachment(file,{inspectZip=false}={}){
     obj(file,['download_url','file_id'],['mime_type','file_name']);
     need(validAttachmentRef(file.file_id),'INVALID_FILE_REFERENCE');
     let data;
@@ -88,7 +89,7 @@ export class ScopedStorage {
       throw error;
     }
     need(Buffer.isBuffer(data)&&data.length<=LIMIT,'INVALID_ATTACHMENT_BYTES');
-    return {status:'ATTACHMENT_BYTES_RECEIVED',size_bytes:data.length,sha256:sha(data),website_changed:false};
+    return {status:'ATTACHMENT_BYTES_RECEIVED',size_bytes:data.length,sha256:sha(data),website_changed:false,...(inspectZip?{archive:await inspectZipDirectory(data)}:{})};
   }
   async prepareAttachment(subject,args){
     obj(args,['site','path','operation','file']);const file=obj(args.file,['download_url','file_id'],['mime_type','file_name']);

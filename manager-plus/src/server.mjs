@@ -42,7 +42,7 @@ export const TOOLS=[
  tool('list_files','Browse website files','List provider file metadata for an explicit site-relative directory. This is not binary readback.',object({site,directory:rel,offset:{type:'integer',minimum:0}},['site','directory'])),
  tool('read_preview','Read provider text preview','Read up to 200 lines of a supported text file. Not a lossless backup.',object({site,path:rel})),
  tool('read_exact_text','Read exact authorized staging text','Read original UTF-8 bytes and SHA-256 from verified local staging or an independently approved SFTP test file. A public probe reports byte count and hash only; an explicitly pinned public theme stylesheet can return exact text.',object({site,path:rel})),
- tool('inspect_attachment','Verify attached file reception','Download the selected ChatGPT attachment into bounded memory and report its byte count and SHA-256. No storage or website changes.',object({file}),false,false,{'openai/fileParams':['file']}),
+ tool('inspect_attachment','Verify attached file reception','Download the selected ChatGPT attachment into bounded memory and report its byte count and SHA-256. With inspect_zip, count entries in the ZIP directory without reading file contents or extracting. No storage or website changes.',object({file,inspect_zip:{type:'boolean'}},['file']),false,false,{'openai/fileParams':['file']}),
  tool('prepare_attachment','Prepare attached file upload','Receive the selected ChatGPT file directly, create a durable private backup and exact-file plan. No website write. Existing-file replacement or explicitly allowed creation.',object({site,path:rel,operation:{type:'string',enum:['replace','create']},file}),true,false,{'openai/fileParams':['file']}),
  tool('prepare_sftp_stage_text','Prepare a staging file from text','Create or replace one isolated staging text or CSS fixture; no site writes until the exact plan is approved.',object({site,path:rel,operation:{type:'string',enum:['create','replace']},text:str,expected_sha256:str},['site','path','operation','text']),true),
  tool('prepare_sftp_stage_delete','Prepare deletion of one staging file','Privately back up the exact file and prepare a deletion plan; no site writes until exact approval.',object({site,path:rel,expected_sha256:str}),true),
@@ -114,7 +114,7 @@ export function handler({provider,storage,policies,sftp,sftpStage,cdnTargets=new
    case 'read_preview':{obj(args,['site','path']);need(/\.(php|css|js|mjs|html|htm|json|txt|md)$/i.test(args.path),'TEXT_FILE_REQUIRED');const r=await provider.resolve(domain(args.site));return provider.preview(r,filePath(args.path));}
    case 'read_exact_text':{obj(args,['site','path']);if(selected===sftpStage)return sftpStage.readText(args.site,args.path);if(sftp?.configured(args.site))return sftp.read(args.site,args.path);return storage.readText(args.site,args.path);}
    case 'run_sftp_write_canary':obj(args,['site','approval_sha256']);need(sftp,'CANARY_APPROVAL_REQUIRED');return sftp.runCanary(args.site,args.approval_sha256);
-   case 'inspect_attachment':obj(args,['file']);return storage.inspectAttachment(args.file);
+   case 'inspect_attachment':obj(args,['file'],['inspect_zip']);need(args.inspect_zip===undefined||typeof args.inspect_zip==='boolean','INVALID_ZIP_INSPECTION_OPTION');return storage.inspectAttachment(args.file,{inspectZip:args.inspect_zip===true});
    case 'prepare_attachment':return selected.prepareAttachment(actor.subject,args);
    case 'prepare_sftp_stage_text':{
     obj(args,['site','path','operation','text'],['expected_sha256']);
