@@ -1,7 +1,7 @@
 import {request} from 'node:http';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import vm from 'node:vm';
+import {mountProbe} from '../widget/binary-probe-view.mjs';
 import {createServer,handler,TOOLS} from '../src/server.mjs';
 import {createBinaryDownloadProbe,PROBE_NAME,PROBE_URI,widgetMeta} from '../src/binary-download-probe.mjs';
 import {BINARY_QA_SHA256} from '../src/sftp-stage-storage.mjs';
@@ -77,26 +77,50 @@ test('expired tickets, disabled endpoint, unknown resource and unconfigured stag
  assert.equal(catalog.result.tools.some(x=>x.name===PROBE_NAME),false);
  assert.equal((await off.http(_meta.binaryProbe.href)).status,404);
 });
-test('widget opens only the generated same-origin path, only after user click',async t=>{
+test('standard app bridge subscribes before connecting and opens the ticket only on click',async t=>{
  const f=await fixture(t);
  const {result:{_meta}}=await f.make();
  const v=await (await f.call('resources/read',{uri:PROBE_URI})).json();
- const html=v.result.contents[0].text, code=html.match(/<script>([\s\S]+)<\/script>/)[1];
+ const html=v.result.contents[0].text;
+ assert.match(html, /<script type="module">/);
+ assert.match(html, /ui\/initialize/);
+ assert.ok(!html.includes(_meta.binaryProbe.href));
  const forwarded=[], events={};let click;
  const button={disabled:true,addEventListener:(_name,fn)=>{click=fn}},status={textContent:''};
- const owner={toolResponseMetadata:{mcp_tool_result:{_meta}},openExternal:x=>forwarded.push(x)};
- const c={document:{getElementById:n=>n==='download'?button:status},window:{openai:owner,addEventListener:(n,fn)=>{events[n]=fn}},URL};
- vm.runInNewContext(code,c);
+ const app={
+  async connect(){assert.equal(typeof this.ontoolresult,'function');},
+  async openLink(arg){forwarded.push(arg);}
+ };
+ const window={addEventListener:(n,fn)=>{events[n]=fn;}};
+ await mountProbe({app,document:{getElementById:n=>n==='download'?button:status},window,origin:'https://hmp.example.test'});
+ assert.equal(button.disabled,true);
+ app.ontoolresult({_meta});
  assert.equal(button.disabled,false);
  assert.equal(forwarded.length,0);
- click();
- assert.equal(forwarded[0].href,_meta.binaryProbe.href);
- assert.equal(forwarded[0].redirectUrl,false);
+ await click();
+ assert.equal(forwarded[0].url,_meta.binaryProbe.href);
  assert.equal(button.disabled,true);
- owner.toolResponseMetadata={binaryProbe:{href:_meta.binaryProbe.href.replace('hmp.example.test','another.example.test'),expires_at:Date.now()+60000}};
- events['openai:set_globals']();
+ app.ontoolresult({_meta:{binaryProbe:{href:'https://wrong.example.test/'+_meta.binaryProbe.href.split('/').at(-1),expires_at:Date.now()+60000}}});
  assert.equal(button.disabled,true);
  assert.equal(forwarded.length,1);
+ app.ontoolresult({_meta});
+ app.ontoolcancelled();
+ assert.equal(button.disabled,true);
+ assert.equal(forwarded.length,1);
+});
+
+test('legacy ChatGPT host metadata path remains optional and validated',async t=>{
+ const f=await fixture(t),{result:{_meta}}=await f.make();
+ let click;const seen=[];
+ const button={disabled:true,addEventListener:(_name,fn)=>{click=fn}},status={textContent:''};
+ const app={async connect(){throw new Error('legacy host');}};
+ const window={addEventListener:()=>{},openai:{toolResponseMetadata:{mcp_tool_result:{_meta}},openExternal:arg=>seen.push(arg)}};
+ await mountProbe({app,document:{getElementById:n=>n==='download'?button:status},window,origin:'https://hmp.example.test'});
+ assert.equal(button.disabled,false);
+ await click();
+ assert.equal(seen[0].href,_meta.binaryProbe.href);
+ assert.equal(seen[0].redirectUrl,false);
+ assert.equal(button.disabled,true);
 });
 
 test('modern MCP reply keeps widget-only URL separate and preserves protocol metadata',async t=>{
