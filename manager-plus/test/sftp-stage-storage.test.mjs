@@ -86,3 +86,68 @@ test('delete refuses a changed baseline and rollback refuses recreated files',as
  await assert.rejects(u.rollback(who,f.args(d2)),{code:'ROLLBACK_CONFLICT'});
  assert.equal(f.files.get(full).b.toString(),second.toString());
 });
+
+test('durable lifecycle over real SSH and the OpenSSH SFTP subsystem',async t=>{
+ const {constants}=await import('node:fs');
+ const {spawn}=await import('node:child_process');
+ const {default:ssh2}=await import('ssh2');
+ const {createHash}=await import('node:crypto');
+ const {createSftpReader}=await import('../src/sftp-read.mjs');
+ const subsystem='/usr/lib/openssh/sftp-server';
+ try{await fs.access(subsystem,constants.X_OK);}catch{t.skip('OpenSSH SFTP subsystem not installed in test environment');return;}
+ const sandbox=await fs.mkdtemp(path.join(os.tmpdir(),'hmp-real-remote-'));
+ t.after(()=>fs.rm(sandbox,{recursive:true,force:true}));
+ const pRoot=path.join(sandbox,'public_html'),stage=path.join(pRoot,'test'),work=path.join(stage,'hmp-file-lifecycle');
+ const journal=path.join(sandbox,'journal');
+ await fs.mkdir(work,{recursive:true,mode:0o700});await fs.mkdir(journal,{mode:0o700});
+ const identity={domain:site,parent,order:44,account:'u123',root:stage,parentRoot:pRoot,relativeRoot:'test'};
+ const policies=stagingPolicies([{site,parent,root:stage,prefixes:['hmp-file-lifecycle'],allowCreate:true,allowCache:false}]);
+ const {private:hostPrivate,public:hostPublic}=ssh2.utils.generateKeyPairSync('ed25519');
+ const {private:userPrivate,public:userPublic}=ssh2.utils.generateKeyPairSync('ed25519');
+ const expected=ssh2.utils.parseKey(userPublic), host=ssh2.utils.parseKey(hostPublic);
+ const conns=new Set(),children=new Set();
+ const server=new ssh2.Server({hostKeys:[hostPrivate]},c=>{
+  conns.add(c);c.on('error',()=>{});c.once('close',()=>conns.delete(c));
+  c.on('authentication',ctx=>{
+   if(ctx.method!=='publickey'||ctx.username!==identity.account||!ctx.key.data.equals(expected.getPublicSSH()))return ctx.reject(['publickey']);
+   if(ctx.signature&&!expected.verify(ctx.blob,ctx.signature,ctx.hashAlgo))return ctx.reject(['publickey']);
+   ctx.accept();
+  });
+  c.on('ready',()=>c.on('session',accept=>accept().on('subsystem',(accept,reject,q)=>{
+   if(q.name!=='sftp')return reject();
+   const channel=accept(), child=spawn(subsystem,['-d',stage]);
+   children.add(child);child.on('error',()=>channel.destroy());child.once('close',()=>children.delete(child));
+   child.stdin.on('error',()=>channel.destroy());child.stderr.resume();channel.on('error',()=>child.kill());
+   channel.once('close',()=>child.kill());channel.pipe(child.stdin);child.stdout.pipe(channel);
+  })));
+ });
+ await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+ try{
+  const provider={resolve:async()=>identity};
+  const clientFactory=()=>{const c=new ssh2.Client(),start=c.connect.bind(c);c.connect=o=>start({...o,host:'127.0.0.1',port:server.address().port});return c;};
+  const binding={...identity,pin:createHash('sha256').update(host.getPublicSSH()).digest(),ip:'1.1.1.1',privateKey:Buffer.from(userPrivate),files:new Set()};
+  const transport=createSftpReader({bindings:new Map([[site,binding]]),provider,clientFactory});
+  const opts={provider,transport,policies,stateDir:journal,enabled:true};
+  const u=new SftpStageStorage(opts);
+  const args=p=>({plan_id:p.plan_id,approval_sha256:p.approval_sha256,site,path:rel});
+  const c=await u.prepare(who,site,rel,'create',first);
+  await u.apply(who,args(c));
+  assert.deepEqual(await fs.readFile(path.join(stage,rel)),first);
+  const a=await u.prepareText(who,{site,path:rel,expected_sha256:sha(first),text:second.toString()});
+  await u.apply(who,args(a));
+  assert.deepEqual(await fs.readFile(path.join(stage,rel)),second);
+  const restarted=new SftpStageStorage(opts);
+  await restarted.rollback(who,args(a));
+  assert.equal((await restarted.readText(site,rel)).sha256,sha(first));
+  const d=await restarted.prepareDelete(who,{site,path:rel,expected_sha256:sha(first)});
+  await restarted.apply(who,args(d));
+  await assert.rejects(fs.stat(path.join(stage,rel)),{code:'ENOENT'});
+  await restarted.rollback(who,args(d));
+  assert.deepEqual(await fs.readFile(path.join(stage,rel)),first);
+  assert.deepEqual(await fs.readdir(work),['probe.css']);
+ }finally{
+  for(const c of conns)c.end();
+  for(const child of children)child.kill();
+  await new Promise(resolve=>server.close(resolve));
+ }
+});
