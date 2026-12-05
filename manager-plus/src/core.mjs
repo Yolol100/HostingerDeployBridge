@@ -8,6 +8,9 @@ import {providerRoot} from './provider.mjs';
 const LIMIT=8*1024*1024, TEXT_LIMIT=64*1024, MAX_PLANS=32;
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const HASH=/^[a-f0-9]{64}$/;
+// File IDs are opaque provider metadata: never use them as a URL, path, key,
+ // or authority. Only bound and validate the value as a single printable token.
+function validAttachmentRef(v){return typeof v==='string'&&v.length>0&&v.length<=512&&!/[^!-~]/.test(v);}
 const within=(base,p)=>p===base||p.startsWith(base+'/');
 const uid=()=>{need(typeof process.getuid==='function'&&process.getuid()!==0,'NONROOT_POSIX_RUNTIME_REQUIRED');return process.getuid();};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -73,7 +76,7 @@ export class ScopedStorage {
   }
   async inspectAttachment(file){
     obj(file,['download_url','file_id'],['mime_type','file_name']);
-    need(typeof file.file_id==='string'&&/^[A-Za-z0-9_-]{1,200}$/.test(file.file_id),'INVALID_FILE_REFERENCE');
+    need(validAttachmentRef(file.file_id),'INVALID_FILE_REFERENCE');
     let data;
     try {
       need(this.downloadHosts.length>0,'FILE_DOWNLOAD_ORIGINS_NOT_CONFIGURED');
@@ -89,7 +92,7 @@ export class ScopedStorage {
   }
   async prepareAttachment(subject,args){
     obj(args,['site','path','operation','file']);const file=obj(args.file,['download_url','file_id'],['mime_type','file_name']);
-    need(typeof file.file_id==='string'&&/^[A-Za-z0-9_-]{1,200}$/.test(file.file_id),'INVALID_FILE_REFERENCE');
+    need(validAttachmentRef(file.file_id),'INVALID_FILE_REFERENCE');
     need(this.downloadHosts.length>0,'FILE_DOWNLOAD_ORIGINS_NOT_CONFIGURED');
     const sc=await this.scope(args.site,args.path);await this.locate(sc,args.path);
     // Validate before any external download; the supplied name is never a path.
