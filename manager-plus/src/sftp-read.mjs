@@ -4,7 +4,7 @@ import posix from 'node:path/posix';
 import ssh2 from 'ssh2';
 import {GateError,need,obj,domain,filePath,publicIPv4,sha} from './security.mjs';
 import {providerRoot} from './provider.mjs';
-import {CANARY_SITE,CANARY_APPROVAL,executeSftpCanary} from './sftp-write-canary.mjs';
+import {CANARY_SITE,CANARY_APPROVAL,executeSftpCanary,MOVE_APPROVAL,executeSftpMoveCanary} from './sftp-write-canary.mjs';
 import {execFixedWp,wpStagingCommand,parseWpCacheReceipt} from './wp-staging-cache.mjs';
 
 const SIZE_LIMIT=64*1024, DEADLINE_MS=8000;
@@ -107,8 +107,8 @@ function call(sftp,method,...args){
 }
 const one=async(...args)=>(await call(...args))[0];
 
-export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.Client(),canaryEnabled=false,wpCacheTargets=new Map()}){
- let busy=false,canaryAttempted=false;
+export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.Client(),canaryEnabled=false,moveCanaryEnabled=false,wpCacheTargets=new Map()}){
+ let busy=false,canaryAttempted=false,moveAttempted=false;
  async function session(site,conf,operation,deadline=DEADLINE_MS,execChannel=false){
   const verified=await provider.resolve(site);
   need(verified?.domain===site&&verified.parent===conf.parent&&verified.order===conf.order&&verified.account===conf.account&&verified.root===conf.root,'SFTP_SCOPE_MISMATCH');
@@ -166,6 +166,15 @@ export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.C
     return {path:result.path,size_bytes:result.size_bytes,sha256:result.sha256,source:'sftp_public_probe_read_only'};
    }
    return result;
+  },
+  async runMoveCanary(site,approval){
+   need(moveCanaryEnabled&&site===CANARY_SITE&&approval===MOVE_APPROVAL,'MOVE_CANARY_APPROVAL_REQUIRED');
+   const conf=bindings.get(site);
+   need(conf&&conf.parent==='concept-webactueel-4.com'&&conf.publicDigest===undefined&&
+    conf.root===providerRoot('/home/'+conf.account+'/domains/'+conf.parent+'/public_html/test'),'CANARY_STAGING_ONLY');
+   need(!moveAttempted,'CANARY_ALREADY_ATTEMPTED');moveAttempted=true;
+   try{return await session(site,conf,sftp=>executeSftpMoveCanary(sftp,conf.root,approval),19000);}
+   catch(e){if(['SFTP_TIMEOUT','SFTP_CONNECTION_CLOSED','SFTP_CONNECTION_FAILED'].includes(e?.code))throw new GateError('MOVE_CANARY_STOPPED_CHECK_OWN_FIXTURE');throw e;}
   },
   async runCanary(site,approval){
    need(canaryEnabled&&site===CANARY_SITE&&approval===CANARY_APPROVAL,'CANARY_APPROVAL_REQUIRED');
