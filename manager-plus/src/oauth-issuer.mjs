@@ -12,6 +12,7 @@ const GITHUB_AUTHORIZE='https://github.com/login/oauth/authorize';
 const GITHUB_TOKEN='https://github.com/login/oauth/access_token';
 const GITHUB_USER='https://api.github.com/user';
 const CLIENT_ID='chatgpt-hostinger-manager-plus';
+const CHATGPT_CALLBACK='https://chatgpt.com/connector_platform_oauth_redirect';
 const ALLOWED_SCOPES=new Set(['hosting:read','hosting:stage','offline_access']);
 
 // Log only fixed categories, never exception messages, URLs, cookies, credentials or request data.
@@ -35,7 +36,7 @@ function safeOAuthCategory(error){
 
 function escapeHtml(value){return String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function page(title,body){return `<!doctype html><html lang="nl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><style>body{font:16px system-ui,sans-serif;background:#f3f5f7;color:#17212b;margin:0;padding:32px}.card{max-width:520px;margin:8vh auto;background:white;padding:28px;border-radius:14px;box-shadow:0 12px 40px #192a3818}h1{font-size:23px;margin-top:0}p,li{line-height:1.55}.button{display:inline-block;background:#111827;color:white;padding:12px 18px;border:0;border-radius:8px;font:inherit;text-decoration:none;cursor:pointer}.secondary{background:#e8edf2;color:#17212b;margin-left:8px}.muted{color:#5d6872;font-size:14px}</style></head><body><main class="card"><h1>${escapeHtml(title)}</h1>${body}</main></body></html>`;}
-function html(res,status,title,body,referrerPolicy='no-referrer'){const value=page(title,body);res.writeHead(status,{'Content-Type':'text/html; charset=utf-8','Content-Length':Buffer.byteLength(value),'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':referrerPolicy,'Content-Security-Policy':"default-src 'none'; form-action 'self'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"});res.end(value);}
+function html(res,status,title,body,{referrerPolicy='no-referrer',consentForm=false}={}){const value=page(title,body);res.writeHead(status,{'Content-Type':'text/html; charset=utf-8','Content-Length':Buffer.byteLength(value),'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':referrerPolicy,'Content-Security-Policy':`default-src 'none'; form-action 'self'${consentForm?' '+CHATGPT_CALLBACK:''}; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'`});res.end(value);}
 function respondError(res,status,code){const value=JSON.stringify({error:code});res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Content-Length':Buffer.byteLength(value),'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(value);}
 async function readForm(req){let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>MAX_FORM)throw Error('FORM_TOO_LARGE');chunks.push(chunk);}return new URLSearchParams(Buffer.concat(chunks).toString('utf8'));}
 export function oauthConfig(env,publicUrl){
@@ -105,7 +106,7 @@ export async function createOAuthIssuer({env=process.env,publicUrl,providerFacto
   pkce:{required:()=>true,methods:['S256']},
   interactions:{policy,url:(_ctx,interaction)=>`/oauth/interaction/${encodeURIComponent(interaction.uid)}`},
   findAccount:async(_ctx,sub)=>({accountId:String(sub),claims:async()=>({sub:String(sub)})}),
-  clients:[{client_id:CLIENT_ID,client_name:'ChatGPT Hostinger Manager',redirect_uris:['https://chatgpt.com/connector_platform_oauth_redirect'],response_types:['code'],grant_types:['authorization_code','refresh_token'],token_endpoint_auth_method:'none',scope:'hosting:read hosting:stage offline_access'}],
+  clients:[{client_id:CLIENT_ID,client_name:'ChatGPT Hostinger Manager',redirect_uris:[CHATGPT_CALLBACK],response_types:['code'],grant_types:['authorization_code','refresh_token'],token_endpoint_auth_method:'none',scope:'hosting:read hosting:stage offline_access'}],
   features:{
    devInteractions:{enabled:false},
    registration:{enabled:false},
@@ -127,6 +128,13 @@ export async function createOAuthIssuer({env=process.env,publicUrl,providerFacto
   if(type!=='authorization_code'&&type!=='refresh_token')return;
   const issued=typeof ctx.body?.refresh_token==='string';
   try{diagnostic('HMP_OAUTH_GRANT type='+type+' refresh_issued='+(issued?'yes':'no'));}catch{}
+ });
+ // Redirects and errors can both return HTTP 303. Record only the outcome, never state or location.
+ provider.on('authorization.success',(_ctx,out)=>{
+  if(typeof out?.code==='string'){try{diagnostic('HMP_OAUTH_CALLBACK outcome=code_issued');}catch{}}
+ });
+ provider.on('authorization.error',()=>{
+  try{diagnostic('HMP_OAUTH_CALLBACK outcome=authorization_error');}catch{}
  });
  const oidcCallback=provider.callback();
  async function finishLogin(req,res,uid,accountId,mark){
@@ -183,7 +191,9 @@ export async function createOAuthIssuer({env=process.env,publicUrl,providerFacto
    const consentButtons=requested.includes('offline_access')
     ? '<button class="button" name="decision" value="approve">Toestaan en verbonden blijven</button>'
     : '<button class="button" name="decision" value="approve_persistent">Toestaan en verbonden blijven</button><button class="button secondary" name="decision" value="approve">Alleen deze sessie toestaan</button>';
-   return html(res,200,'Toegang voor ChatGPT toestaan',`<p>ChatGPT vraagt toestemming voor:</p><ul>${list}</ul><p>Met ‘verbonden blijven’ kan ChatGPT toegang automatisch vernieuwen, zonder extra rechten op je hosting. Je kunt de koppeling intrekken.</p><p class="muted">Bestandswijzigingen blijven per actie afgeschermd en vereisen expliciete goedkeuring.</p><form method="post"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}">${consentButtons}<button class="button secondary" name="decision" value="deny">Weigeren</button></form>`,'same-origin');
+   // Chromium checks form-action on the 303 chain back to the pinned OAuth callback.
+   // The form itself still POSTs here and origin/CSRF/PKCE remain required.
+   return html(res,200,'Toegang voor ChatGPT toestaan',`<p>ChatGPT vraagt toestemming voor:</p><ul>${list}</ul><p>Met ‘verbonden blijven’ kan ChatGPT toegang automatisch vernieuwen, zonder extra rechten op je hosting. Je kunt de koppeling intrekken.</p><p class="muted">Bestandswijzigingen blijven per actie afgeschermd en vereisen expliciete goedkeuring.</p><form method="post"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}">${consentButtons}<button class="button secondary" name="decision" value="deny">Weigeren</button></form>`,{referrerPolicy:'same-origin',consentForm:true});
   }
   if(req.method!=='POST')return respondError(res,405,'METHOD_NOT_ALLOWED');
   const origin=req.headers.origin;if(origin&&origin!==config.issuer)return respondError(res,403,'INVALID_ORIGIN');
