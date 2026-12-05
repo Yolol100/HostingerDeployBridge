@@ -1,6 +1,6 @@
 {
   "name": "hostinger-manager-plus",
-  "version": "0.3.14",
+  "version": "0.3.15",
   "private": true,
   "type": "module",
   "description": "Single-account-policy remote MCP server for authorized hosting management",
@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node src/start.mjs",
     "test": "node --test test/*.test.mjs",
-    "build": "node --check src/sftp-read.mjs && node --check src/server.mjs && node --check src/core.mjs && node --check src/security.mjs && node --check src/provider.mjs && node --check src/bridge-protocol.mjs && node --check src/bridge-verifier.mjs && node --check src/mysql-oauth-adapter.mjs && node --check src/oauth-issuer.mjs && node --check src/start.mjs"
+    "build": "node --check src/sftp-write-canary.mjs && node --check src/sftp-read.mjs && node --check src/server.mjs && node --check src/core.mjs && node --check src/security.mjs && node --check src/provider.mjs && node --check src/bridge-protocol.mjs && node --check src/bridge-verifier.mjs && node --check src/mysql-oauth-adapter.mjs && node --check src/oauth-issuer.mjs && node --check src/start.mjs"
   },
   "dependencies": {
     "mysql2": "3.26.1",

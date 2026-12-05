@@ -7,8 +7,9 @@ import {BRIDGE_TOOLS} from './bridge-protocol.mjs';
 import {createBridgeVerifier} from './bridge-verifier.mjs';
 import {createOAuthIssuer,oauthConfig} from './oauth-issuer.mjs';
 import {createSftpReader,sftpConfig} from './sftp-read.mjs';
+import {CANARY_APPROVAL,CANARY_SITE} from './sftp-write-canary.mjs';
 
-export const VERSION='0.3.14';
+export const VERSION='0.3.15';
 const VERSIONS=['2025-03-26','2025-06-18','2025-11-25'];
 const MODERN_VERSION='2026-07-28';
 const MCP_META='io.modelcontextprotocol/';
@@ -45,6 +46,7 @@ export const TOOLS=[
  tool('apply_file_plan','Apply approved staging file plan','Modify only the exact approved file after reviewing target, digests and backup. Ask for approval of this exact change; do not infer it from a prepared plan.',approval,true,true),
  tool('rollback_file_plan','Restore approved staging file','Restore the exact verified original or remove only the file created by this plan, if current bytes and identity still match. Ask for approval.',approval,true,true),
  tool('file_plan_status','Read private plan status','Verify ownership and report whether an exact plan is prepared, applied, rolled back or requires recovery.',approval),
+ tool('run_sftp_write_canary','Run one approved staging file fixture','Only test.concept-webactueel-4.com/hmp-qa-sftp-proef/bewijs.txt. Creates, replaces, restores and removes its own fixture. Never call without exact user approval.',object({site,approval_sha256:str}),true,true),
  tool('clear_staging_cache','Clear verified staging cache','Use Hostinger API to clear only the explicitly approved staging installation. WordPress plugin cache may require separate action.',object({site,confirm_site:site}),true,true)
 ];
 function result(data){return {content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data};}
@@ -68,6 +70,7 @@ export function handler({provider,storage,policies,sftp}){
    case 'list_files':{obj(args,['site','directory'],['offset']);const r=await provider.resolve(domain(args.site));return provider.listFiles(r,relative(args.directory,true),args.offset??0);}
    case 'read_preview':{obj(args,['site','path']);need(/\.(php|css|js|mjs|html|htm|json|txt|md)$/i.test(args.path),'TEXT_FILE_REQUIRED');const r=await provider.resolve(domain(args.site));return provider.preview(r,filePath(args.path));}
    case 'read_exact_text':{obj(args,['site','path']);if(sftp?.configured(args.site))return sftp.read(args.site,args.path);return storage.readText(args.site,args.path);}
+   case 'run_sftp_write_canary':obj(args,['site','approval_sha256']);need(sftp,'CANARY_APPROVAL_REQUIRED');return sftp.runCanary(args.site,args.approval_sha256);
    case 'inspect_attachment':obj(args,['file']);return storage.inspectAttachment(args.file);
    case 'prepare_attachment':return storage.prepareAttachment(actor.subject,args);
    case 'prepare_text_change':return storage.prepareText(actor.subject,args);
@@ -181,9 +184,10 @@ export function configure(env=process.env){
  const readProvider=ownerActiveReadScope({mode,publicUrl,ownerCount,override:env.HMP_READ_ORDER_SCOPE})?new ActiveReadProvider(providerOptions):provider;
  const policies=stagingPolicies(envJSON(env,'HMP_STAGING_POLICIES',[]));if(bridge)need(policies.size===0,'CENTRAL_MODE_NO_STAGING_POLICIES');const downloadHosts=envJSON(env,'HMP_FILE_DOWNLOAD_HOSTS',[]);need(Array.isArray(downloadHosts)&&downloadHosts.length<=30&&downloadHosts.every(h=>typeof h==='string'&&domain(h)===h),'INVALID_DOWNLOAD_HOSTS');
  const bindings=sftpConfig(env);need(!bindings.size||hostingerOAuth,'SFTP_OWNER_OAUTH_REQUIRED');
- const sftp=bindings.size?createSftpReader({bindings,provider:readProvider}):undefined;
+ const canaryEnabled=hostingerOAuth&&bindings.has(CANARY_SITE)&&env.HMP_SFTP_WRITE_CANARY_APPROVAL===CANARY_APPROVAL;
+ const sftp=bindings.size?createSftpReader({bindings,provider:readProvider,canaryEnabled}):undefined;
  const storage=new ScopedStorage({provider,policies,stateDir:env.HMP_PRIVATE_STATE_DIR,enabled:env.HMP_ENABLE_LOCAL_WRITES==='true'&&env.HMP_DURABLE_STATE_CONFIRMED==='true',downloadHosts});
- return {publicUrl,issuer,...authentication,invoke:handler({provider:readProvider,storage,policies,sftp}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{})};
+ return {publicUrl,issuer,...authentication,invoke:handler({provider:readProvider,storage,policies,sftp}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{toolCatalog:TOOLS.filter(t=>canaryEnabled||t.name!=='run_sftp_write_canary')})};
 }
 export function startServer(env=process.env){
  let options;try{options=configure(env);}catch{ // A partially configured service exposes no tools or provider access.
