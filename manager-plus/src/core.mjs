@@ -83,7 +83,8 @@ export class ScopedStorage {
       let hostname=null;
       if(diagnostic.link_format==='https'){
         const host=new URL(file.download_url).hostname;
-        if(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.oaiusercontent\.com$/.test(host))hostname=host;
+        // This is an observation, not an allowlist decision. Never send an HTTP request or look up DNS here.
+        if(!host.split('.').some(label=>label.startsWith('xn--'))&&/\.[a-z]{2,63}$/.test(host)&&!/\.(localhost|local|internal|test|invalid|example|onion|arpa)$/.test(host))hostname=host;
       }
       return {status:'ATTACHMENT_SOURCE_PROBE_NO_FETCH',...diagnostic,hostname,file_reference_valid:validAttachmentRef(file.file_id),website_changed:false};
     }

@@ -155,7 +155,11 @@ test('optional synthetic attachment source probe exposes only a vetted hostname,
  const result=await f.storage.inspectAttachment(probe);
  assert.deepEqual(result,{status:'ATTACHMENT_SOURCE_PROBE_NO_FETCH',link_format:'https',host_class:'other_openai_file_domain',configured_origin:false,hostname:'example-files.oaiusercontent.com',file_reference_valid:false,website_changed:false});
  assert.doesNotMatch(JSON.stringify(result),/DO_NOT_SHOW|hmp-origin-probe|download_url/);
- for(const download_url of ['https://oaiusercontent.com.example.test/x','https://a.b.oaiusercontent.com/x','https://name:secret@example-files.oaiusercontent.com/x','https://example-files.oaiusercontent.com:9443/x','https://example-files.oaiusercontent.com/#fragment','http://example-files.oaiusercontent.com/x','https://127.0.0.1/x']){
+ const web=await f.storage.inspectAttachment({...probe,download_url:'https://attachments.example.net/private-path?sig=PRIVATE'});
+ assert.equal(web.hostname,'attachments.example.net');
+ assert.equal(web.configured_origin,false);
+ assert.doesNotMatch(JSON.stringify(web),/private-path|PRIVATE/);
+ for(const download_url of ['https://oaiusercontent.com.example.test/x','https://example.internal/x','https://xn--bcher-kva.example.net/x','https://name:secret@example-files.oaiusercontent.com/x','https://example-files.oaiusercontent.com:9443/x','https://example-files.oaiusercontent.com/#fragment','http://example-files.oaiusercontent.com/x','https://127.0.0.1/x']){
   assert.equal((await f.storage.inspectAttachment({...probe,download_url})).hostname,null);
  }
  await assert.rejects(f.storage.inspectAttachment({...probe,file_name:'other.css'}),{code:'INVALID_FILE_REFERENCE'});

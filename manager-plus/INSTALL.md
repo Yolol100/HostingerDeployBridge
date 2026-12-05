@@ -43,8 +43,8 @@ Zet onderstaande waarden alleen in Hostinger, nooit in GitHub of ChatGPT. Hostin
 Voor een eenmalige herkomstcontrole kan de enkele OAuth-eigenaar met uitgeschakelde
 downloads tijdelijk `HMP_ATTACHMENT_SOURCE_PROBE_NAME` zetten op een synthetisch
 bestand `hmp-origin-probe-<24 hextekens>.css`. De inspectietool geeft uitsluitend
-de gevalideerde HTTPS-hostnaam (geen bestands-ID, pad of query) en benadert het
-bestand niet. De instelling is standaard uit. Verwijder de instelling vóór het
+een syntactisch gecontroleerde, nog niet vertrouwde HTTPS-hostnaam (geen
+bestands-ID, pad of query) en benadert het bestand niet. De instelling is standaard uit. Verwijder de instelling vóór het
 configureren van downloads; gebruik geen wildcard en verifieer de exacte host apart.
 
 De GitHub OAuth App callback-URL moet exact zijn:
