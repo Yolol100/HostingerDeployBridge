@@ -58,3 +58,17 @@ test('provider 404 leaves that layer unknown; a cooldown never raises a fresh re
  assert.equal(seen.length,3);
  assert.ok(seen.every(u=>!u.includes('/websites/example.test/')));
 });
+test('installed handler publishes detection and preserves the separate Elementor configuration',async()=>{
+ const {handler,TOOLS}=await import('../src/server.mjs');
+ const candidates=TOOLS.filter(x=>['clear_staging_cache','inspect_site_cache'].includes(x.name));
+ assert.equal(candidates.length,2);
+ assert.equal(candidates.find(x=>x.name==='inspect_site_cache').annotations.readOnlyHint,true);
+ assert.equal(candidates.find(x=>x.name==='clear_staging_cache').annotations.readOnlyHint,false);
+ const state=identifyCache({plugins:[p('elementor'),p('wp-rocket')],cacheCategory:[p('wp-rocket')],server:{is_enabled:false},cdn:{is_enabled:true}});
+ const op=handler({provider:{resolve:async d=>{assert.equal(d,site);return rec;},inspectCache:async x=>{assert.equal(x,rec);return state;}},policies:new Map()});
+ const out=await op('inspect_site_cache',{site},{scopes:new Set(['hosting:read'])});
+ assert.equal(out.site,site);
+ assert.equal(out.plan.executed,false);
+ assert.deepEqual(out.plan.steps.map(x=>x.id),['elementor_css','plugin_wp-rocket','hostinger_cdn_only']);
+ await assert.rejects(op('inspect_site_cache',{site,confirm_site:site},{scopes:new Set(['hosting:read'])}));
+});
