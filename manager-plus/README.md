@@ -28,3 +28,14 @@ See [INSTALL.md](INSTALL.md) for Hostinger deployment and required OAuth setting
 - GitHub Actions security: https://docs.github.com/en/actions/reference/security/secure-use
 
 Hostinger must use `src/start.mjs` as its entry file. The dedicated entry starts the HTTP server when imported by the hosting wrapper; the library module remains safe to import in tests.
+
+### Read-only ZIP attachment inspection
+
+The existing `inspect_attachment` action still reports the original attachment
+size and SHA-256. Set optional `inspect_zip: true` to also count ZIP central
+directory entries, without reading or returning their payloads or names. This
+bounded check supports ZIP files up to 8 MiB, at most 128 entries, and at most
+32 MiB of declared uncompressed data. Ambiguous paths, link entries and
+unsupported formats fail closed. The result is not a content integrity check
+for each ZIP entry, a security clearance, a restore plan, or permission to
+extract. No website or stored file is changed.
