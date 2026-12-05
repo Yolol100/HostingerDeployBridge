@@ -1,6 +1,6 @@
 import {createHash,createPrivateKey,createPublicKey,randomBytes,timingSafeEqual} from 'node:crypto';
 import mysql from 'mysql2/promise';
-import Provider, {errors as oidcErrors} from 'oidc-provider';
+import Provider, {errors as oidcErrors, interactionPolicy} from 'oidc-provider';
 import {MysqlOAuthAdapter,initializeOAuthStorage} from './mysql-oauth-adapter.mjs';
 
 const enc=s=>Buffer.from(s,'utf8');
@@ -82,6 +82,15 @@ export async function createOAuthIssuer({env=process.env,publicUrl,providerFacto
    && config.allowedGithubIds.has(source.accountId)
    && grant.getOIDCScopeFiltered(['offline_access'])==='offline_access';
  };
+ // ChatGPT can silently reuse a legacy browser grant. Give that exact client
+ // and resource a fresh choice once per authorization, not once per tool call.
+ const policy=interactionPolicy.base();
+ policy.get('consent').checks.add(new interactionPolicy.Check('hmp_renewal_choice','Confirm whether ChatGPT may stay connected',ctx=>{
+  const {oidc}=ctx;
+  if(oidc.client?.clientId!==CLIENT_ID||oidc.params.resource!==config.resource||oidc.result?.consent?.grantId)return false;
+  const grant=oidc.grant;
+  return Boolean(grant&&grant.getOIDCScopeFiltered(['offline_access'])!=='offline_access');
+ }));
  const options={
   adapter:Adapter,
   jwks:{keys:[config.signing]},
@@ -94,7 +103,7 @@ export async function createOAuthIssuer({env=process.env,publicUrl,providerFacto
   grantTypes:['authorization_code','refresh_token'],
   responseTypes:['code'],
   pkce:{required:()=>true,methods:['S256']},
-  interactions:{url:(_ctx,interaction)=>`/oauth/interaction/${encodeURIComponent(interaction.uid)}`},
+  interactions:{policy,url:(_ctx,interaction)=>`/oauth/interaction/${encodeURIComponent(interaction.uid)}`},
   findAccount:async(_ctx,sub)=>({accountId:String(sub),claims:async()=>({sub:String(sub)})}),
   clients:[{client_id:CLIENT_ID,client_name:'ChatGPT Hostinger Manager',redirect_uris:['https://chatgpt.com/connector_platform_oauth_redirect'],response_types:['code'],grant_types:['authorization_code','refresh_token'],token_endpoint_auth_method:'none',scope:'hosting:read hosting:stage offline_access'}],
   features:{

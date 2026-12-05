@@ -105,7 +105,7 @@ test('OAuth issuer exposes standards metadata, PKCE S256, RFC 9207 issuer bindin
  assert.equal((await request('http://127.0.0.1:'+server.address().port+'/.well-known/openid-configuration')).status,404);
 });
 
-async function exerciseOAuth(t,{offlineScope=true,remember=true,assertModern=true}={}){
+async function exerciseOAuth(t,{offlineScope=true,remember=true,assertModern=true,verifyLegacyReuse=false}={}){
  TestAdapter.store.clear();
  const upstream=[];
  const fetchFn=async(url,options)=>{
@@ -170,7 +170,32 @@ async function exerciseOAuth(t,{offlineScope=true,remember=true,assertModern=tru
   assert.equal((await mcp(access,'tools/call',3,{name:'list_websites',arguments:{}})).status,200);
  }
  assert.equal((await mcp('invalid-fixture-token','tools/list')).status,401);
- if(!remember)return;
+ if(!remember){
+  if(verifyLegacyReuse){
+   auth.searchParams.delete('prompt');
+   auth.searchParams.set('state','fresh-reconnect-fixture');
+   let reused=await getRequest(localPath(auth.href,port),{Cookie:jar});updateCookies(jar,reused.headers['set-cookie']);
+   assert.equal(reused.status,303);
+   assert.match(new URL(reused.headers.location,ORIGIN).pathname,/^\/oauth\/interaction\//,'reuse skipped explicit persistent-consent choice');
+   const choiceUrl=localPath(reused.headers.location,port);
+   reused=await getRequest(choiceUrl,{Cookie:jar});updateCookies(jar,reused.headers['set-cookie']);
+   assert.equal(reused.status,200);assert.match(reused.body,/Toestaan en verbonden blijven/);assert.doesNotMatch(reused.body,/Doorgaan met GitHub/);
+   const secondCsrf=reused.body.match(/name="csrf" value="([^"]+)"/)?.[1];assert.ok(secondCsrf);
+   reused=await postRequest(choiceUrl,{...formHeaders,Origin:ORIGIN},new URLSearchParams({csrf:secondCsrf,decision:'approve_persistent'}).toString());updateCookies(jar,reused.headers['set-cookie']);
+   assert.equal(reused.status,303);
+   reused=await getRequest(localPath(reused.headers.location,port),{Cookie:jar});updateCookies(jar,reused.headers['set-cookie']);
+   assert.equal(reused.status,303);const secondCallback=new URL(reused.headers.location,ORIGIN);
+   assert.equal(secondCallback.origin,'https://chatgpt.com');assert.equal(secondCallback.searchParams.get('state'),'fresh-reconnect-fixture');
+   const secondBody=new URLSearchParams(tokenBody);secondBody.set('code',secondCallback.searchParams.get('code'));
+   const second=await postRequest('http://127.0.0.1:'+port+'/token',{'Content-Type':'application/x-www-form-urlencoded'},secondBody.toString());
+   assert.equal(second.status,200);assert.ok(JSON.parse(second.body).refresh_token);
+   assert.ok(oauthTrace.includes('HMP_OAUTH_GRANT type=authorization_code refresh_issued=yes'));
+   auth.searchParams.set('state','reconnect-after-approval-fixture');
+   const established=await getRequest(localPath(auth.href,port),{Cookie:jar});assert.equal(established.status,303);
+   assert.equal(new URL(established.headers.location,ORIGIN).origin,'https://chatgpt.com','established persistent grant unexpectedly prompted again');
+  }
+  return;
+ }
  if(!offlineScope){for(const key of TestAdapter.store.keys()){if(key.startsWith('Session:'))TestAdapter.store.delete(key);}}
  const refreshBody=new URLSearchParams({grant_type:'refresh_token',refresh_token:token.refresh_token,client_id:OAUTH_CLIENT_ID,resource:ORIGIN+'/mcp'}).toString();
  const refreshed=await postRequest('http://127.0.0.1:'+port+'/token',{'Content-Type':'application/x-www-form-urlencoded',Accept:'application/json'},refreshBody);
@@ -194,7 +219,7 @@ async function exerciseOAuth(t,{offlineScope=true,remember=true,assertModern=tru
  const modern=async(method,params={},headers={},access=rt.access_token,id=77)=>postRequest(mcpUrl,{'Content-Type':'application/json',Accept:'application/json, text/event-stream',Authorization:'Bearer '+access,'MCP-Protocol-Version':'2026-07-28','Mcp-Method':method,...(method==='tools/call'?{'Mcp-Name':params.name}:{}),...headers},JSON.stringify({jsonrpc:'2.0',id,method,params:{_meta:modernMeta,...params}}));
  const discovery=await modern('server/discover');
  assert.equal(discovery.status,200,discovery.body);const discovered=JSON.parse(discovery.body);
- assert.equal(discovered.id,77);assert.equal(discovered.result.resultType,'complete');assert.ok(discovered.result.supportedVersions.includes('2026-07-28'));assert.ok(discovered.result.capabilities.tools);assert.equal(discovered.result._meta['io.modelcontextprotocol/serverInfo'].version,'0.3.10');
+ assert.equal(discovered.id,77);assert.equal(discovered.result.resultType,'complete');assert.ok(discovered.result.supportedVersions.includes('2026-07-28'));assert.ok(discovered.result.capabilities.tools);assert.equal(discovered.result._meta['io.modelcontextprotocol/serverInfo'].version,'0.3.11');
  const modernList=await modern('tools/list');assert.equal(modernList.status,200,modernList.body);const listed=JSON.parse(modernList.body).result;
  assert.equal(listed.resultType,'complete');assert.ok(listed.tools.some(t=>t.name==='list_websites'));assert.deepEqual(listed.tools,JSON.parse((await mcp(rt.access_token,'tools/list')).body).result.tools);
  const call=await modern('tools/call',{name:'list_websites',arguments:{}});assert.equal(call.status,200,call.body);assert.equal(JSON.parse(call.body).result.resultType,'complete');assert.equal(JSON.parse(call.body).result.structuredContent.subject_verified,true);
@@ -219,6 +244,8 @@ async function exerciseOAuth(t,{offlineScope=true,remember=true,assertModern=tru
 test('OAuth authorization completes GitHub login, explicit consent, PKCE token exchange and refresh issuance',t=>exerciseOAuth(t));
 test('ChatGPT normal scopes refresh only following explicit persistent consent, without browser session',t=>exerciseOAuth(t,{offlineScope:false,remember:true,assertModern:false}));
 test('ChatGPT normal scopes and single-session consent do not issue a refresh token',t=>exerciseOAuth(t,{offlineScope:false,remember:false,assertModern:false}));
+
+test('Silently reused legacy grant must show the new persistent choice; a durable grant does not loop',t=>exerciseOAuth(t,{offlineScope:false,remember:false,assertModern:false,verifyLegacyReuse:true}));
 
 test('OAuth failure diagnostics log only static phase and category without request data or raw exceptions',async t=>{
  TestAdapter.store.clear();
