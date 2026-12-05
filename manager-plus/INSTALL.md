@@ -40,6 +40,14 @@ Zet onderstaande waarden alleen in Hostinger, nooit in GitHub of ChatGPT. Hostin
 | `HMP_STAGING_POLICIES` | `[]` totdat specifieke staging-sites zijn beoordeeld |
 | `HMP_FILE_DOWNLOAD_HOSTS` | `[]` totdat toegestane uploadbronnen zijn vastgesteld |
 
+Gebruik alleen afzonderlijk geverifieerde HTTPS-downloadhosts, zonder wildcards.
+De app inspecteert of bereidt een bijlage pas op verzoek voor. Voor elke write geldt
+een exact sitegebonden plan met expliciete goedkeuring. Na een vol planjournaal
+archiveert de app alleen volledig teruggedraaide plannen in dezelfde privéopslag;
+er wordt niets uit planopslag verwijderd. Toegepaste, onzekere en nog bruikbare
+plannen blijven op hun bestaande plek. Bij een volle actieve én niet vrij te maken
+opslag blokkeert de app zonder de website te wijzigen.
+
 De GitHub OAuth App callback-URL moet exact zijn:
 
 `https://ambient-red-salmon-75.hostingersite.com/oauth/github/callback`

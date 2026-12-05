@@ -124,6 +124,27 @@ test('disabled attachment download reports only fixed diagnostic categories with
  assert.deepEqual(await fs.readFile(f.full),old);
 });
 
+test('file references are opaque bounded tokens; rejected inputs cannot trigger a fetch',async t=>{
+ const f=await fixture(t);
+ const url='https://files.example.test/signed';
+ let fetches=0;
+ f.storage.download=async(raw,{hosts})=>{assert.deepEqual(hosts,['files.example.test']);assert.equal(raw,url);fetches++;return next;};
+ const ref='file-service://asset/example.v1';
+ const result=await f.storage.inspectAttachment({file_id:ref,download_url:url});
+ assert.equal(result.sha256,sha(next));
+ assert.doesNotMatch(JSON.stringify(result),/asset|signed/);
+ const args={site:SITE,path:REL,operation:'replace',file:{file_id:ref,download_url:url}};
+ const plan=await f.storage.prepareAttachment(SUB,args);
+ assert.equal(plan.status,'PLAN_PREPARED_NO_WEBSITE_WRITE');
+ assert.deepEqual(await fs.readFile(f.full),old);
+ for(const file_id of [null,'',' ','file x','file\n','file\u0000','x'.repeat(513)]){
+  const file={file_id,download_url:url};
+  await assert.rejects(f.storage.inspectAttachment(file),{code:'INVALID_FILE_REFERENCE'});
+  await assert.rejects(f.storage.prepareAttachment(SUB,{...args,file}),{code:'INVALID_FILE_REFERENCE'});
+ }
+ assert.equal(fetches,2);
+});
+
 test('attachment diagnosis never adds a download origin and existing link rejection is preserved',async t=>{
  const f=await fixture(t);
  let fetches=0;

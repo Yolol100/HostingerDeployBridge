@@ -11,7 +11,7 @@ const site='test.example.com',parent='example.com',parentRoot='/home/u123/domain
 const root=parentRoot+'/test',dir=root+'/hmp-file-lifecycle',rel='hmp-file-lifecycle/probe.css',full=root+'/'+rel;
 const first=Buffer.from('.tps {color: green}\r\n'),second=Buffer.from('.tps {color: yellow}\n');
 const who='qa-owner-remote';
-async function fixture(t,{missingExtension=false,mode=0o700,initialDirectory=true,fixtureOnly=false}={}){
+async function fixture(t,{missingExtension=false,mode=0o700,initialDirectory=true,fixtureOnly=false,domain=site,main=parent}={}){
  const stateDir=await fs.mkdtemp(path.join(os.tmpdir(),'sftp-stage-state-'));
  t.after(()=>fs.rm(stateDir,{recursive:true,force:true}));
  const files=new Map(),trace=[];
@@ -33,10 +33,10 @@ async function fixture(t,{missingExtension=false,mode=0o700,initialDirectory=tru
   ext_openssh_rename:(a,b,cb)=>{if(missingExtension)return cb(Error('unsupported'));trace.push('rename');files.set(b,files.get(a));files.delete(a);cb();},
   unlink:(p,cb)=>{trace.push('unlink');files.delete(p);cb();}
  };
- const provider={resolve:async name=>({domain:name,parent,order:44,account:'u123',root,parentRoot,relativeRoot:'test'})};
- const policies=stagingPolicies([{site,parent,root,prefixes:['hmp-file-lifecycle'],allowCreate:true,allowCache:false}]);
- const storage=new SftpStageStorage({provider,policies,stateDir,enabled:true,fixtureOnlySites:new Set(fixtureOnly?[site]:[]),transport:{withStagingSession:async(name,fn)=>{assert.equal(name,site);return fn(ss,root);}},downloadHosts:['mock.example.test'],download:async()=>first});
- const args=plan=>({plan_id:plan.plan_id,approval_sha256:plan.approval_sha256,site,path:rel});
+ const provider={resolve:async name=>({domain:name,parent:main,order:44,account:'u123',root,parentRoot,relativeRoot:'test'})};
+ const policies=stagingPolicies([{site:domain,parent:main,root,prefixes:['hmp-file-lifecycle'],allowCreate:true,allowCache:false}]);
+ const storage=new SftpStageStorage({provider,policies,stateDir,enabled:true,fixtureOnlySites:new Set(fixtureOnly?[domain]:[]),transport:{withStagingSession:async(name,fn)=>{assert.equal(name,domain);return fn(ss,root);}},downloadHosts:['mock.example.test'],download:async()=>first});
+ const args=plan=>({plan_id:plan.plan_id,approval_sha256:plan.approval_sha256,site:domain,path:rel});
  return {files,trace,storage,args,stateDir};
 }
 
@@ -60,6 +60,42 @@ test('staging lifecycle: attachment create, exact download, edit, restore, delet
  assert.deepEqual([...f.files.keys()],[full]);
  assert.ok(f.trace.includes('fsync'));assert.ok(f.trace.includes('link'));assert.ok(f.trace.includes('rename'));
 });
+test('full plan storage archives only verified rolled-back plans without losing receipts',async t=>{
+ const f=await fixture(t,{fixtureOnly:true}),u=f.storage;
+ const original=await u.prepare(who,site,rel,'create',first);
+ await u.apply(who,f.args(original)); await u.rollback(who,f.args(original));
+ const applied=await u.prepare(who,site,rel,'create',first);
+ await u.apply(who,f.args(applied));
+ for(let i=0;i<30;i++){
+  const d=path.join(f.stateDir,'cafed00d-0000-0000-0000-'+String(i).padStart(12,'0'));
+  await fs.mkdir(d,{mode:0o700});await fs.writeFile(path.join(d,'preserve'),first,{mode:0o600});
+ }
+ const revised=await u.prepareAttachment(who,{site,path:rel,operation:'replace',file:{file_id:'fixture',download_url:'https://mock.example.test/demo'}}).catch(e=>e);
+ assert.equal(revised.code,'NO_CHANGE');
+ const next=await u.prepareText(who,{site,path:rel,expected_sha256:sha(first),text:second.toString()});
+ assert.equal((await u.status(who,f.args(original))).status,'rolled_back');
+ assert.deepEqual(await fs.readdir(path.join(f.stateDir,'archive-rolled-back')),[original.plan_id]);
+ assert.equal((await u.status(who,f.args(applied))).status,'applied');
+ assert.equal((await u.readText(site,rel)).sha256,sha(first));
+ await u.apply(who,f.args(next));
+ assert.equal((await u.readText(site,rel)).sha256,sha(second));
+ await u.rollback(who,f.args(next));
+ assert.equal((await u.readText(site,rel)).sha256,sha(first));
+ await assert.rejects(u.apply(who,f.args(original)),{code:'PLAN_NOT_PREPARED_OR_EXPIRED'});
+ await assert.rejects(u.rollback(who,f.args(applied)),{code:'ROLLBACK_CONFLICT'});
+ const leaf=await u.prepareDelete(who,{site,path:rel,expected_sha256:sha(first)});
+ await u.apply(who,f.args(leaf));
+ assert.equal(f.files.size,0);
+});
+test('no free space leaves every unknown or active journal untouched',async t=>{
+ const f=await fixture(t,{fixtureOnly:true});
+ for(let i=0;i<32;i++)await fs.mkdir(path.join(f.stateDir,'deadbeef-0000-0000-0000-'+String(i).padStart(12,'0')),{mode:0o700});
+ await assert.rejects(f.storage.prepare(who,site,rel,'create',first),{code:'PRIVATE_PLAN_STORAGE_LIMIT'});
+ const dirs=await fs.readdir(f.stateDir);
+ assert.equal(dirs.filter(n=>n.startsWith('deadbeef')).length,32);
+ assert.deepEqual(await fs.readdir(path.join(f.stateDir,'archive-rolled-back')),[]);
+});
+
 test('unapproved paths, primary sites and non-private staging directories cannot write',async t=>{
  const f=await fixture(t,{mode:0o755});
  await assert.rejects(f.storage.prepare(who,parent,rel,'create',first),{code:'SFTP_LIFECYCLE_PATH_OR_SIZE'});
