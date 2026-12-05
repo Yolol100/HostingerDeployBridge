@@ -23,7 +23,10 @@ export function wpStagingCommand(site,root,phase){
  const quote=`echo 'HMP_CACHE_RECEIPT:' . wp_json_encode(`;
  let action;
  if(phase==='probe'){
-  action=`${quote}['phase'=>'probe','rocket'=>$rocket,'elementor'=>$elementor]);`;
+  action=`
+   $cache=$rocket ? rtrim(_rocket_get_wp_rocket_cache_path(),'/') : '';
+   $root_verified=$rocket && $cache===$expected_root.'/wp-content/cache/wp-rocket' && realpath($cache)===$cache;
+   ${quote}['phase'=>'probe','rocket'=>$rocket,'rocket_root_verified'=>$root_verified,'elementor'=>$elementor]);`;
  }else{
   action=`
    if (!$rocket || !defined('WP_ROCKET_VERSION') || WP_ROCKET_VERSION !== '3.24.3') WP_CLI::error('HMP_ROCKET_UNAVAILABLE');
@@ -62,8 +65,8 @@ export function parseWpCacheReceipt(stdout,phase){
  let x;try{x=JSON.parse(lines[0].slice('HMP_CACHE_RECEIPT:'.length));}catch{throw new GateError('WP_CACHE_OUTPUT_INVALID');}
  need(x?.phase===phase,'WP_CACHE_OUTPUT_INVALID');
  if(phase==='probe'){
-  need(Object.keys(x).length===3&&typeof x.rocket==='boolean'&&typeof x.elementor==='boolean','WP_CACHE_OUTPUT_INVALID');
-  return {status:'STAGING_WP_CACHE_DETECTED',wp_rocket_page:x.rocket,elementor:x.elementor};
+  need(Object.keys(x).length===4&&typeof x.rocket==='boolean'&&typeof x.rocket_root_verified==='boolean'&&typeof x.elementor==='boolean'&&(!x.rocket_root_verified||x.rocket),'WP_CACHE_OUTPUT_INVALID');
+  return {status:'STAGING_WP_CACHE_DETECTED',wp_rocket_page:x.rocket,wp_rocket_cache_root_verified:x.rocket_root_verified,elementor:x.elementor};
  }
  need(Object.keys(x).length===2&&x.verified===true,'WP_CACHE_OUTPUT_INVALID');
  return {status:'WP_ROCKET_PAGE_CACHE_VERIFIED'};

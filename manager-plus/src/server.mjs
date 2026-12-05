@@ -104,7 +104,7 @@ export function handler({provider,storage,policies,sftp,sftpStage,cdnTargets=new
       stage_file_plan_route:stagePermission?route:null,stage_write_authorized:stagePermission&&route!==null,
       cache:local?.policy.allowCache&&stagePermission?'hostinger_staging_only':'not_configured',
       hostinger_cdn:stagePermission&&cdnTargets.get(r.domain)===r.order&&r.parent===r.domain&&r.relativeRoot===''?'configured_not_probed':'not_configured',
-      production_file_writes:'not_exposed',wp_rocket:wpQualified&&wpc.allowRocketPurge&&wpProbe?.wp_rocket===true?'staging_only':'not_exposed'},
+      production_file_writes:'not_exposed',wp_rocket:wpQualified&&wpc.allowRocketPurge&&wpProbe?.wp_rocket_page===true&&wpProbe?.wp_rocket_cache_root_verified===true?'staging_only':'not_exposed'},
      ...(wpProbe?{wordpress_cache_probe:wpProbe}:{}),
      note:'Configuration is not proof of filesystem access or a successful write. Always verify the exact file. Provider previews are not backups.'};
    }

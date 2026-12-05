@@ -12,10 +12,12 @@ test('only a dedicated pinned stage can report or clear the WordPress cache',asy
   provider:{resolve:async()=>mapping},storage:{clearCache:async()=>assert.fail('no provider cache fallback')},policies:new Map(),
   wpCacheTargets:new Map([[site,{parent,root,order,allowRocketPurge}]]),
   sftpStage:{enabled:true,policies:new Map([[site,{}]]),scope:async()=>({site:actual,policy:{}}),target:()=>false},
-  sftp:{stagingWpCache:async(s,phase)=>{seen.push([s,phase]);return phase==='probe'?{status:'STAGING_WP_CACHE_DETECTED',wp_rocket_page:true,elementor:true}:{status:'WP_ROCKET_PAGE_CACHE_VERIFIED'};}}
+  sftp:{stagingWpCache:async(s,phase)=>{seen.push([s,phase]);return phase==='probe'?{status:'STAGING_WP_CACHE_DETECTED',wp_rocket_page:true,wp_rocket_cache_root_verified:true,elementor:true}:{status:'WP_ROCKET_PAGE_CACHE_VERIFIED'};}}
  });
  assert.equal((await make(false)('resolve_site',{site},read)).wordpress_cache_probe,undefined);
- assert.deepEqual((await make(false)('resolve_site',{site},write)).wordpress_cache_probe,{status:'STAGING_WP_CACHE_DETECTED',wp_rocket_page:true,elementor:true});
+ assert.equal((await make(true)('resolve_site',{site},write)).capabilities.wp_rocket,'staging_only');
+ seen.length=0;
+ assert.deepEqual((await make(false)('resolve_site',{site},write)).wordpress_cache_probe,{status:'STAGING_WP_CACHE_DETECTED',wp_rocket_page:true,wp_rocket_cache_root_verified:true,elementor:true});
  await assert.rejects(make(false)('clear_staging_cache',{site,confirm_site:site},write),{code:'WP_CACHE_SCOPE_NOT_AUTHORIZED'});
  await assert.rejects(make(true)('clear_staging_cache',{site,confirm_site:parent},write),{code:'CONFIRM_EXACT_SITE'});
  await assert.rejects(make(true)('clear_staging_cache',{site,confirm_site:site},read),{code:'INSUFFICIENT_SCOPE'});
@@ -45,6 +47,8 @@ test('do not claim a purge if the SSH process or receipt is wrong',async()=>{
  assert.equal(parseWpCacheReceipt(await execFixedWp(client(result,0),'fixed'),'rocket_page').status,'WP_ROCKET_PAGE_CACHE_VERIFIED');
  assert.throws(()=>parseWpCacheReceipt(result+'\n'+result,'rocket_page'),{code:'WP_CACHE_RECEIPT_MISSING'});
  assert.throws(()=>parseWpCacheReceipt(result,'probe'),{code:'WP_CACHE_OUTPUT_INVALID'});
+ assert.deepEqual(parseWpCacheReceipt('HMP_CACHE_RECEIPT:{"phase":"probe","rocket":true,"rocket_root_verified":false,"elementor":true}','probe'),
+  {status:'STAGING_WP_CACHE_DETECTED',wp_rocket_page:true,wp_rocket_cache_root_verified:false,elementor:true});
  assert.equal(await execFixedWp(client(result,0,'warning'.repeat(2048)),'fixed'),result);
  await assert.rejects(execFixedWp(client(result,1),'fixed'),{code:'WP_CACHE_COMMAND_NOT_VERIFIED'});
  await assert.rejects(execFixedWp(client('',1,'Error: HMP_TARGET_UNVERIFIED\nSECRET'),'fixed'),{code:'HMP_TARGET_UNVERIFIED'});
