@@ -149,7 +149,21 @@ export function handler({provider,storage,policies,sftp,sftpStage,cdnTargets=new
     obj(args,['site']);
     const r=await provider.resolve(domain(args.site));
     const cache=await provider.inspectCache(r);
-    return {site:r.domain,...cache,plan:cacheSequence(r.domain,cache)};
+    const stage=actor.scopes.has('hosting:stage');
+    const exactHostingTarget=r.domain===r.parent&&r.relativeRoot==='';
+    const available=[];
+    if(stage&&exactHostingTarget&&Number.isSafeInteger(r.order)&&cdnTargets.get(r.domain)===r.order&&cdnProvider?.orders?.includes(r.order)){
+     available.push('hostinger_cdn_only');
+    }
+    const target=wpCacheTargets.get(r.domain), policy=sftpStage?.policies?.get(r.domain);
+    if(stage&&target?.mode==='elementor_css'&&sftp?.configured(r.domain)&&sftpStage?.enabled&&r.type==='wordpress'&&
+       r.domain!==r.parent&&r.parent===target.parent&&r.root===target.root&&r.order===target.order&&
+       policy?.parent===r.parent&&policy?.root===r.root){
+     available.push('elementor_css');
+    }
+    // A combined Hostinger operation is not exposed through this planner as an
+    // exact-site action until its independent server/CDN target has been proven.
+    return {site:r.domain,...cache,plan:cacheSequence(r.domain,cache,{stage,exactHostingTarget,available})};
    }
    case 'clear_staging_cache':{
     obj(args,['site','confirm_site']);
