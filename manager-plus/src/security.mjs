@@ -35,6 +35,22 @@ export function safeUrl(raw, allowedHosts, allowQuery = true) {
   need(u.protocol==='https:' && !u.username && !u.password && !u.hash && (!u.port || u.port==='443') && !isIP(u.hostname) && DOMAIN.test(u.hostname) && allowedHosts.includes(u.hostname) && (allowQuery || !u.search), 'UNAPPROVED_HTTPS_ORIGIN');
   return u;
 }
+// Inspection only. Count and classify, never return any part of the supplied URL.
+export function attachmentLinkDiagnostic(raw, allowedHosts) {
+  const blocked = {link_format:'invalid', host_class:'unavailable', configured_origin:false};
+  if (typeof raw !== 'string' || raw.length > 8192 || /[\u0000-\u0020\u007f\\]/.test(raw)) return blocked;
+  let u; try {u = new URL(raw);} catch {return blocked;}
+  const host = u.hostname;
+  const host_class = host === 'files.oaiusercontent.com' ? 'openai_files' :
+    host.endsWith('.oaiusercontent.com') ? 'other_openai_file_domain' :
+    isIP(host) || /^\[.*\]$/.test(host) ? 'ip_literal' :
+    DOMAIN.test(host) ? 'other_domain' : 'not_public_name';
+  const link_format = u.protocol !== 'https:' ? 'not_https' :
+    u.username || u.password ? 'has_credentials' :
+    u.hash ? 'has_fragment' : u.port && u.port !== '443' ? 'nonstandard_port' :
+    !DOMAIN.test(host) || isIP(host) ? 'invalid_host' : 'https';
+  return {link_format,host_class,configured_origin:link_format==='https' && allowedHosts.includes(host)};
+}
 // A single pinned public IPv4 lookup, with TLS hostname verification. No redirects,
 // proxy environment inheritance, arbitrary outbound headers or URL logging.
 export async function httpsBytes(raw, {hosts, method='GET', headers={}, body, limit=2*1024*1024, timeout=15000, statuses=[200]}={}) {
