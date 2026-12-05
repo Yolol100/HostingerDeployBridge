@@ -148,3 +148,23 @@ test('a primary site probe requires an exact public fixture and gives hash only'
  assert.throws(()=>sftpConfig(env([{...row,public_probe_sha256:undefined}])),{code:'SFTP_PUBLIC_DIGEST_REQUIRED'});
  assert.throws(()=>sftpConfig(env([{...row,files:['notes.txt']}])),{code:'INVALID_SFTP_PUBLIC_PROBE'});
 });
+
+test('exact public theme CSS is opt-in, restricted to pinned paths and never returned on digest change',async()=>{
+ const cssPath='wp-content/themes/example/assets/header.css';
+ const publicRoot='/home/u123/domains/example.com/public_html';
+ const digest=createHash('sha256').update(original).digest('hex');
+ const row={...config,site:parent,root:publicRoot,files:['license.txt'],public_probe_sha256:digest,public_theme_css:[{path:cssPath,sha256:digest}]};
+ const provider={resolve:async()=>({domain:parent,parent,order,account,root:publicRoot})};
+ const clientFactory=()=>{
+  const c=new EventEmitter();c.connect=o=>{assert.equal(o.hostVerifier(hostKey),true);c.emit('ready');};
+  c.sftp=cb=>cb(null,{realpath:(p,d)=>d(null,p),lstat:(p,d)=>d(null,p===publicRoot+'/'+cssPath?stat():{isDirectory:()=>true}),open:(p,m,d)=>{assert.equal(m,'r');d(null,Buffer.from('test'));},fstat:(h,d)=>d(null,stat()),read:(h,b,off,n,pos,d)=>{original.copy(b,off,pos,pos+n);d(null,n);},close:(h,d)=>d()});
+  c.destroy=()=>{};return c;
+ };
+ const f=x=>createSftpReader({bindings:sftpConfig(env([x])),provider,clientFactory});
+ const result=await f(row).read(parent,cssPath);
+ assert.equal(result.source,'sftp_public_theme_css_exact_read_only');assert.equal(result.exact_bytes_verified,true);
+ assert.ok(Buffer.from(result.content).equals(original));
+ await assert.rejects(f({...row,public_theme_css:[{path:cssPath,sha256:'0'.repeat(64)}]}).read(parent,cssPath),{code:'SFTP_PUBLIC_DIGEST_MISMATCH'});
+ await assert.rejects(f(row).read(parent,'wp-content/themes/example/assets/other.css'),{code:'SFTP_TEST_FILE_NOT_ALLOWED'});
+ assert.throws(()=>sftpConfig(env([{...row,public_theme_css:[{path:'wp-content/themes/example/functions.php',sha256:digest}]}])),{code:'INVALID_SFTP_PUBLIC_THEME_PATH'});
+});

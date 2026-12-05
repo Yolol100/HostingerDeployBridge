@@ -37,8 +37,8 @@ export function sftpConfig(env,{readProtectedKey=protectedKey}={}){
  need(Array.isArray(rows)&&rows.length<=7,'INVALID_SFTP_CONFIGURATION');
  const out=new Map(), orders=new Set(), keys=new Set(), fingerprints=new Set();
  for(const row of rows){
-  obj(row,['site','parent','order','account','root','ip','fingerprint','key_slot','files'],['public_probe_sha256']);
-  const {site,parent,order,account,root,ip,fingerprint,key_slot,files,public_probe_sha256}=row;
+  obj(row,['site','parent','order','account','root','ip','fingerprint','key_slot','files'],['public_probe_sha256','public_theme_css']);
+  const {site,parent,order,account,root,ip,fingerprint,key_slot,files,public_probe_sha256,public_theme_css}=row;
   domain(site);domain(parent);const isPublic=site===parent;
   need(isPublic||site.endsWith('.'+parent),'INVALID_SFTP_TEST_SITE');
   need(Number.isSafeInteger(order)&&order>0&&typeof account==='string'&&/^u[0-9]{1,20}$/.test(account),'INVALID_SFTP_ACCOUNT');
@@ -55,6 +55,17 @@ export function sftpConfig(env,{readProtectedKey=protectedKey}={}){
    need(files.length===1&&['license.txt','robots.txt'].includes(files[0]),'INVALID_SFTP_PUBLIC_PROBE');
    need(typeof public_probe_sha256==='string'&&/^[a-f0-9]{64}$/.test(public_probe_sha256),'SFTP_PUBLIC_DIGEST_REQUIRED');
   }else need(public_probe_sha256===undefined,'UNEXPECTED_SFTP_PUBLIC_DIGEST');
+  const publicCss=new Map();
+  if(public_theme_css!==undefined){
+   need(isPublic&&Array.isArray(public_theme_css)&&public_theme_css.length<=4,'INVALID_SFTP_PUBLIC_THEME_CSS');
+   for(const item of public_theme_css){
+    obj(item,['path','sha256']);
+    need(typeof item.path==='string'&&/^wp-content\/themes\/[a-z0-9][a-z0-9_-]{0,79}\/assets\/[a-z0-9][a-z0-9_.-]{0,99}\.css$/i.test(item.path)&&filePath(item.path)&&!publicCss.has(item.path),
+     'INVALID_SFTP_PUBLIC_THEME_PATH');
+    need(typeof item.sha256==='string'&&/^[a-f0-9]{64}$/.test(item.sha256),'SFTP_PUBLIC_DIGEST_REQUIRED');
+    publicCss.set(item.path,item.sha256);
+   }
+  }
   const private64=env['HMP_SFTP_KEY_'+key_slot+'_BASE64'];
   need(!(private64!==undefined&&env.HMP_SFTP_PRIVATE_DIR!==undefined),'AMBIGUOUS_SFTP_KEY_SOURCE');
   if(private64!==undefined)need(base64(private64,12000),'INVALID_SFTP_PRIVATE_KEY');
@@ -64,7 +75,7 @@ export function sftpConfig(env,{readProtectedKey=protectedKey}={}){
   const id=sha(parsed.getPublicSSH());
   need(!fingerprints.has(id),'REUSED_SFTP_PRIVATE_KEY');
   fingerprints.add(id);orders.add(order);keys.add(key_slot);
-  out.set(site,{site,parent,order,account,root,ip,pin,privateKey,files:new Set(files),publicDigest:public_probe_sha256});
+  out.set(site,{site,parent,order,account,root,ip,pin,privateKey,files:new Set(files),publicDigest:public_probe_sha256,publicCss});
  }
  return out;
 }
@@ -106,8 +117,13 @@ export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.C
   async read(site,file){
    domain(site);filePath(file);
    const conf=bindings.get(site);
-   need(conf?.files.has(file),'SFTP_TEST_FILE_NOT_ALLOWED');
+   const cssDigest=conf?.publicCss?.get(file);
+   need(conf&&(conf.files.has(file)||cssDigest!==undefined),'SFTP_TEST_FILE_NOT_ALLOWED');
    const result=await session(site,conf,sftp=>readExact(sftp,conf.root,file));
+   if(cssDigest!==undefined){
+    need(result.sha256===cssDigest,'SFTP_PUBLIC_DIGEST_MISMATCH');
+    return {...result,source:'sftp_public_theme_css_exact_read_only',encoding:'utf-8',exact_bytes_verified:true};
+   }
    if(conf.publicDigest!==undefined){
     need(result.sha256===conf.publicDigest,'SFTP_PUBLIC_DIGEST_MISMATCH');
     return {path:result.path,size_bytes:result.size_bytes,sha256:result.sha256,source:'sftp_public_probe_read_only'};
