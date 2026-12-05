@@ -125,6 +125,24 @@ export class ScopedStorage {
     await fs.unlink(full);await syncDir(path.dirname(full));
     need((await this.snapshot(sc,rel)).meta===null,'ROLLBACK_VERIFY_FAILED');
   }
+  planCapacity(_sc,_rel,_operation,_data,_old){return MAX_PLANS;}
+  async reservePlanDirectory(state,limit){
+    // Serializes the quota check and local directory allocation across processes, not SFTP I/O.
+    // A crashed allocator fails closed and leaves existing journals readable and recoverable.
+    const root=this.stateDir, lock=path.join(root,'plan-allocation.lock');
+    const live=await this.privateState();need(live.ino===state.ino&&live.dev===state.dev,'PRIVATE_STATE_CHANGED');
+    try{await fs.mkdir(lock,{mode:0o700});}catch(error){
+      if(error.code==='EEXIST')throw new GateError('PLAN_ALLOCATION_BUSY');
+      throw error;
+    }
+    try{
+      const count=(await fs.readdir(root)).filter(n=>UUID.test(n)).length;
+      need(count<limit,'PRIVATE_PLAN_STORAGE_LIMIT');
+      const id=randomUUID(),dir=path.join(root,id);
+      await fs.mkdir(dir,{mode:0o700});await syncDir(root);
+      return {id,dir};
+    }finally{await fs.rmdir(lock);await syncDir(root);}
+  }
   async prepare(subject,site,rel,operation,data,expected=null){
     need(typeof subject==='string'&&subject.length>0&&Buffer.isBuffer(data)&&data.length<=LIMIT&&this.allowedOperations().includes(operation),'INVALID_PLAN_PAYLOAD');
     const sc=await this.scope(site,rel), state=await this.privateState(),old=await this.snapshot(sc,rel);
@@ -133,8 +151,7 @@ export class ScopedStorage {
     else need(sc.policy.allowCreate&&old.data===null,'CREATE_NOT_ALLOWED_OR_FILE_EXISTS');
     if(expected!==null)need(old.meta?.sha256===expected,'BASELINE_DIGEST_MISMATCH');
     const after=operation==='delete'?null:sha(data);need(operation==='delete'||old.meta?.sha256!==after,'NO_CHANGE');
-    const count=(await fs.readdir(this.stateDir)).filter(n=>UUID.test(n)).length;need(count<MAX_PLANS,'PRIVATE_PLAN_STORAGE_LIMIT');
-    const id=randomUUID(),dir=path.join(this.stateDir,id);await fs.mkdir(dir,{mode:0o700});
+    const {id,dir}=await this.reservePlanDirectory(state,this.planCapacity(sc,rel,operation,data,old));
     const plan={schema:1,id,subject:sha(subject),site,path:rel,operation,target:sc.identity,before:old.meta,after:operation==='delete'?null:{sha256:after,size:data.length,...this.plannedPlacement(old)},created_at:this.now(),expires_at:this.now()+3600000};
     if(after!==null)await writePrivate(path.join(dir,'new.bin'),data);if(old.data!==null)await writePrivate(path.join(dir,'old.bin'),old.data);
     const raw=bytes(plan);await writePrivate(path.join(dir,'plan.json'),raw);await writePrivate(path.join(dir,'state.json'),bytes({status:'prepared'}));await syncDir(dir);await syncDir(this.stateDir);
