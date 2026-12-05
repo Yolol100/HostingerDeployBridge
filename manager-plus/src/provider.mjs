@@ -8,14 +8,21 @@ export function providerRoot(v){
 }
 const segment=v=>encodeURIComponent(v);
 export class HostingerProvider {
-  constructor({token,orders,request=jsonRequest}){
+  constructor({token,orders,request=jsonRequest,rateLimit={until:0},now=()=>Date.now()}){
     need(typeof token==='string'&&token.length>=16&&token.length<=8192&&!/[\r\n]/.test(token),'MISSING_HOSTINGER_TOKEN');
     need(Array.isArray(orders)&&orders.length>0&&orders.length<=100&&orders.every(x=>Number.isSafeInteger(x)&&x>0),'INVALID_ORDER_SCOPE');
-    this.token=token;this.orders=[...new Set(orders)];this.request=request;
+    this.token=token;this.orders=[...new Set(orders)];this.request=request;this.rateLimit=rateLimit;this.now=now;
   }
   async call(route,query={},method='GET',statuses=method==='GET'?[200]:[200,204]){
     const url=new URL(API+route);for(const [k,v] of Object.entries(query))url.searchParams.set(k,String(v));
-    return this.request(url.href,{hosts:['developers.hostinger.com'],method,headers:{Authorization:'Bearer '+this.token,Accept:'application/json'},limit:4*1024*1024,statuses});
+    if(this.rateLimit.until>this.now()){
+      const blocked=new GateError('UPSTREAM_HTTP_429');blocked.retryAfterMs=this.rateLimit.until-this.now();throw blocked;
+    }
+    try{return await this.request(url.href,{hosts:['developers.hostinger.com'],method,headers:{Authorization:'Bearer '+this.token,Accept:'application/json'},limit:4*1024*1024,statuses});}
+    catch(e){if(e instanceof GateError&&e.code==='UPSTREAM_HTTP_429'){
+      const delay=Number.isSafeInteger(e.retryAfterMs)&&e.retryAfterMs>0?e.retryAfterMs:60000;
+      this.rateLimit.until=Math.max(this.rateLimit.until,this.now()+delay);e.retryAfterMs=delay;
+    }throw e;}
   }
   async websites({includeInventoryOnly=false}={}){
     const result=[];

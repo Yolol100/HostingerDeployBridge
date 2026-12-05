@@ -214,7 +214,7 @@ export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oa
      case 'tools/list':return reply({tools:toolCatalog});
      case 'tools/call':{
       try{const p=msg.params;need(p&&typeof p.name==='string','INVALID_TOOL_CALL');need(toolCatalog.some(t=>t.name===p.name),'UNKNOWN_OR_DISABLED_TOOL');const data=await invoke(p.name,p.arguments??{},actor);return reply(result(data));}
-      catch(e){if(e.code==='INSUFFICIENT_SCOPE')return send(res,403,{error:'INSUFFICIENT_SCOPE'},{'WWW-Authenticate':'Bearer resource_metadata="'+metadata+'", scope="hosting:read hosting:stage", error="insufficient_scope"'});const reason=e instanceof GateError?e.code:'UNVERIFIED_OPERATION_FAILED';return reply({...result({status:'BLOCKED_OR_FAILED',reason,...(msg.params?.name==='inspect_attachment'&&e instanceof GateError&&e.attachmentDiagnostic?{attachment_diagnostic:e.attachmentDiagnostic}:{})}),isError:true});}
+      catch(e){if(e.code==='INSUFFICIENT_SCOPE')return send(res,403,{error:'INSUFFICIENT_SCOPE'},{'WWW-Authenticate':'Bearer resource_metadata="'+metadata+'", scope="hosting:read hosting:stage", error="insufficient_scope"'});const reason=e instanceof GateError?e.code:'UNVERIFIED_OPERATION_FAILED';return reply({...result({status:'BLOCKED_OR_FAILED',reason,...(reason==='UPSTREAM_HTTP_429'&&Number.isSafeInteger(e.retryAfterMs)?{retry_after_seconds:Math.ceil(e.retryAfterMs/1000)}:{}),...(msg.params?.name==='inspect_attachment'&&e instanceof GateError&&e.attachmentDiagnostic?{attachment_diagnostic:e.attachmentDiagnostic}:{})}),isError:true});}
      }
      default:return error(-32601,'Method not found');
     }
@@ -245,7 +245,7 @@ export function configure(env=process.env){
   authentication={authenticate:createVerifier({issuer,audience:c.resource,allowedSubjects:[...c.allowedGithubIds],jwksUrl,fetchJwks:async()=>({keys:[c.publicJwk]})})};
  }
  else{const jwksUrl=env.HMP_OAUTH_JWKS_URL;need(typeof issuer==='string'&&typeof jwksUrl==='string','OAUTH_CONFIGURATION_REQUIRED');authentication={authenticate:createVerifier({issuer,audience:new URL('/mcp',publicUrl).href,allowedSubjects:envJSON(env,'HMP_ALLOWED_SUBJECTS',[]),jwksUrl})};}
- const providerOptions={token:env.HMP_HOSTINGER_API_TOKEN,orders:envJSON(env,'HMP_ALLOWED_ORDERS',[])};
+ const providerOptions={token:env.HMP_HOSTINGER_API_TOKEN,orders:envJSON(env,'HMP_ALLOWED_ORDERS',[]),rateLimit:{until:0}};
  const provider=new HostingerProvider(providerOptions);
  const cdnRows=envJSON(env,'HMP_CDN_PURGE_SITES',[]);
  need(Array.isArray(cdnRows)&&cdnRows.length<=100&&(!cdnRows.length||hostingerOAuth&&ownerCount===1),'INVALID_CDN_PURGE_CONFIG');
