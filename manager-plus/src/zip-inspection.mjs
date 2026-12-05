@@ -6,11 +6,14 @@ const MAX_ARCHIVE=8*1024*1024;
 const MAX_DECLARED=32*1024*1024;
 const parseOpts={lazyEntries:true,decodeStrings:true,validateEntrySizes:true,strictFileNames:true};
 
+export const hasZipSignature=data=>Buffer.isBuffer(data)&&data.length>=4&&
+ [0x04034b50,0x06054b50].includes(data.readUInt32LE(0));
+
 // This is inventory only: no entry bodies, extracted files, previews, or paths
 // leave the parser. Do not reuse this receipt as authorization to extract.
 export async function inspectZipDirectory(data){
  need(Buffer.isBuffer(data)&&data.length>=22&&data.length<=MAX_ARCHIVE,'ZIP_INPUT_SIZE_INVALID');
- need([0x04034b50,0x06054b50].includes(data.readUInt32LE(0)),'ZIP_FORMAT_NOT_SUPPORTED');
+ need(hasZipSignature(data),'ZIP_FORMAT_NOT_SUPPORTED');
  const z=await new Promise((resolve,reject)=>yauzl.fromBuffer(data,parseOpts,(e,z)=>e?reject(new GateError('ZIP_DIRECTORY_INVALID')):resolve(z)));
  try{
   need(Number.isSafeInteger(z.entryCount)&&z.entryCount<=MAX_ENTRIES,'ZIP_TOO_MANY_ENTRIES');
