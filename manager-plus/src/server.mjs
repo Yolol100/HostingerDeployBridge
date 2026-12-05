@@ -32,6 +32,9 @@ function decodeMcpName(value){
 const str={type:'string'},site={type:'string',description:'Exact website or staging subdomain returned by inventory.'},rel={type:'string',description:'Explicit path relative to that site, never an account-absolute path.'};
 const object=(properties,required=Object.keys(properties))=>({type:'object',properties,required,additionalProperties:false});
 const approval=object({plan_id:str,approval_sha256:str,site,path:rel});
+// Mirror the ext-apps registerAppTool descriptor, plus ChatGPT's documented alias.
+// Keep all three markers bound to the same exact registered resource.
+const cardMeta=uri=>({ui:{resourceUri:uri},'ui/resourceUri':uri,'openai/outputTemplate':uri});
 const file=object({download_url:str,file_id:str,mime_type:str,file_name:str},['download_url','file_id']);
 function tool(name,title,description,inputSchema,write=false,destructive=false,extra={}){
   const securitySchemes=[{type:'oauth2',scopes:write?['hosting:read','hosting:stage']:['hosting:read']}];
@@ -44,7 +47,7 @@ export const TOOLS=[
  tool('list_files','Browse website files','List provider file metadata for an explicit site-relative directory. This is not binary readback.',object({site,directory:rel,offset:{type:'integer',minimum:0}},['site','directory'])),
  tool('read_preview','Read provider text preview','Read up to 200 lines of a supported text file. Not a lossless backup.',object({site,path:rel})),
  tool('read_exact_text','Read exact authorized staging text','Read original UTF-8 bytes and SHA-256 from verified local staging or an independently approved SFTP test file. A public probe reports byte count and hash only; an explicitly pinned public theme stylesheet can return exact text.',object({site,path:rel})),
- {...tool(PROBE_NAME,'Download sinthetisch proefbestand','Maak een eenmalige download voor alleen de vaste synthetische PNG. Geen klantbestanden of wijzigingen.',object({source:{type:'string',enum:['self_test','staging_fixture']}}),false,false,{ui:{resourceUri:PROBE_URI},'openai/outputTemplate':PROBE_URI}),annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:false,openWorldHint:false}},
+ {...tool(PROBE_NAME,'Download sinthetisch proefbestand','Maak een eenmalige download voor alleen de vaste synthetische PNG. Geen klantbestanden of wijzigingen.',object({source:{type:'string',enum:['self_test','staging_fixture']}}),false,false,cardMeta(PROBE_URI)),annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:false,openWorldHint:false}},
  tool('inspect_attachment','Verify attached file reception','Download the selected ChatGPT attachment into bounded memory and report its byte count and SHA-256. For recognized ZIP bytes, count entries in the ZIP directory without reading file contents or extracting. Set inspect_zip to false to skip the ZIP directory check. No storage or website changes.',object({file,inspect_zip:{type:'boolean'}},['file']),false,false,{'openai/fileParams':['file']}),
  tool('prepare_attachment','Prepare attached file upload','Receive the selected ChatGPT file directly, create a durable private backup and exact-file plan. No website write. Existing-file replacement or explicitly allowed creation.',object({site,path:rel,operation:{type:'string',enum:['replace','create']},file}),true,false,{'openai/fileParams':['file']}),
  tool('prepare_sftp_stage_text','Prepare a staging file from text','Create or replace one isolated staging text or CSS fixture; no site writes until the exact plan is approved.',object({site,path:rel,operation:{type:'string',enum:['create','replace']},text:str,expected_sha256:str},['site','path','operation','text']),true),
@@ -62,7 +65,7 @@ function result(data){const hidden=data?.[widgetMeta];return {content:[{type:'te
 export function staticCardTool(toolDescriptor){
  return {...toolDescriptor,title:'Statische kaartproef',description:'Toon uitsluitend vaste testtekst in een kaart, zonder scripts, download of websitebestanden.',
   inputSchema:object({source:{type:'string',const:'self_test'}}),
-  _meta:{...toolDescriptor._meta,ui:{resourceUri:STATIC_PROBE_URI},'openai/outputTemplate':STATIC_PROBE_URI}};
+  _meta:{...toolDescriptor._meta,...cardMeta(STATIC_PROBE_URI)}};
 }
 
 export function handler({provider,storage,policies,sftp,sftpStage,cdnTargets=new Map(),cdnProvider,wpCacheTargets=new Map(),binaryDownloadProbe}){
