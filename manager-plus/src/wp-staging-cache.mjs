@@ -105,6 +105,13 @@ export function wpStagingCommand(site,root,phase){
    };
    $before=$manifest();
    if (!$before) WP_CLI::error('HMP_ELEMENTOR_NO_CSS_BASELINE');
+   // PHP reports filesystem mtimes in whole seconds. Start in a strictly later
+   // second than the existing CSS so rewriting identical bytes remains observable.
+   $latest=max(array_column($before,1));
+   $deadline=hrtime(true)+1250000000;
+   if ($latest>time()) WP_CLI::error('HMP_ELEMENTOR_CSS_CLOCK_UNVERIFIED');
+   while (time()<=$latest && hrtime(true)<$deadline) usleep(25000);
+   if (time()<=$latest || $manifest()!==$before) WP_CLI::error('HMP_ELEMENTOR_CSS_BASELINE_BUSY');
    Elementor\\Plugin::$instance->files_manager->generate_css();
    if ($event_baseline!==array_map('did_action',$do_not_dispatch))
     WP_CLI::error('HMP_ELEMENTOR_UNEXPECTED_CACHE_EVENT');
@@ -150,7 +157,7 @@ export function execFixedWp(client,command){
    channel.on('exit',(_code,signal)=>{if(signal)signalled=true;});
    channel.once('close',(code,signal)=>{
     if(code!==0||signal||signalled){
-     const known=['HMP_TARGET_UNVERIFIED','HMP_TARGET_DATABASE_UNVERIFIED','HMP_ELEMENTOR_UNAVAILABLE','HMP_ELEMENTOR_DIRECTORY_UNVERIFIED','HMP_ELEMENTOR_CALLBACKS_UNVERIFIED','HMP_ELEMENTOR_UNEXPECTED_CACHE_EVENT','HMP_ELEMENTOR_UNSAFE_CSS_TREE','HMP_ELEMENTOR_NO_CSS_BASELINE','HMP_ELEMENTOR_REBUILD_NOT_VERIFIED','HMP_ROCKET_UNAVAILABLE','HMP_ROCKET_CACHE_ROOT_UNVERIFIED','HMP_ROCKET_CACHE_NOT_WARM','HMP_ROCKET_ALIAS_CONFIGURATION_UNVERIFIED','HMP_ROCKET_CACHE_HOST_UNVERIFIED','HMP_ROCKET_UNSAFE_CACHE_TREE','HMP_ROCKET_EVENT_ISOLATION_UNVERIFIED','HMP_ROCKET_PURGE_NOT_VERIFIED'];
+     const known=['HMP_TARGET_UNVERIFIED','HMP_TARGET_DATABASE_UNVERIFIED','HMP_ELEMENTOR_UNAVAILABLE','HMP_ELEMENTOR_DIRECTORY_UNVERIFIED','HMP_ELEMENTOR_CALLBACKS_UNVERIFIED','HMP_ELEMENTOR_UNEXPECTED_CACHE_EVENT','HMP_ELEMENTOR_UNSAFE_CSS_TREE','HMP_ELEMENTOR_NO_CSS_BASELINE','HMP_ELEMENTOR_CSS_CLOCK_UNVERIFIED','HMP_ELEMENTOR_CSS_BASELINE_BUSY','HMP_ELEMENTOR_REBUILD_NOT_VERIFIED','HMP_ROCKET_UNAVAILABLE','HMP_ROCKET_CACHE_ROOT_UNVERIFIED','HMP_ROCKET_CACHE_NOT_WARM','HMP_ROCKET_ALIAS_CONFIGURATION_UNVERIFIED','HMP_ROCKET_CACHE_HOST_UNVERIFIED','HMP_ROCKET_UNSAFE_CACHE_TREE','HMP_ROCKET_EVENT_ISOLATION_UNVERIFIED','HMP_ROCKET_PURGE_NOT_VERIFIED'];
      const safe=known.find(x=>new RegExp('(?:^|\\s)'+x+'(?:\\s|$)').test(diagnostic));
      reject(new GateError(safe??'WP_CACHE_COMMAND_NOT_VERIFIED'));return;
     }

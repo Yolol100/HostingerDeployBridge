@@ -39,6 +39,8 @@ test('fixed commands fail closed on configurable injections; scope Elementor to 
  assert.match(elem,/HMP_ELEMENTOR_CALLBACKS_UNVERIFIED/);
  assert.match(elem,/HMP_ELEMENTOR_UNSAFE_CSS_TREE/);
  assert.match(elem,/HMP_ELEMENTOR_UNEXPECTED_CACHE_EVENT/);
+ assert.match(elem,/while \(time\(\)<=\$latest && hrtime\(true\)<\$deadline\)/);
+ assert.ok(elem.indexOf('HMP_ELEMENTOR_CSS_BASELINE_BUSY')<elem.indexOf('->generate_css()'));
  assert.doesNotMatch(elem,/unknown_clear_hooks>0|remove_action|remove_all_filters|--skip-plugins/);
  assert.doesNotMatch(elem,/--network|flush_css|->clear_cache|rocket_clean_files\(\[/);
  assert.throws(()=>wpStagingCommand(site,root,'any'),{code:'UNSUPPORTED_WP_CACHE_PHASE'});
