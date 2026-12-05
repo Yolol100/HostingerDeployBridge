@@ -115,6 +115,10 @@ test('CDN staging plan checks confirmation, role, pinned scope and never falls b
  assert.equal(hits.length,0);
  assert.equal((await use({})('clear_site_cdn',{site,confirm_site:site},write)).status,'PROVIDER_CDN_PURGE_ACKNOWLEDGED');
  assert.deepEqual(hits,[r]);
+ const legacy=use({cdnProvider:{purgeCdn:async()=>assert.fail('no primary purge'),purgeStagingCdn:async()=>assert.fail('wrong provider')},stagingCdnProvider:cdnProvider,storage:{clearCache:async()=>assert.fail('no origin fallback')}});
+ await assert.rejects(legacy('clear_staging_cache',{site,confirm_site:parent},write),{code:'CONFIRM_EXACT_SITE'});
+ assert.equal((await legacy('clear_staging_cache',{site,confirm_site:site},write)).status,'PROVIDER_CDN_PURGE_ACKNOWLEDGED');
+ assert.deepEqual(hits,[r,r]);
 });
 test('provider stages CDN only after exact direct inventory match and enabled status',async()=>{
  const {HostingerProvider,ActiveReadProvider}=await import('../src/provider.mjs');

@@ -228,4 +228,6 @@ any production domain or implicitly enable a staging site.
 stagingrechten kan na expliciet akkoord precies die testsite legen. De app
 controleert vóór een purge de gepinde submap, hostingorder, directe Hostinger-
 registratie en actieve CDN-status. Er is geen terugval naar het hoofddomein.
-Dit leegt geen cache van een WordPress-plugin.
+Dit leegt geen cache van een WordPress-plugin. Deze route gebruikt een aparte
+providerinstantie, uitsluitend voor de expliciet gepinde staging-ID's, en breidt
+de bestaande algemene orderrechten niet uit.
