@@ -112,7 +112,10 @@ export function wpStagingCommand(site,root,phase){
     || realpath($css)!==$css || !is_dir($css) || !is_writable($css)
     || trim(Elementor\\Core\\Files\\Base::DEFAULT_FILES_DIR,'/')!=='css') WP_CLI::error('HMP_ELEMENTOR_DIRECTORY_UNVERIFIED');
    // Never dispatch the broad clear-cache event; it may cascade into Rocket, CDN or preload.
-   if ($generate_blocked || $unknown_clear_hooks>0) WP_CLI::error('HMP_ELEMENTOR_CALLBACKS_UNVERIFIED');
+   // The callbacks on the unused clear event remain installed and are never invoked here.
+   if ($generate_blocked) WP_CLI::error('HMP_ELEMENTOR_CALLBACKS_UNVERIFIED');
+   $do_not_dispatch=['elementor/core/files/clear_cache','before_rocket_clean_domain','after_rocket_clean_domain'];
+   $event_baseline=array_map('did_action',$do_not_dispatch);
    $manifest=function() use ($css) {
     clearstatcache(true);
     $out=[];
@@ -127,6 +130,8 @@ export function wpStagingCommand(site,root,phase){
    $before=$manifest();
    if (!$before) WP_CLI::error('HMP_ELEMENTOR_NO_CSS_BASELINE');
    Elementor\\Plugin::$instance->files_manager->generate_css();
+   if ($event_baseline!==array_map('did_action',$do_not_dispatch))
+    WP_CLI::error('HMP_ELEMENTOR_UNEXPECTED_CACHE_EVENT');
    $after=$manifest();
    $rebuilt=0;
    foreach ($after as $name=>$info) if (isset($before[$name]) && $before[$name]!==$info && $info[2]>0) ++$rebuilt;
@@ -173,7 +178,7 @@ export function execFixedWp(client,command){
    channel.on('exit',(_code,signal)=>{if(signal)signalled=true;});
    channel.once('close',(code,signal)=>{
     if(code!==0||signal||signalled){
-     const known=['HMP_TARGET_UNVERIFIED','HMP_TARGET_DATABASE_UNVERIFIED','HMP_ELEMENTOR_UNAVAILABLE','HMP_ELEMENTOR_DIRECTORY_UNVERIFIED','HMP_ELEMENTOR_CALLBACKS_UNVERIFIED','HMP_ELEMENTOR_UNSAFE_CSS_TREE','HMP_ELEMENTOR_NO_CSS_BASELINE','HMP_ELEMENTOR_REBUILD_NOT_VERIFIED','HMP_ROCKET_UNAVAILABLE','HMP_ROCKET_CACHE_ROOT_UNVERIFIED','HMP_ROCKET_CACHE_NOT_WARM','HMP_ROCKET_ALIAS_CONFIGURATION_UNVERIFIED','HMP_ROCKET_CACHE_HOST_UNVERIFIED','HMP_ROCKET_UNSAFE_CACHE_TREE','HMP_ROCKET_EVENT_ISOLATION_UNVERIFIED','HMP_ROCKET_PURGE_NOT_VERIFIED'];
+     const known=['HMP_TARGET_UNVERIFIED','HMP_TARGET_DATABASE_UNVERIFIED','HMP_ELEMENTOR_UNAVAILABLE','HMP_ELEMENTOR_DIRECTORY_UNVERIFIED','HMP_ELEMENTOR_CALLBACKS_UNVERIFIED','HMP_ELEMENTOR_UNEXPECTED_CACHE_EVENT','HMP_ELEMENTOR_UNSAFE_CSS_TREE','HMP_ELEMENTOR_NO_CSS_BASELINE','HMP_ELEMENTOR_REBUILD_NOT_VERIFIED','HMP_ROCKET_UNAVAILABLE','HMP_ROCKET_CACHE_ROOT_UNVERIFIED','HMP_ROCKET_CACHE_NOT_WARM','HMP_ROCKET_ALIAS_CONFIGURATION_UNVERIFIED','HMP_ROCKET_CACHE_HOST_UNVERIFIED','HMP_ROCKET_UNSAFE_CACHE_TREE','HMP_ROCKET_EVENT_ISOLATION_UNVERIFIED','HMP_ROCKET_PURGE_NOT_VERIFIED'];
      const safe=known.find(x=>new RegExp('(?:^|\\s)'+x+'(?:\\s|$)').test(diagnostic));
      reject(new GateError(safe??'WP_CACHE_COMMAND_NOT_VERIFIED'));return;
     }
