@@ -1,3 +1,4 @@
+import {registerAppTool} from '@modelcontextprotocol/ext-apps/server';
 import {ReadResourceResultSchema,ListResourcesResultSchema,TextResourceContentsSchema} from '@modelcontextprotocol/core';
 import {request} from 'node:http';
 import test from 'node:test';
@@ -173,6 +174,7 @@ test('static probe registers only its exact fresh URI, serves inert text and can
  const catalog=(await (await f.call('tools/list',{})).json()).result.tools;
  const tool=catalog.find(x=>x.name===PROBE_NAME);
  assert.equal(tool._meta.ui.resourceUri,STATIC_PROBE_URI);
+ assert.equal(tool._meta['ui/resourceUri'],STATIC_PROBE_URI);
  assert.equal(tool._meta['openai/outputTemplate'],STATIC_PROBE_URI);
  assert.deepEqual(tool._meta.securitySchemes,[{type:'oauth2',scopes:['hosting:read']}]);
  assert.equal(tool.inputSchema.properties.source.const,'self_test');
@@ -196,4 +198,16 @@ test('static probe registers only its exact fresh URI, serves inert text and can
  assert.equal((await (await f.call('tools/call',{name:PROBE_NAME,arguments:{source:'staging_fixture'}})).json()).result.isError,true);
  assert.ok(f.diagnostics.some(x=>x.endsWith('reason=UI_RESOURCE_STATIC')));
  assert.ok(f.diagnostics.every(x=>!x.includes(STATIC_PROBE_URI)));
+});
+
+test('both UI tool descriptors match the resource markers emitted by the official registration helper',()=>{
+ const download=TOOLS.find(x=>x.name===PROBE_NAME);
+ for(const [tool,uri] of [[download,PROBE_URI],[staticCardTool(download),STATIC_PROBE_URI]]){
+  const input={...tool,_meta:{...tool._meta}};
+  delete input._meta['ui/resourceUri'];
+  let emitted;
+  registerAppTool({registerTool(_name,descriptor){emitted=descriptor;}},tool.name,input,()=>{});
+  assert.deepEqual(tool._meta,emitted._meta);
+  assert.equal(tool._meta['ui/resourceUri'],uri);
+ }
 });
