@@ -66,3 +66,16 @@ test('deployment owner gate does not widen another instance or a multi-user conf
  assert.equal(ownerActiveReadScope({...c,publicUrl:'https://other.example.test'}),false);
  assert.throws(()=>ownerActiveReadScope({...c,ownerCount:2,override:'all_active'}),{code:'ACTIVE_READ_SCOPE_NOT_AUTHORIZED'});
 });
+
+test('deduplicate corroborated provider rows only when filesystem and account agree',async()=>{
+ const f=fixture(21); f.records.push({...f.records[0]});
+ const r=await f.call('list_websites',{},actor);
+ assert.equal(r.total,21);
+ assert.deepEqual(r.summary,{hosting_packages:2,inventory_only:1,with_provider_file_mapping:20,by_type:{wordpress:20,horizons:1}});
+ for(const alternate of [{username:'other'},{order_id:101},{website_type:'nodejs'},{root_directory:'/home/other/public_html'},{is_enabled:false}]){
+  const g=fixture(21);g.records.push({...g.records[0],...alternate});
+  await assert.rejects(g.provider.websites({includeInventoryOnly:true}),{code:'AMBIGUOUS_SITE_INVENTORY'});
+ }
+ const g=fixture(21);g.records.push({...g.records[20]});
+ await assert.rejects(g.provider.websites({includeInventoryOnly:true}),{code:'AMBIGUOUS_SITE_INVENTORY'});
+});

@@ -13,9 +13,9 @@ export class HostingerProvider {
     need(Array.isArray(orders)&&orders.length>0&&orders.length<=100&&orders.every(x=>Number.isSafeInteger(x)&&x>0),'INVALID_ORDER_SCOPE');
     this.token=token;this.orders=[...new Set(orders)];this.request=request;
   }
-  async call(route,query={},method='GET'){
+  async call(route,query={},method='GET',statuses=method==='GET'?[200]:[200,204]){
     const url=new URL(API+route);for(const [k,v] of Object.entries(query))url.searchParams.set(k,String(v));
-    return this.request(url.href,{hosts:['developers.hostinger.com'],method,headers:{Authorization:'Bearer '+this.token,Accept:'application/json'},limit:4*1024*1024,statuses:method==='GET'?[200]:[200,204]});
+    return this.request(url.href,{hosts:['developers.hostinger.com'],method,headers:{Authorization:'Bearer '+this.token,Accept:'application/json'},limit:4*1024*1024,statuses});
   }
   async websites({includeInventoryOnly=false}={}){
     const result=[];
@@ -68,6 +68,12 @@ export class HostingerProvider {
     const r=await this.call('/accounts/'+segment(site.account)+'/domains/'+segment(site.parent)+'/files/content',{path:full,from_line:0,max_lines:200});
     need(r&&r.path===full&&r.from_line===0&&typeof r.content==='string'&&Buffer.byteLength(r.content)<=64*1024&&Number.isInteger(r.total_lines)&&Number.isInteger(r.size_bytes),'NO_VERIFIED_TEXT_PREVIEW');
     return {path:rel,content:r.content,total_lines:r.total_lines,size_bytes:r.size_bytes,preview_only:true,note:'Line-based provider response; not a verified binary backup.'};
+  }
+  async purgeCdn(site){
+    need(site.domain===site.parent&&site.relativeRoot===''&&this.orders.includes(site.order),'EXACT_PRINCIPAL_CDN_SITE_REQUIRED');
+    const receipt=await this.call('/accounts/'+segment(site.account)+'/websites/'+segment(site.domain)+'/cdn/purge',{},'DELETE',[200,202,204]);
+    need(receipt===null||(receipt?.error===undefined&&receipt?.success!==false&&(receipt?.success===true||receipt?.message==='Request accepted')),'CDN_PURGE_NOT_ACKNOWLEDGED');
+    return {status:'PROVIDER_CDN_PURGE_ACKNOWLEDGED',site:site.domain,scope:'cdn',note:'Hostinger CDN only. Plugin caches were not changed; frontend verification is separate.'};
   }
   async clearCache(site){
     need(site.relativeRoot&&site.parent!==site.domain,'STAGING_CACHE_SCOPE_REQUIRED');
@@ -135,18 +141,26 @@ export class ActiveReadProvider extends HostingerProvider {
       known.add(o.id);if(o.status==='active')active.add(o.id);
     }
     if(active.size===0)return [];
-    const rows=await this.readAll('/websites',deadline),result=[],domains=new Set();
+    const rows=await this.readAll('/websites',deadline),result=[],domains=new Map();
     for(const w of rows){
       need(Number.isSafeInteger(w?.order_id)&&w.order_id>0&&known.has(w.order_id),'INVENTORY_SCOPE_MISMATCH');
       if(!active.has(w.order_id))continue;
       need(typeof w.is_enabled==='boolean'&&typeof w.domain==='string','INVENTORY_SCOPE_MISMATCH');
-      domain(w.domain);need(!domains.has(w.domain),'AMBIGUOUS_SITE_INVENTORY');domains.add(w.domain);
-      if(!w.is_enabled||typeof w.username!=='string'||typeof w.root_directory!=='string'){
-        if(includeInventoryOnly)result.push({domain:w.domain,order:w.order_id,type:w.website_type??'unknown',inventoryOnly:true,enabled:w.is_enabled});
+      domain(w.domain);
+      const base={domain:w.domain,order:w.order_id,type:w.website_type??'unknown'};
+      let entry;
+      if(!w.is_enabled||typeof w.username!=='string'||typeof w.root_directory!=='string')entry={...base,inventoryOnly:true,enabled:w.is_enabled};
+      else{
+        need(/^[A-Za-z0-9_-]{1,128}$/.test(w.username),'INVALID_ACCOUNT');
+        entry={...base,account:w.username,root:providerRoot(w.root_directory)};
+      }
+      const prior=domains.get(entry.domain);
+      if(prior){
+        need(!prior.inventoryOnly&&!entry.inventoryOnly&&['account','order','root','type'].every(k=>prior[k]===entry[k]),'AMBIGUOUS_SITE_INVENTORY');
         continue;
       }
-      need(/^[A-Za-z0-9_-]{1,128}$/.test(w.username),'INVALID_ACCOUNT');
-      result.push({domain:w.domain,account:w.username,root:providerRoot(w.root_directory),order:w.order_id,type:w.website_type??'unknown'});
+      domains.set(entry.domain,entry);
+      if(includeInventoryOnly||!entry.inventoryOnly)result.push(entry);
     }
     return result;
   }
