@@ -233,4 +233,4 @@ opdracht of WP-CLI-argumenten uit op basis van gebruikersinput. Een WP Rocket-
 proef mag uitsluitend op het bevestigde stagingdomein draaien en gebruikt
 geen purge-hook voor de CDN. Elementor in deze versie is alleen detectie.
 
-Ontbrekende WP Rocket-paginacache krijgt een afzonderlijke no-op ontvangstbevestiging, niet “geleegd”. Elementor 4.0.1 gebruikt uitsluitend zijn eigen flush/regenerate met controle op geïsoleerde WordPress-database, CSS-directory en callbacks.
+Ontbrekende WP Rocket-paginacache krijgt een afzonderlijke no-op ontvangstbevestiging, niet “geleegd”. Elementor 4.0.1 gebruikt uitsluitend alleen de eigen Generate CSS-routine; dit slaat de globale wisactie met mogelijke WP Rocket-, CDN- en preload-neveneffecten over met controle op geïsoleerde WordPress-database, CSS-directory en callbacks.

@@ -47,6 +47,27 @@ export function wpStagingCommand(site,root,phase){
    }
   }
  `;
+ const elementorHooks=`
+  $rocket_clear_hook=false;
+  $unknown_clear_hooks=0;
+  $generate_blocked=false;
+  if ($elementor) {
+   global $wp_filter;
+   foreach (($wp_filter['elementor/core/files/clear_cache']->callbacks??[]) as $callbacks) {
+    foreach ($callbacks as $callback) {
+     $fn=$callback['function']??null;
+     if ($rocket && defined('WP_ROCKET_VERSION') && WP_ROCKET_VERSION==='3.24.3'
+      && is_array($fn) && count($fn)===2 && is_object($fn[0])
+      && get_class($fn[0])==='WP_Rocket\\ThirdParty\\Plugins\\PageBuilder\\Elementor' && $fn[1]==='clear_cache'
+      && (new ReflectionMethod($fn[0],'clear_cache'))->getFileName()===$expected_root.'/wp-content/plugins/wp-rocket/inc/ThirdParty/Plugins/PageBuilder/Elementor.php')
+      $rocket_clear_hook=true;
+     else ++$unknown_clear_hooks;
+    }
+   }
+   foreach (['elementor/core/files/after_generate_css','elementor/files/file_name','elementor/core/files/generate_css/batch_size'] as $hook)
+    if (has_filter($hook)!==false) $generate_blocked=true;
+  }
+ `;
  const dbGuard=`
   global $wpdb;
   $stored=$wpdb->get_col($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name IN (%s,%s)",'home','siteurl'));
@@ -55,8 +76,8 @@ export function wpStagingCommand(site,root,phase){
  `;
  let action;
  if(phase==='probe'){
-  action=rocketDiagnostic+`
-   ${quote}['phase'=>'probe','rocket'=>$rocket,'rocket_status'=>$rocket_status,'elementor'=>$elementor]);`;
+  action=rocketDiagnostic+elementorHooks+`
+   ${quote}['phase'=>'probe','rocket'=>$rocket,'rocket_status'=>$rocket_status,'elementor'=>$elementor,'rocket_clear_hook'=>$rocket_clear_hook,'other_clear_hooks'=>min(100,$unknown_clear_hooks),'generate_blocked'=>$generate_blocked]);`;
  }else if(phase==='rocket_page'){
   action=rocketDiagnostic+`
    if (!$rocket || !defined('WP_ROCKET_VERSION') || WP_ROCKET_VERSION !== '3.24.3') WP_CLI::error('HMP_ROCKET_UNAVAILABLE');
@@ -82,16 +103,16 @@ export function wpStagingCommand(site,root,phase){
    ${quote}['phase'=>'rocket_page','outcome'=>'purged']);
   `;
  }else{
-  action=dbGuard+`
+  action=dbGuard+elementorHooks+`
    if (!$elementor || !defined('ELEMENTOR_VERSION') || ELEMENTOR_VERSION!=='4.0.1'
     || !is_callable(['Elementor\\Core\\Files\\Base','get_base_uploads_dir'])
-    || !class_exists('Elementor\\Modules\\WpCli\\Command')) WP_CLI::error('HMP_ELEMENTOR_UNAVAILABLE');
+    || !is_callable([Elementor\\Plugin::$instance->files_manager,'generate_css'])) WP_CLI::error('HMP_ELEMENTOR_UNAVAILABLE');
    $css=$expected_root.'/wp-content/uploads/elementor/css';
    if (rtrim(Elementor\\Core\\Files\\Base::get_base_uploads_dir(),'/').'/css'!==$css
     || realpath($css)!==$css || !is_dir($css) || !is_writable($css)
     || trim(Elementor\\Core\\Files\\Base::DEFAULT_FILES_DIR,'/')!=='css') WP_CLI::error('HMP_ELEMENTOR_DIRECTORY_UNVERIFIED');
-   foreach (['elementor/core/files/clear_cache','elementor/core/files/after_generate_css','elementor/files/file_name','elementor/core/files/generate_css/batch_size'] as $hook)
-    if (has_filter($hook)!==false) WP_CLI::error('HMP_ELEMENTOR_CALLBACKS_UNVERIFIED');
+   // Never dispatch the broad clear-cache event; it may cascade into Rocket, CDN or preload.
+   if ($generate_blocked || $unknown_clear_hooks>0) WP_CLI::error('HMP_ELEMENTOR_CALLBACKS_UNVERIFIED');
    $manifest=function() use ($css) {
     clearstatcache(true);
     $out=[];
@@ -105,14 +126,13 @@ export function wpStagingCommand(site,root,phase){
    };
    $before=$manifest();
    if (!$before) WP_CLI::error('HMP_ELEMENTOR_NO_CSS_BASELINE');
-   $command=new Elementor\\Modules\\WpCli\\Command();
-   $command->flush_css([],['regenerate'=>true]);
+   Elementor\\Plugin::$instance->files_manager->generate_css();
    $after=$manifest();
    $rebuilt=0;
    foreach ($after as $name=>$info) if (isset($before[$name]) && $before[$name]!==$info && $info[2]>0) ++$rebuilt;
    if (!$rebuilt) WP_CLI::error('HMP_ELEMENTOR_REBUILD_NOT_VERIFIED');
    echo "\\n";
-   ${quote}['phase'=>'elementor_css','before'=>count($before),'after'=>count($after),'rebuilt'=>$rebuilt]);
+   ${quote}['phase'=>'elementor_css','before'=>count($before),'after'=>count($after),'rebuilt'=>$rebuilt,'global_flush'=>false]);
   `;
  }
  const opts=' --path='+shell(root)+' --url='+shell(home)+' --skip-themes --no-color --quiet';
@@ -126,15 +146,15 @@ export function parseWpCacheReceipt(stdout,phase){
  let x;try{x=JSON.parse(lines[0].slice('HMP_CACHE_RECEIPT:'.length));}catch{throw new GateError('WP_CACHE_OUTPUT_INVALID');}
  need(x?.phase===phase,'WP_CACHE_OUTPUT_INVALID');
  if(phase==='probe'){
-  need(Object.keys(x).length===4&&typeof x.rocket==='boolean'&&['inactive','unsafe_path','directory_absent','host_absent','host_verified'].includes(x.rocket_status)&&typeof x.elementor==='boolean'&&(x.rocket===(x.rocket_status!=='inactive')),'WP_CACHE_OUTPUT_INVALID');
-  return {status:'STAGING_WP_CACHE_DETECTED',wp_rocket_page:x.rocket,wp_rocket_cache_root_verified:x.rocket_status==='host_verified',wp_rocket_page_cache_state:x.rocket_status,elementor:x.elementor};
+  need(Object.keys(x).length===7&&typeof x.rocket==='boolean'&&['inactive','unsafe_path','directory_absent','host_absent','host_verified'].includes(x.rocket_status)&&typeof x.elementor==='boolean'&&(x.rocket===(x.rocket_status!=='inactive'))&&typeof x.rocket_clear_hook==='boolean'&&Number.isInteger(x.other_clear_hooks)&&x.other_clear_hooks>=0&&x.other_clear_hooks<=100&&typeof x.generate_blocked==='boolean'&&(!x.rocket_clear_hook||x.rocket&&x.elementor),'WP_CACHE_OUTPUT_INVALID');
+  return {status:'STAGING_WP_CACHE_DETECTED',wp_rocket_page:x.rocket,wp_rocket_cache_root_verified:x.rocket_status==='host_verified',wp_rocket_page_cache_state:x.rocket_status,elementor:x.elementor,elementor_rocket_clear_hook:x.rocket_clear_hook,elementor_other_clear_hooks:x.other_clear_hooks,elementor_generate_callbacks_blocked:x.generate_blocked};
  }
  if(phase==='rocket_page'){
   need(Object.keys(x).length===2&&['purged','already_absent'].includes(x.outcome),'WP_CACHE_OUTPUT_INVALID');
   return {status:x.outcome==='purged'?'WP_ROCKET_PAGE_CACHE_VERIFIED':'WP_ROCKET_PAGE_CACHE_ALREADY_ABSENT'};
  }
- need(phase==='elementor_css'&&Object.keys(x).length===4&&[x.before,x.after,x.rebuilt].every(n=>Number.isInteger(n)&&n>0&&n<=500)&&x.rebuilt<=Math.min(x.before,x.after),'WP_CACHE_OUTPUT_INVALID');
- return {status:'ELEMENTOR_CSS_REBUILD_VERIFIED',before:x.before,after:x.after,rebuilt:x.rebuilt};
+ need(phase==='elementor_css'&&Object.keys(x).length===5&&x.global_flush===false&&[x.before,x.after,x.rebuilt].every(n=>Number.isInteger(n)&&n>0&&n<=500)&&x.rebuilt<=Math.min(x.before,x.after),'WP_CACHE_OUTPUT_INVALID');
+ return {status:'ELEMENTOR_CSS_REBUILD_VERIFIED',before:x.before,after:x.after,rebuilt:x.rebuilt,global_flush:false};
 }
 export function execFixedWp(client,command){
  return new Promise((resolve,reject)=>{
