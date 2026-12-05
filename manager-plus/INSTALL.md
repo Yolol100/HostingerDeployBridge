@@ -225,7 +225,7 @@ any production domain or implicitly enable a staging site.
 
 Opt-in `HMP_STAGING_WP_CACHE_SITES` koppelt alleen bestaand gepind staging-SFTP
 aan een WordPress-cachebron. Elke rij bevat `site`, `parent`, `order` en
-`mode` (`probe`, `rocket_page` of `elementor_css`). Zonder opt-in verandert niets aan
+`mode` (`probe` of `elementor_css`), maximaal één apart toegestane testsite. Zonder opt-in verandert niets aan
 de bestaande routes. De probe draait alleen voor de OAuth-eigenaar met
 stagingrechten. Hij controleert WP-CLI, de exacte WordPress-installatie,
 WP Rocket en Elementor zonder te legen. De testmodus voert geen algemene SSH-
@@ -233,4 +233,4 @@ opdracht of WP-CLI-argumenten uit op basis van gebruikersinput. Een WP Rocket-
 proef mag uitsluitend op het bevestigde stagingdomein draaien en gebruikt
 geen purge-hook voor de CDN. Elementor in deze versie is alleen detectie.
 
-Ontbrekende WP Rocket-paginacache krijgt een afzonderlijke no-op ontvangstbevestiging, niet “geleegd”. Elementor 4.0.1 gebruikt uitsluitend alleen de eigen Generate CSS-routine; dit slaat de globale wisactie met mogelijke WP Rocket-, CDN- en preload-neveneffecten over met controle op geïsoleerde WordPress-database, CSS-directory en callbacks.
+WP Rocket wordt in deze versie alleen herkend; de app geeft nooit toestemming om de WP Rocket-paginacache te legen. Elementor 4.0.1 gebruikt uitsluitend alleen de eigen Generate CSS-routine; dit slaat de globale wisactie met mogelijke WP Rocket-, CDN- en preload-neveneffecten over met controle op geïsoleerde WordPress-database, CSS-directory en callbacks.

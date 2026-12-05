@@ -10,7 +10,7 @@ import {createSftpReader,sftpConfig} from './sftp-read.mjs';
 import {SftpStageStorage,NATIVE_QA_FIXTURE} from './sftp-stage-storage.mjs';
 import {CANARY_APPROVAL,CANARY_SITE,CANARY_PLAN} from './sftp-write-canary.mjs';
 
-export const VERSION='0.3.23';
+export const VERSION='0.3.24';
 const VERSIONS=['2025-03-26','2025-06-18','2025-11-25'];
 const MODERN_VERSION='2026-07-28';
 const MCP_META='io.modelcontextprotocol/';
@@ -50,7 +50,7 @@ export const TOOLS=[
  tool('rollback_file_plan','Restore approved staging file','Restore the exact verified original or remove only the file created by this plan, if current bytes and identity still match. Ask for approval.',approval,true,true),
  tool('file_plan_status','Read private plan status','Verify ownership and report whether an exact plan is prepared, applied, rolled back or requires recovery.',approval),
  tool('run_sftp_write_canary','Run one approved staging file fixture','Only test.concept-webactueel-4.com/hmp-qa-sftp-proef/bewijs.txt. Creates, replaces, restores and removes its own fixture. Never call without exact user approval.',object({site,approval_sha256:str}),true,true),
- tool('clear_staging_cache','Clear verified staging cache','Use Hostinger API to clear only the explicitly approved staging installation. WordPress plugin cache may require separate action.',object({site,confirm_site:site}),true,true),
+ tool('clear_staging_cache','Clear verified staging cache','Apply only the cache operation configured for the explicitly confirmed staging site. Elementor-only scope regenerates generated CSS; it does not clear WP Rocket or the CDN.',object({site,confirm_site:site}),true,true),
  tool('clear_site_cdn','Purge one approved Hostinger CDN','After the user explicitly approves the exact domain, purge only its Hostinger CDN. Supports individually enabled primary sites. Does not clear WordPress plugin or origin caches.',object({site,confirm_site:site}),true,true)
 ];
 function result(data){return {content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data};}
@@ -104,7 +104,7 @@ export function handler({provider,storage,policies,sftp,sftpStage,cdnTargets=new
       stage_file_plan_route:stagePermission?route:null,stage_write_authorized:stagePermission&&route!==null,
       cache:local?.policy.allowCache&&stagePermission?'hostinger_staging_only':'not_configured',
       hostinger_cdn:stagePermission&&cdnTargets.get(r.domain)===r.order&&r.parent===r.domain&&r.relativeRoot===''?'configured_not_probed':'not_configured',
-      production_file_writes:'not_exposed',wp_rocket:wpQualified&&wpc.mode==='rocket_page'&&wpProbe?.wp_rocket_page===true&&wpProbe?.wp_rocket_cache_root_verified===true?'staging_only':'not_exposed',elementor_css:wpQualified&&wpc.mode==='elementor_css'&&wpProbe?.elementor===true?'staging_only_preflight_required':'not_exposed'},
+      production_file_writes:'not_exposed',wp_rocket:'not_exposed',elementor_css:wpQualified&&wpc.mode==='elementor_css'&&wpProbe?.elementor===true?'staging_only_preflight_required':'not_exposed'},
      ...(wpProbe?{wordpress_cache_probe:wpProbe}:{}),
      note:'Configuration is not proof of filesystem access or a successful write. Always verify the exact file. Provider previews are not backups.'};
    }
@@ -148,10 +148,10 @@ export function handler({provider,storage,policies,sftp,sftpStage,cdnTargets=new
     const t=wpCacheTargets.get(args.site);
     if(!t)return storage.clearCache(args.site,args.confirm_site);
     const exact=domain(args.site);need(exact===domain(args.confirm_site),'CONFIRM_EXACT_SITE');
-    need(['rocket_page','elementor_css'].includes(t.mode)&&sftp&&sftpStage?.enabled&&sftpStage.policies.has(exact),'WP_CACHE_SCOPE_NOT_AUTHORIZED');
+    need(t.mode==='elementor_css'&&sftp&&sftpStage?.enabled&&sftpStage.policies.has(exact),'WP_CACHE_SCOPE_NOT_AUTHORIZED');
     const sc=await sftpStage.scope(exact);
     need(sc.site.domain===exact&&sc.site.parent===t.parent&&sc.site.root===t.root&&sc.site.order===t.order&&sc.site.type==='wordpress','WP_CACHE_SCOPE_NOT_AUTHORIZED');
-    return {site:exact,...await sftp.stagingWpCache(exact,t.mode),scope:t.mode==='rocket_page'?'wp_rocket_page_only':'elementor_generated_files'};
+    return {site:exact,...await sftp.stagingWpCache(exact,t.mode),scope:'elementor_generated_files'};
    }
    case 'clear_site_cdn':{
     obj(args,['site','confirm_site']);const exact=domain(args.site);
@@ -284,13 +284,13 @@ export function configure(env=process.env){
  const fixtureOnlySites=new Set(fixtureNames);
  for(const site of fixtureOnlySites){domain(site);const b=bindings.get(site);const scope=sftpStagePolicies.get(site);need(b?.parent!==site&&scope?.site===site&&scope.allowCreate,'INVALID_NATIVE_FIXTURE_SCOPE');}
  const wpCacheRows=envJSON(env,'HMP_STAGING_WP_CACHE_SITES',[]);
- need(Array.isArray(wpCacheRows)&&wpCacheRows.length<=5&&(!wpCacheRows.length||stageEnabled&&ownerCount===1),'INVALID_WP_CACHE_SCOPE');
+ need(Array.isArray(wpCacheRows)&&wpCacheRows.length<=1&&(!wpCacheRows.length||stageEnabled&&ownerCount===1),'INVALID_WP_CACHE_SCOPE');
  const wpCacheTargets=new Map();
  for(const row of wpCacheRows){
   obj(row,['site','parent','order','mode']);
   const site=domain(row.site),parent=domain(row.parent),b=bindings.get(site),policy=sftpStagePolicies.get(site);
   need(!wpCacheTargets.has(site)&&site!==parent&&b?.parent===parent&&b.order===row.order&&
-   policy?.root===b.root&&fixtureOnlySites.has(site)&&['probe','rocket_page','elementor_css'].includes(row.mode),'INVALID_WP_CACHE_SCOPE');
+   policy?.root===b.root&&fixtureOnlySites.has(site)&&['probe','elementor_css'].includes(row.mode),'INVALID_WP_CACHE_SCOPE');
   wpCacheTargets.set(site,{parent,order:row.order,root:b.root,mode:row.mode});
  }
  const sftp=bindings.size?createSftpReader({bindings,provider:readProvider,canaryEnabled,wpCacheTargets}):undefined;

@@ -146,7 +146,7 @@ export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.C
    const conf=bindings.get(site),target=wpCacheTargets.get(site);
    need(conf&&target&&conf.parent!==site&&conf.publicDigest===undefined&&conf.parent===target.parent&&
     conf.order===target.order&&conf.root===target.root&&
-    (phase==='probe'||phase===target.mode),'WP_CACHE_SCOPE_NOT_AUTHORIZED');
+    (phase==='probe'||phase==='elementor_css'&&phase===target.mode),'WP_CACHE_SCOPE_NOT_AUTHORIZED');
    const {command}=wpStagingCommand(site,conf.root,phase);
    const stdout=await session(site,conf,client=>execFixedWp(client,command),17000,true);
    return parseWpCacheReceipt(stdout,phase);

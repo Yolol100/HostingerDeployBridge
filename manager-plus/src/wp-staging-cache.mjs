@@ -2,7 +2,7 @@ import {domain,need,GateError} from './security.mjs';
 import {providerRoot} from './provider.mjs';
 
 // Only reviewed, fixed actions. No command or PHP may come from tool arguments.
-export const WP_CACHE_PHASES=new Set(['probe','rocket_page','elementor_css']);
+export const WP_CACHE_PHASES=new Set(['probe','elementor_css']);
 const shell=s=>"'"+s.replaceAll("'","'\"'\"'")+"'";
 const php=s=>"'"+s.replaceAll('\\','\\\\').replaceAll("'","\\'")+"'";
 export function wpStagingCommand(site,root,phase){
@@ -78,30 +78,6 @@ export function wpStagingCommand(site,root,phase){
  if(phase==='probe'){
   action=rocketDiagnostic+elementorHooks+`
    ${quote}['phase'=>'probe','rocket'=>$rocket,'rocket_status'=>$rocket_status,'elementor'=>$elementor,'rocket_clear_hook'=>$rocket_clear_hook,'other_clear_hooks'=>min(100,$unknown_clear_hooks),'generate_blocked'=>$generate_blocked]);`;
- }else if(phase==='rocket_page'){
-  action=rocketDiagnostic+`
-   if (!$rocket || !defined('WP_ROCKET_VERSION') || WP_ROCKET_VERSION !== '3.24.3') WP_CLI::error('HMP_ROCKET_UNAVAILABLE');
-   if (in_array($rocket_status,['directory_absent','host_absent'],true)) {
-    ${quote}['phase'=>'rocket_page','outcome'=>'already_absent']; return;
-   }
-   if ($rocket_status!=='host_verified') WP_CLI::error('HMP_ROCKET_CACHE_ROOT_UNVERIFIED');
-   ${dbGuard}
-   $entries=0;
-   foreach ($dirs as $dir) {
-     if ($dir !== $cache.'/'.$host || is_link($dir) || realpath($dir) !== $dir)
-      WP_CLI::error('HMP_ROCKET_CACHE_HOST_UNVERIFIED');
-     $tree=new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir,FilesystemIterator::SKIP_DOTS),RecursiveIteratorIterator::SELF_FIRST);
-     foreach($tree as $file) if ($file->isLink() || ++$entries > 20000) WP_CLI::error('HMP_ROCKET_UNSAFE_CACHE_TREE');
-   }
-   if (!$entries) WP_CLI::error('HMP_ROCKET_CACHE_NOT_WARM');
-   // WP Rocket 3.24 supports a hook-free, explicit URL list. No CDN or preload actions.
-   if ((new ReflectionFunction('rocket_clean_files'))->getNumberOfParameters()<3)
-    WP_CLI::error('HMP_ROCKET_EVENT_ISOLATION_UNVERIFIED');
-   $result=rocket_clean_files([$expected_url],null,false);
-   if (!is_array($result) || ($result[$expected_url]??false)!==true || file_exists($cache.'/'.$host))
-    WP_CLI::error('HMP_ROCKET_PURGE_NOT_VERIFIED');
-   ${quote}['phase'=>'rocket_page','outcome'=>'purged']);
-  `;
  }else{
   action=dbGuard+elementorHooks+`
    if (!$elementor || !defined('ELEMENTOR_VERSION') || ELEMENTOR_VERSION!=='4.0.1'
@@ -153,10 +129,6 @@ export function parseWpCacheReceipt(stdout,phase){
  if(phase==='probe'){
   need(Object.keys(x).length===7&&typeof x.rocket==='boolean'&&['inactive','unsafe_path','directory_absent','host_absent','host_verified'].includes(x.rocket_status)&&typeof x.elementor==='boolean'&&(x.rocket===(x.rocket_status!=='inactive'))&&typeof x.rocket_clear_hook==='boolean'&&Number.isInteger(x.other_clear_hooks)&&x.other_clear_hooks>=0&&x.other_clear_hooks<=100&&typeof x.generate_blocked==='boolean'&&(!x.rocket_clear_hook||x.rocket&&x.elementor),'WP_CACHE_OUTPUT_INVALID');
   return {status:'STAGING_WP_CACHE_DETECTED',wp_rocket_page:x.rocket,wp_rocket_cache_root_verified:x.rocket_status==='host_verified',wp_rocket_page_cache_state:x.rocket_status,elementor:x.elementor,elementor_rocket_clear_hook:x.rocket_clear_hook,elementor_other_clear_hooks:x.other_clear_hooks,elementor_generate_callbacks_blocked:x.generate_blocked};
- }
- if(phase==='rocket_page'){
-  need(Object.keys(x).length===2&&['purged','already_absent'].includes(x.outcome),'WP_CACHE_OUTPUT_INVALID');
-  return {status:x.outcome==='purged'?'WP_ROCKET_PAGE_CACHE_VERIFIED':'WP_ROCKET_PAGE_CACHE_ALREADY_ABSENT'};
  }
  need(phase==='elementor_css'&&Object.keys(x).length===5&&x.global_flush===false&&[x.before,x.after,x.rebuilt].every(n=>Number.isInteger(n)&&n>0&&n<=500)&&x.rebuilt<=Math.min(x.before,x.after),'WP_CACHE_OUTPUT_INVALID');
  return {status:'ELEMENTOR_CSS_REBUILD_VERIFIED',before:x.before,after:x.after,rebuilt:x.rebuilt,global_flush:false};
