@@ -7,9 +7,9 @@ import {BRIDGE_TOOLS} from './bridge-protocol.mjs';
 import {createBridgeVerifier} from './bridge-verifier.mjs';
 import {createOAuthIssuer,oauthConfig} from './oauth-issuer.mjs';
 import {createSftpReader,sftpConfig} from './sftp-read.mjs';
-import {CANARY_APPROVAL,CANARY_SITE} from './sftp-write-canary.mjs';
+import {CANARY_APPROVAL,CANARY_SITE,CANARY_PLAN} from './sftp-write-canary.mjs';
 
-export const VERSION='0.3.15';
+export const VERSION='0.3.16';
 const VERSIONS=['2025-03-26','2025-06-18','2025-11-25'];
 const MODERN_VERSION='2026-07-28';
 const MCP_META='io.modelcontextprotocol/';
@@ -74,7 +74,12 @@ export function handler({provider,storage,policies,sftp}){
    case 'inspect_attachment':obj(args,['file']);return storage.inspectAttachment(args.file);
    case 'prepare_attachment':return storage.prepareAttachment(actor.subject,args);
    case 'prepare_text_change':return storage.prepareText(actor.subject,args);
-   case 'apply_file_plan':return storage.apply(actor.subject,args);
+   case 'apply_file_plan':{
+    if(args?.plan_id!=='sftp-write-canary-v1')return storage.apply(actor.subject,args);
+    obj(args,['plan_id','approval_sha256','site','path']);
+    need(sftp&&args.site===CANARY_SITE&&args.path===CANARY_PLAN.directory+'/'+CANARY_PLAN.file&&args.approval_sha256===CANARY_APPROVAL,'CANARY_APPROVAL_REQUIRED');
+    return sftp.runCanary(args.site,args.approval_sha256);
+   }
    case 'rollback_file_plan':return storage.rollback(actor.subject,args);
    case 'file_plan_status':return storage.status(actor.subject,args);
    case 'clear_staging_cache':obj(args,['site','confirm_site']);return storage.clearCache(args.site,args.confirm_site);

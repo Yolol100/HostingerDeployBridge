@@ -126,3 +126,10 @@ only the exact fixture, and do not retry or remove changed files. No cached
 approval survives as a reusable operational permission. This fixed-size
 private fixture tests one read/write round trip, not general production
 edits, durable recovery, or ChatGPT attachment upload.
+
+If the installed ChatGPT app still has a cached tool catalog, the same default-off
+canary is available through the pre-existing, destructive-annotated
+`apply_file_plan` tool. Supply `plan_id: "sftp-write-canary-v1"`, the exact
+site, `path: "hmp-qa-sftp-proef/bewijs.txt"`, and the descriptor's
+`approval_sha256`. This executes the identical runtime guard and does not
+extend the scope or change ordinary plan behavior.
