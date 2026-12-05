@@ -18,13 +18,15 @@ async function lstat(s,p){try{return await rpc(s,'lstat',p);}catch(e){if(e?.code
 const privateDir=(x,owner)=>x?.isDirectory()&&Number.isSafeInteger(x.uid)&&x.uid===owner&&(x.mode&0o777)===0o700;
 const safeFile=(x,owner)=>x?.isFile()&&Number.isSafeInteger(x.uid)&&x.uid===owner&&Number.isSafeInteger(x.gid)&&Number.isSafeInteger(x.size)&&x.size>=0&&x.size<=MAX&&(x.mode&0o777)===0o600&&Number.isSafeInteger(x.mtime);
 const identity=a=>({mode:a.mode&0o777,uid:a.uid,gid:a.gid,size:a.size,mtime:a.mtime});
-async function checkedDirectory(s,root){
- const parent=await rpc(s,'lstat',root);need(parent?.isDirectory()&&await rpc(s,'realpath',root)===root&&Number.isSafeInteger(parent.uid),'SFTP_STAGE_ROOT_UNVERIFIED');
+async function checkedDirectory(s,root,allowAbsent=false){
+ const parent=await rpc(s,'lstat',root);need(parent?.isDirectory()&&await rpc(s,'realpath',root)===root&&Number.isSafeInteger(parent.uid)&&Number.isSafeInteger(parent.gid),'SFTP_STAGE_ROOT_UNVERIFIED');
  const dir=root+'/hmp-file-lifecycle';
- const a=await rpc(s,'lstat',dir);
+ const a=await lstat(s,dir);
+ if(a===null&&allowAbsent)return {dir,uid:parent.uid,gid:parent.gid,absent:true};
  need(privateDir(a,parent.uid)&&await rpc(s,'realpath',dir)===dir,'SFTP_STAGE_DIRECTORY_UNVERIFIED');
  return {dir,uid:a.uid,gid:a.gid};
 }
+
 async function fileSnapshot(s,full,parent){
  const a=await lstat(s,full);if(a===null)return {data:null,meta:null,parent};
  need(safeFile(a,parent.uid)&&await rpc(s,'realpath',full)===full,'SFTP_UNSAFE_TARGET');
@@ -68,7 +70,9 @@ export class SftpStageStorage extends ScopedStorage{
   const {full}=await this.locate(sc,rel);
   return this.transport.withStagingSession(sc.site.domain,async(s,root)=>{
    need(root===sc.site.root,'TARGET_CHANGED_AFTER_PLAN');
-   const parent=await checkedDirectory(s,root);
+   const allowMissing=this.fixtureOnlySites.has(sc.site.domain)&&rel===NATIVE_QA_FIXTURE;
+   const parent=await checkedDirectory(s,root,allowMissing);
+   if(parent.absent)return {data:null,meta:null,parent};
    return fileSnapshot(s,full,parent);
   });
  }
@@ -76,7 +80,14 @@ export class SftpStageStorage extends ScopedStorage{
   const {full}=await this.locate(sc,rel);need(data.length<=MAX,'SFTP_FILE_TOO_LARGE');
   return this.transport.withStagingSession(sc.site.domain,async(s,root)=>{
    need(root===sc.site.root,'TARGET_CHANGED_AFTER_PLAN');
-   const parent=await checkedDirectory(s,root);
+   const canCreate=expected===null&&this.fixtureOnlySites.has(sc.site.domain)&&rel===NATIVE_QA_FIXTURE;
+   let parent=await checkedDirectory(s,root,canCreate);
+   if(parent.absent){
+    need(parent.uid===wanted.uid&&parent.gid===wanted.gid,'SFTP_STAGE_OWNER_UNVERIFIED');
+    await rpc(s,'mkdir',parent.dir,{mode:0o700});
+    parent=await checkedDirectory(s,root);
+    need(parent.uid===wanted.uid&&parent.gid===wanted.gid,'SFTP_STAGE_OWNER_UNVERIFIED');
+   }
    need(same((await fileSnapshot(s,full,parent)).meta,expected),'BASELINE_CHANGED_AFTER_PLAN');
    const tmp=parent.dir+'/.hmp-'+randomUUID();
    const h=await rpc(s,'open',tmp,'wx',{mode:0o600});

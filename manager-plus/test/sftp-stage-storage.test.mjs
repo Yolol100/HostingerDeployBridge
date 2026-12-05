@@ -11,17 +11,18 @@ const site='test.example.com',parent='example.com',parentRoot='/home/u123/domain
 const root=parentRoot+'/test',dir=root+'/hmp-file-lifecycle',rel='hmp-file-lifecycle/probe.css',full=root+'/'+rel;
 const first=Buffer.from('.tps {color: green}\r\n'),second=Buffer.from('.tps {color: yellow}\n');
 const who='qa-owner-remote';
-async function fixture(t,{missingExtension=false,mode=0o700}={}){
+async function fixture(t,{missingExtension=false,mode=0o700,initialDirectory=true,fixtureOnly=false}={}){
  const stateDir=await fs.mkdtemp(path.join(os.tmpdir(),'sftp-stage-state-'));
  t.after(()=>fs.rm(stateDir,{recursive:true,force:true}));
  const files=new Map(),trace=[];
  const gone=()=>Object.assign(new Error('absent'),{code:2});
- let clock=42;
+ let clock=42,hasDirectory=initialDirectory;
  const attrs=(d,m)=>({mode:m,uid:12345,gid:12345,isDirectory:()=>d,isFile:()=>!d});
  const last=p=>files.has(p)?{...attrs(false,0o600),size:files.get(p).b.length,mtime:files.get(p).time}:null;
  const ss={
   realpath:(p,cb)=>cb(null,p),
-  lstat:(p,cb)=>p===root?cb(null,attrs(true,0o755)):p===dir?cb(null,attrs(true,mode)):files.has(p)?cb(null,last(p)):cb(gone()),
+  lstat:(p,cb)=>p===root?cb(null,attrs(true,0o755)):p===dir?(hasDirectory?cb(null,attrs(true,mode)):cb(gone())):files.has(p)?cb(null,last(p)):cb(gone()),
+  mkdir:(p,o,cb)=>{assert.equal(p,dir);assert.equal(o.mode,0o700);assert.equal(hasDirectory,false);hasDirectory=true;trace.push('mkdir');cb();},
   open:(p,flags,...args)=>{const cb=args.pop();if(flags==='wx'){if(files.has(p))return cb(Error('exists'));files.set(p,{b:Buffer.alloc(0),time:++clock});}else if(!files.has(p))return cb(gone());cb(null,p);},
   fstat:(p,cb)=>cb(null,last(p)),
   close:(_p,cb)=>cb(),
@@ -34,7 +35,7 @@ async function fixture(t,{missingExtension=false,mode=0o700}={}){
  };
  const provider={resolve:async name=>({domain:name,parent,order:44,account:'u123',root,parentRoot,relativeRoot:'test'})};
  const policies=stagingPolicies([{site,parent,root,prefixes:['hmp-file-lifecycle'],allowCreate:true,allowCache:false}]);
- const storage=new SftpStageStorage({provider,policies,stateDir,enabled:true,transport:{withStagingSession:async(name,fn)=>{assert.equal(name,site);return fn(ss,root);}},downloadHosts:['mock.example.test'],download:async()=>first});
+ const storage=new SftpStageStorage({provider,policies,stateDir,enabled:true,fixtureOnlySites:new Set(fixtureOnly?[site]:[]),transport:{withStagingSession:async(name,fn)=>{assert.equal(name,site);return fn(ss,root);}},downloadHosts:['mock.example.test'],download:async()=>first});
  const args=plan=>({plan_id:plan.plan_id,approval_sha256:plan.approval_sha256,site,path:rel});
  return {files,trace,storage,args,stateDir};
 }
@@ -192,4 +193,21 @@ test('five exact fixture identities use the existing native tool without accepti
  }
  assert.equal(calls.length,15);
  assert.ok(calls.every(x=>x.path===NATIVE_QA_FIXTURE));
+});
+
+test('only approved apply initializes a missing private folder for an exact staging fixture',async t=>{
+ const f=await fixture(t,{initialDirectory:false,fixtureOnly:true});
+ const p=await f.storage.prepare(who,site,rel,'create',first);
+ assert.equal(p.status,'PLAN_PREPARED_NO_WEBSITE_WRITE');
+ assert.deepEqual(f.trace,[]);
+ await assert.rejects(f.storage.apply('other-owner',f.args(p)),{code:'PLAN_OWNER_OR_TARGET_MISMATCH'});
+ assert.deepEqual(f.trace,[]);
+ await f.storage.apply(who,f.args(p));
+ assert.equal(f.trace.filter(x=>x==='mkdir').length,1);
+ assert.equal((await f.storage.readText(site,rel)).sha256,sha(first));
+ await f.storage.rollback(who,f.args(p));
+ assert.equal(f.files.size,0);
+ const old=await fixture(t,{initialDirectory:false});
+ await assert.rejects(old.storage.prepare(who,site,rel,'create',first),{code:'SFTP_STAGE_DIRECTORY_UNVERIFIED'});
+ assert.deepEqual(old.trace,[]);
 });

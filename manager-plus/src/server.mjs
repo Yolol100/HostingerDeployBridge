@@ -10,7 +10,7 @@ import {createSftpReader,sftpConfig} from './sftp-read.mjs';
 import {SftpStageStorage,NATIVE_QA_FIXTURE} from './sftp-stage-storage.mjs';
 import {CANARY_APPROVAL,CANARY_SITE,CANARY_PLAN} from './sftp-write-canary.mjs';
 
-export const VERSION='0.3.21';
+export const VERSION='0.3.22';
 const VERSIONS=['2025-03-26','2025-06-18','2025-11-25'];
 const MODERN_VERSION='2026-07-28';
 const MCP_META='io.modelcontextprotocol/';
