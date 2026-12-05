@@ -80,3 +80,23 @@ test('subdomain inventory classifies exact SFTP stage candidates without authori
  const a=await call('list_subdomains',{site:parent},read);
  assert.deepEqual(a.subdomains.map(x=>[x.environment,x.exact_sftp_binding_configured]),[['configured_staging_candidate',true],['unclassified',false]]);
 });
+
+test('one Hostinger Retry-After cooldown is shared by read and write providers without retries',async()=>{
+ const {HostingerProvider,ActiveReadProvider}=await import('../src/provider.mjs');
+ const {hostingerRetryAfterMs}=await import('../src/security.mjs');
+ assert.equal(hostingerRetryAfterMs('9',0),9000);
+ assert.equal(hostingerRetryAfterMs('Thu, 01 Jan 1970 00:01:00 GMT',3000),57000);
+ assert.equal(hostingerRetryAfterMs('unexpected',0),60000);
+ let ms=1000,calls=0;
+ const opt={token:'synthetic-only-token',orders:[101],rateLimit:{until:0},now:()=>ms,request:async()=>{
+  if(++calls===1)throw Object.assign(new GateError('UPSTREAM_HTTP_429'),{retryAfterMs:17000});
+  return {ok:true};
+ }};
+ const a=new ActiveReadProvider(opt),b=new HostingerProvider(opt);
+ await assert.rejects(a.call('/websites'),{code:'UPSTREAM_HTTP_429',retryAfterMs:17000});
+ ms=2000;
+ await assert.rejects(b.call('/exact','', 'DELETE'),{code:'UPSTREAM_HTTP_429',retryAfterMs:16000});
+ assert.equal(calls,1);
+ ms=18001;assert.deepEqual(await a.call('/websites'),{ok:true});
+ assert.equal(calls,2);
+});

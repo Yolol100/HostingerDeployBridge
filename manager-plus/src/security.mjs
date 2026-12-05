@@ -51,6 +51,14 @@ export function attachmentLinkDiagnostic(raw, allowedHosts) {
     !DOMAIN.test(host) || isIP(host) ? 'invalid_host' : 'https';
   return {link_format,host_class,configured_origin:link_format==='https' && allowedHosts.includes(host)};
 }
+// HTTP Retry-After can be delta seconds or an HTTP date. No automatic replay.
+export function hostingerRetryAfterMs(value,now=Date.now()){
+ if(typeof value!=='string')return 60000;
+ const decimal=/^\d{1,9}$/.test(value);
+ const timestamp=decimal?null:/^[A-Za-z]{3}, /.test(value)?Date.parse(value):NaN;
+ const delay=decimal?Number(value)*1000:timestamp-now;
+ return Number.isSafeInteger(delay)?Math.max(1000,delay):60000;
+}
 // A single pinned public IPv4 lookup, with TLS hostname verification. No redirects,
 // proxy environment inheritance, arbitrary outbound headers or URL logging.
 export async function httpsBytes(raw, {hosts, method='GET', headers={}, body, limit=2*1024*1024, timeout=15000, statuses=[200]}={}) {
@@ -63,7 +71,11 @@ export async function httpsBytes(raw, {hosts, method='GET', headers={}, body, li
     let done=false;
     const finish=(e,v)=>{if(done)return;done=true;clearTimeout(timer);if(e)reject(e);else resolve(v);};
     const req=https.request(u,{method,headers,agent:false,servername:u.hostname,family:4,lookup:(_h,o,cb)=>o?.all?cb(null,[{address:ip,family:4}]):cb(null,ip,4)},res=>{
-      if(!statuses.includes(res.statusCode)){res.destroy();finish(new GateError('UPSTREAM_HTTP_'+res.statusCode));return;}
+      if(!statuses.includes(res.statusCode)){
+       const error=new GateError('UPSTREAM_HTTP_'+res.statusCode);
+       if(res.statusCode===429)error.retryAfterMs=hostingerRetryAfterMs(res.headers['retry-after']);
+       res.destroy();finish(error);return;
+      }
       let n=0;const chunks=[];const length=res.headers['content-length'];
       if(length!==undefined && (!/^\d+$/.test(length)||Number(length)>limit)){res.destroy();finish(new GateError('RESPONSE_TOO_LARGE'));return;}
       res.on('data',c=>{n+=c.length;if(n>limit){res.destroy();finish(new GateError('RESPONSE_TOO_LARGE'));}else chunks.push(c);});
