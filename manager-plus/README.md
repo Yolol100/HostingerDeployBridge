@@ -1,4 +1,4 @@
-# Hostinger Manager Plus 0.3.2
+# Hostinger Manager Plus
 
 This package supplements the official Hostinger MCP connection. Prefer the provider's supported tools for provider operations; do not duplicate their account or billing management. GitHub stores and validates the central server software only, never customer website files, private operation plans, credentials or backups.
 

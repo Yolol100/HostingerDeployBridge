@@ -1,6 +1,6 @@
 import {createHash,createPrivateKey,createPublicKey,randomBytes,timingSafeEqual} from 'node:crypto';
 import mysql from 'mysql2/promise';
-import Provider from 'oidc-provider';
+import Provider, {errors as oidcErrors} from 'oidc-provider';
 import {MysqlOAuthAdapter,initializeOAuthStorage} from './mysql-oauth-adapter.mjs';
 
 const enc=s=>Buffer.from(s,'utf8');
@@ -16,6 +16,8 @@ const ALLOWED_SCOPES=new Set(['hosting:read','hosting:stage','offline_access']);
 
 // Log only fixed categories, never exception messages, URLs, cookies, credentials or request data.
 const SAFE_ERROR_CODES=new Set(['ER_BAD_FIELD_ERROR','ER_NO_SUCH_TABLE','ER_ACCESS_DENIED_ERROR','ER_DBACCESS_DENIED_ERROR','ER_LOCK_DEADLOCK','ER_LOCK_WAIT_TIMEOUT','ER_DUP_ENTRY','ER_DATA_TOO_LONG','ER_TRUNCATED_WRONG_VALUE','ER_PARSE_ERROR','ER_BAD_NULL_ERROR','PROTOCOL_CONNECTION_LOST','ECONNREFUSED','ECONNRESET','ETIMEDOUT','ENOTFOUND','EAI_AGAIN','UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_SOCKET','CERT_HAS_EXPIRED','UNABLE_TO_VERIFY_LEAF_SIGNATURE','GITHUB_REQUEST_FAILED','UNAPPROVED_RESOURCE','UNAPPROVED_SCOPE','INVALID_LOGIN_INTERACTION','FORM_TOO_LARGE']);
+const INACTIVE_INTERACTION_CATEGORIES=new Set(['MISSING_INTERACTION_COOKIE','MISSING_INTERACTION_SESSION','MISSING_SESSION']);
+const INTERACTION_LOOKUP_PHASES=new Set(['interaction_session','github_start_session','github_finish_session']);
 function safeOAuthCategory(error){
  const messages=new Map([
   ['interaction session id cookie not found','MISSING_INTERACTION_COOKIE'],
@@ -198,7 +200,13 @@ export async function createOAuthIssuer({env=process.env,publicUrl,providerFacto
    mark('provider_protocol');
    await oidcCallback(req,res);
   }catch(error){
-   try{diagnostic('HMP_OAUTH_FAILURE phase='+phase+' category='+safeOAuthCategory(error));}catch{}
+   const category=safeOAuthCategory(error);
+   try{diagnostic('HMP_OAUTH_FAILURE phase='+phase+' category='+category);}catch{}
+   // Expiry, stale tabs and missing browser cookies are invalid flows, not server failures.
+   // Do not start a replacement authorize request here: ChatGPT owns fresh state and PKCE.
+   if(!res.headersSent&&error instanceof oidcErrors.SessionNotFound&&INTERACTION_LOOKUP_PHASES.has(phase)&&INACTIVE_INTERACTION_CATEGORIES.has(category)){
+    return html(res,400,'Aanmeldsessie niet meer actief','<p>Ga terug naar ChatGPT en kies opnieuw Verbinden voor Hosting Manager Plus. Gebruik het oude aanmeldtabblad niet opnieuw.</p>');
+   }
    throw error;
   }
  }
