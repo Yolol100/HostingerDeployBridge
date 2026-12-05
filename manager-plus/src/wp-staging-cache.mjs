@@ -123,7 +123,8 @@ export function wpStagingCommand(site,root,phase){
    ${quote}['phase'=>'elementor_css','before'=>count($before),'after'=>count($after),'rebuilt'=>$rebuilt,'global_flush'=>false]);
   `;
  }
- const opts=' --path='+shell(root)+' --url='+shell(home)+' --skip-themes --no-color --quiet';
+ // Detection needs no theme; generated frontend CSS must include theme-registered widgets and controls.
+ const opts=' --path='+shell(root)+' --url='+shell(home)+(phase==='probe'?' --skip-themes':'')+' --no-color --quiet';
  const run='wp'+opts+' eval '+shell(guard+action);
  return {command:run};
 }
