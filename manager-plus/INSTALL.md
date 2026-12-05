@@ -220,3 +220,15 @@ SFTP lifecycle is narrowed to hmp-file-lifecycle/probe.css; the isolated private
 directory, durable state, OAuth scope, plan-specific consent and all existing
 readback requirements still apply. The option defaults off and cannot add
 any production domain or implicitly enable a staging site.
+
+### Isolatieproef WordPress-cache op staging
+
+Opt-in `HMP_STAGING_WP_CACHE_SITES` koppelt alleen bestaand gepind staging-SFTP
+aan een WordPress-cachebron. Elke rij bevat `site`, `parent`, `order` en
+`mode` (`probe` of `rocket_page`). Zonder opt-in verandert niets aan
+de bestaande routes. De probe draait alleen voor de OAuth-eigenaar met
+stagingrechten. Hij controleert WP-CLI, de exacte WordPress-installatie,
+WP Rocket en Elementor zonder te legen. De testmodus voert geen algemene SSH-
+opdracht of WP-CLI-argumenten uit op basis van gebruikersinput. Een WP Rocket-
+proef mag uitsluitend op het bevestigde stagingdomein draaien en gebruikt
+geen purge-hook voor de CDN. Elementor in deze versie is alleen detectie.

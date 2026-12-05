@@ -5,6 +5,7 @@ import ssh2 from 'ssh2';
 import {GateError,need,obj,domain,filePath,publicIPv4,sha} from './security.mjs';
 import {providerRoot} from './provider.mjs';
 import {CANARY_SITE,CANARY_APPROVAL,executeSftpCanary} from './sftp-write-canary.mjs';
+import {execFixedWp,wpStagingCommand,parseWpCacheReceipt} from './wp-staging-cache.mjs';
 
 const SIZE_LIMIT=64*1024, DEADLINE_MS=8000;
 const base64=(s,n)=>typeof s==='string'&&s.length<=n&&Buffer.from(s,'base64').toString('base64')===s&&s.length>0;
@@ -106,9 +107,9 @@ function call(sftp,method,...args){
 }
 const one=async(...args)=>(await call(...args))[0];
 
-export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.Client(),canaryEnabled=false}){
+export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.Client(),canaryEnabled=false,wpCacheTargets=new Map()}){
  let busy=false,canaryAttempted=false;
- async function session(site,conf,operation,deadline=DEADLINE_MS){
+ async function session(site,conf,operation,deadline=DEADLINE_MS,execChannel=false){
   const verified=await provider.resolve(site);
   need(verified?.domain===site&&verified.parent===conf.parent&&verified.order===conf.order&&verified.account===conf.account&&verified.root===conf.root,'SFTP_SCOPE_MISMATCH');
   need(!busy,'SFTP_BUSY');busy=true;
@@ -119,6 +120,7 @@ export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.C
     client.on('error',()=>reject(new GateError('SFTP_CONNECTION_FAILED')));
     client.on('close',()=>{if(!ended)reject(new GateError('SFTP_CONNECTION_CLOSED'));});
     client.once('ready',()=>{
+     if(execChannel){Promise.resolve().then(()=>operation(client)).then(resolve,reject);return;}
      client.sftp((err,sftp)=>{
       if(err){reject(new GateError('SFTP_UNAVAILABLE'));return;}
       Promise.resolve().then(()=>operation(sftp)).then(resolve,reject);
@@ -139,6 +141,15 @@ export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.C
    const conf=bindings.get(site);
    need(conf&&conf.parent!==site&&conf.publicDigest===undefined,'STAGING_SFTP_ONLY');
    return session(site,conf,sftp=>operation(sftp,conf.root),17000);
+  },
+  async stagingWpCache(site,phase){
+   const conf=bindings.get(site),target=wpCacheTargets.get(site);
+   need(conf&&target&&conf.parent!==site&&conf.publicDigest===undefined&&conf.parent===target.parent&&
+    conf.order===target.order&&conf.root===target.root&&
+    (phase==='probe'||phase==='rocket_page'&&target.allowRocketPurge),'WP_CACHE_SCOPE_NOT_AUTHORIZED');
+   const {command}=wpStagingCommand(site,conf.root,phase);
+   const stdout=await session(site,conf,client=>execFixedWp(client,command),17000,true);
+   return parseWpCacheReceipt(stdout,phase);
   },
   async read(site,file){
    domain(site);filePath(file);
