@@ -234,3 +234,19 @@ proef mag uitsluitend op het bevestigde stagingdomein draaien en gebruikt
 geen purge-hook voor de CDN. Elementor in deze versie is alleen detectie.
 
 WP Rocket wordt in deze versie alleen herkend; de app geeft nooit toestemming om de WP Rocket-paginacache te legen. Elementor 4.0.1 gebruikt uitsluitend alleen de eigen Generate CSS-routine; dit slaat de globale wisactie met mogelijke WP Rocket-, CDN- en preload-neveneffecten over met controle op geïsoleerde WordPress-database, CSS-directory en callbacks.
+
+### Inspect cache layers without clearing them
+
+`inspect_site_cache` resolves the exact authorized website and reads its Hostinger
+server and CDN states independently. For WordPress it requires a verified exact
+HTTPS installation with matching hosting account and root. It compares the full
+and cache-category plugin inventories; inactive plugins are not listed as active.
+Some host or MU/drop-in caches may not appear in the provider inventory: absence
+there is not proof of no caching. It reports known builders and separates unknown
+or unavailable layers from disabled layers.
+
+The order is builder assets, supported WordPress page cache, then hosting.
+A verified active origin uses one combined Hostinger action (no duplicate CDN
+purge); when the origin is disabled and CDN enabled, the plan is CDN-only.
+Unrecognized plugins, unverified origins and unapproved environments are blocked.
+This tool only returns a plan. It does not execute, schedule, or widen any purge.

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import {identifyCache,exactWordPressInstall} from './cache-plan.mjs';
 import {need,domain,relative,GateError,jsonRequest} from './security.mjs';
 const API='https://developers.hostinger.com/api/hosting/v1';
 const MAX_PAGES=50;
@@ -75,6 +76,25 @@ export class HostingerProvider {
     const r=await this.call('/accounts/'+segment(site.account)+'/domains/'+segment(site.parent)+'/files/content',{path:full,from_line:0,max_lines:200});
     need(r&&r.path===full&&r.from_line===0&&typeof r.content==='string'&&Buffer.byteLength(r.content)<=64*1024&&Number.isInteger(r.total_lines)&&Number.isInteger(r.size_bytes),'NO_VERIFIED_TEXT_PREVIEW');
     return {path:rel,content:r.content,total_lines:r.total_lines,size_bytes:r.size_bytes,preview_only:true,note:'Line-based provider response; not a verified binary backup.'};
+  }
+  async inspectCache(site){
+    domain(site.domain);
+    need(/^[A-Za-z0-9_-]{1,128}$/.test(site.account??''),'INVALID_ACCOUNT');
+    const failClosed=async f=>{try{return await f();}catch(e){if(e instanceof GateError&&['UPSTREAM_HTTP_404','UPSTREAM_HTTP_422','UPSTREAM_HTTP_403'].includes(e.code))return null;throw e;}};
+    const base='/accounts/'+segment(site.account)+'/websites/'+segment(site.domain);
+    const [server,cdn]=await Promise.all([failClosed(()=>this.call(base+'/cache/status')),failClosed(()=>this.call(base+'/cdn/status'))]);
+    const wordpress=site.type==='wordpress'||site.type==='unknown';
+    let plugins=null,cacheCategory=null,themes=null;
+    if(wordpress){
+      const raw=await failClosed(()=>this.call('/wordpress/installations',{username:site.account,domain:site.domain,ownership:'all'}));
+      let software;
+      try{software=exactWordPressInstall(raw,site.domain,site.account);}catch(e){if(e.code!=='WORDPRESS_INSTALLATION_NOT_VERIFIED'&&e.code!=='INVALID_WORDPRESS_INVENTORY')throw e;}
+      if(software){
+        const wp='/accounts/'+segment(site.account)+'/wordpress/'+segment(software);
+        [plugins,cacheCategory,themes]=await Promise.all([failClosed(()=>this.call(wp+'/plugins')),failClosed(()=>this.call(wp+'/plugins',{category:'cache'})),failClosed(()=>this.call(wp+'/themes'))]);
+      }
+    }
+    return identifyCache({server,cdn,plugins,cacheCategory,themes,wordpress});
   }
   async purgeCdn(site){
     need(site.domain===site.parent&&site.relativeRoot===''&&this.orders.includes(site.order),'EXACT_PRINCIPAL_CDN_SITE_REQUIRED');

@@ -1,4 +1,5 @@
 import http from 'node:http';
+import {cacheSequence} from './cache-plan.mjs';
 import {pathToFileURL} from 'node:url';
 import {need,GateError,obj,domain,relative,filePath,createVerifier,safeUrl,sha} from './security.mjs';
 import {HostingerProvider,ActiveReadProvider} from './provider.mjs';
@@ -10,7 +11,7 @@ import {createSftpReader,sftpConfig} from './sftp-read.mjs';
 import {SftpStageStorage,NATIVE_QA_FIXTURE} from './sftp-stage-storage.mjs';
 import {CANARY_APPROVAL,CANARY_SITE,CANARY_PLAN} from './sftp-write-canary.mjs';
 
-export const VERSION='0.3.24';
+export const VERSION='0.3.25';
 const VERSIONS=['2025-03-26','2025-06-18','2025-11-25'];
 const MODERN_VERSION='2026-07-28';
 const MCP_META='io.modelcontextprotocol/';
@@ -50,6 +51,7 @@ export const TOOLS=[
  tool('rollback_file_plan','Restore approved staging file','Restore the exact verified original or remove only the file created by this plan, if current bytes and identity still match. Ask for approval.',approval,true,true),
  tool('file_plan_status','Read private plan status','Verify ownership and report whether an exact plan is prepared, applied, rolled back or requires recovery.',approval),
  tool('run_sftp_write_canary','Run one approved staging file fixture','Only test.concept-webactueel-4.com/hmp-qa-sftp-proef/bewijs.txt. Creates, replaces, restores and removes its own fixture. Never call without exact user approval.',object({site,approval_sha256:str}),true,true),
+ tool('inspect_site_cache','Inspect cache layers without changing them','Detect active WordPress caching plugins, supported page builders and exact Hostinger server/CDN states. Return a read-only order of operations; nothing is cleared.',object({site})),
  tool('clear_staging_cache','Clear verified staging cache','Apply only the cache operation configured for the explicitly confirmed staging site. Elementor-only scope regenerates generated CSS; it does not clear WP Rocket or the CDN.',object({site,confirm_site:site}),true,true),
  tool('clear_site_cdn','Purge one approved Hostinger CDN','After the user explicitly approves the exact domain, purge only its Hostinger CDN. Supports individually enabled primary sites. Does not clear WordPress plugin or origin caches.',object({site,confirm_site:site}),true,true)
 ];
@@ -143,6 +145,26 @@ export function handler({provider,storage,policies,sftp,sftpStage,cdnTargets=new
    }
    case 'rollback_file_plan':return selected.rollback(actor.subject,args);
    case 'file_plan_status':return selected.status(actor.subject,args);
+   case 'inspect_site_cache':{
+    obj(args,['site']);
+    const r=await provider.resolve(domain(args.site));
+    const cache=await provider.inspectCache(r);
+    const stage=actor.scopes.has('hosting:stage');
+    const exactHostingTarget=r.domain===r.parent&&r.relativeRoot==='';
+    const available=[];
+    if(stage&&exactHostingTarget&&Number.isSafeInteger(r.order)&&cdnTargets.get(r.domain)===r.order&&cdnProvider?.orders?.includes(r.order)){
+     available.push('hostinger_cdn_only');
+    }
+    const target=wpCacheTargets.get(r.domain), policy=sftpStage?.policies?.get(r.domain);
+    if(stage&&target?.mode==='elementor_css'&&sftp?.configured(r.domain)&&sftpStage?.enabled&&r.type==='wordpress'&&
+       r.domain!==r.parent&&r.parent===target.parent&&r.root===target.root&&r.order===target.order&&
+       policy?.parent===r.parent&&policy?.root===r.root){
+     available.push('elementor_css');
+    }
+    // A combined Hostinger operation is not exposed through this planner as an
+    // exact-site action until its independent server/CDN target has been proven.
+    return {site:r.domain,...cache,plan:cacheSequence(r.domain,cache,{stage,exactHostingTarget,available})};
+   }
    case 'clear_staging_cache':{
     obj(args,['site','confirm_site']);
     const t=wpCacheTargets.get(args.site);
