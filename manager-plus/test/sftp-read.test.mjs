@@ -129,3 +129,22 @@ test('private key file route is separate from environment secrets',()=>{
  assert.throws(()=>sftpConfig({...settings,...env()},{readProtectedKey}),{code:'AMBIGUOUS_SFTP_KEY_SOURCE'});
  assert.throws(()=>sftpConfig({...settings,HMP_SFTP_PRIVATE_DIR:'/tmp'}),{code:'INVALID_SFTP_KEY_DIRECTORY'});
 });
+test('a primary site probe requires an exact public fixture and gives hash only',async()=>{
+ const publicRoot='/home/u123/domains/example.com/public_html';
+ const publicFile='license.txt',digest=createHash('sha256').update(original).digest('hex');
+ const row={...config,site:parent,root:publicRoot,files:[publicFile],public_probe_sha256:digest};
+ const clientFactory=()=>{
+  const c=new EventEmitter();
+  c.connect=o=>{assert.equal(o.hostVerifier(hostKey),true);c.emit('ready');};
+  c.sftp=cb=>cb(null,{realpath:(p,d)=>d(null,p),lstat:(p,d)=>{assert.equal(p,publicRoot+'/'+publicFile);d(null,stat());},open:(p,m,d)=>{assert.equal(m,'r');d(null,Buffer.from('test'));},fstat:(h,d)=>d(null,stat()),read:(h,b,off,n,pos,d)=>{original.copy(b,off,pos,pos+n);d(null,n);},close:(h,d)=>d()});
+  c.destroy=()=>{};
+  return c;
+ };
+ const provider={resolve:async()=>({domain:parent,parent,order,account,root:publicRoot})};
+ const f=x=>createSftpReader({bindings:sftpConfig(env([x])),provider,clientFactory});
+ assert.deepEqual(await f(row).read(parent,publicFile),{path:publicFile,size_bytes:original.length,sha256:digest,source:'sftp_public_probe_read_only'});
+ await assert.rejects(f({...row,public_probe_sha256:'0'.repeat(64)}).read(parent,publicFile),{code:'SFTP_PUBLIC_DIGEST_MISMATCH'});
+ await assert.rejects(f(row).read(parent,'robots.txt'),{code:'SFTP_TEST_FILE_NOT_ALLOWED'});
+ assert.throws(()=>sftpConfig(env([{...row,public_probe_sha256:undefined}])),{code:'SFTP_PUBLIC_DIGEST_REQUIRED'});
+ assert.throws(()=>sftpConfig(env([{...row,files:['notes.txt']}])),{code:'INVALID_SFTP_PUBLIC_PROBE'});
+});

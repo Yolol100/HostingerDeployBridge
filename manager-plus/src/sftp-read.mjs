@@ -36,11 +36,13 @@ export function sftpConfig(env,{readProtectedKey=protectedKey}={}){
  need(Array.isArray(rows)&&rows.length<=7,'INVALID_SFTP_CONFIGURATION');
  const out=new Map(), orders=new Set(), keys=new Set(), fingerprints=new Set();
  for(const row of rows){
-  obj(row,['site','parent','order','account','root','ip','fingerprint','key_slot','files']);
-  const {site,parent,order,account,root,ip,fingerprint,key_slot,files}=row;
-  need(domain(site)&&domain(parent)&&site.endsWith('.'+parent),'INVALID_SFTP_TEST_SITE');
+  obj(row,['site','parent','order','account','root','ip','fingerprint','key_slot','files'],['public_probe_sha256']);
+  const {site,parent,order,account,root,ip,fingerprint,key_slot,files,public_probe_sha256}=row;
+  domain(site);domain(parent);const isPublic=site===parent;
+  need(isPublic||site.endsWith('.'+parent),'INVALID_SFTP_TEST_SITE');
   need(Number.isSafeInteger(order)&&order>0&&typeof account==='string'&&/^u[0-9]{1,20}$/.test(account),'INVALID_SFTP_ACCOUNT');
-  need(providerRoot(root).startsWith('/home/'+account+'/domains/'+parent+'/public_html/'),'INVALID_SFTP_TEST_ROOT');
+  const siteRoot='/home/'+account+'/domains/'+parent+'/public_html';
+  need(isPublic?providerRoot(root)===siteRoot:providerRoot(root).startsWith(siteRoot+'/'),'INVALID_SFTP_TEST_ROOT');
   need(publicIPv4(ip),'INVALID_SFTP_HOST');
   need(typeof fingerprint==='string'&&/^SHA256:[A-Za-z0-9+/]{43}$/.test(fingerprint),'INVALID_SFTP_HOST_KEY');
   const pin=Buffer.from(fingerprint.slice(7)+'=','base64');
@@ -48,6 +50,10 @@ export function sftpConfig(env,{readProtectedKey=protectedKey}={}){
   need(Number.isSafeInteger(key_slot)&&key_slot>=1&&key_slot<=7&&!keys.has(key_slot)&&!orders.has(order)&&!out.has(site),'DUPLICATE_SFTP_BINDING');
   need(Array.isArray(files)&&files.length>0&&files.length<=8&&new Set(files).size===files.length,'INVALID_SFTP_TEST_FILES');
   for(const name of files)need(filePath(name)&&/\.(txt|md)$/i.test(name),'INVALID_SFTP_TEST_FILE');
+  if(isPublic){
+   need(files.length===1&&['license.txt','robots.txt'].includes(files[0]),'INVALID_SFTP_PUBLIC_PROBE');
+   need(typeof public_probe_sha256==='string'&&/^[a-f0-9]{64}$/.test(public_probe_sha256),'SFTP_PUBLIC_DIGEST_REQUIRED');
+  }else need(public_probe_sha256===undefined,'UNEXPECTED_SFTP_PUBLIC_DIGEST');
   const private64=env['HMP_SFTP_KEY_'+key_slot+'_BASE64'];
   need(!(private64!==undefined&&env.HMP_SFTP_PRIVATE_DIR!==undefined),'AMBIGUOUS_SFTP_KEY_SOURCE');
   if(private64!==undefined)need(base64(private64,12000),'INVALID_SFTP_PRIVATE_KEY');
@@ -57,7 +63,7 @@ export function sftpConfig(env,{readProtectedKey=protectedKey}={}){
   const id=sha(parsed.getPublicSSH());
   need(!fingerprints.has(id),'REUSED_SFTP_PRIVATE_KEY');
   fingerprints.add(id);orders.add(order);keys.add(key_slot);
-  out.set(site,{site,parent,order,account,root,ip,pin,privateKey,files:new Set(files)});
+  out.set(site,{site,parent,order,account,root,ip,pin,privateKey,files:new Set(files),publicDigest:public_probe_sha256});
  }
  return out;
 }
@@ -96,7 +102,12 @@ export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.C
       hostVerifier:raw=>Buffer.isBuffer(raw)&&timingSafeEqual(keyHash(raw),conf.pin)});
     });
     const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>reject(new GateError('SFTP_TIMEOUT')),DEADLINE_MS);});
-    return await Promise.race([workload,timeout]);
+    const result=await Promise.race([workload,timeout]);
+    if(conf.publicDigest!==undefined){
+     need(result.sha256===conf.publicDigest,'SFTP_PUBLIC_DIGEST_MISMATCH');
+     return {path:result.path,size_bytes:result.size_bytes,sha256:result.sha256,source:'sftp_public_probe_read_only'};
+    }
+    return result;
    }catch(e){throw e instanceof GateError?e:new GateError('SFTP_CONNECTION_FAILED');}
    finally{ended=true;clearTimeout(timer);client?.destroy();busy=false;}
   }
