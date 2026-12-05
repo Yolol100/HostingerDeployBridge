@@ -75,3 +75,48 @@ test('inactive by default; configuration rejects internal IP, root mismatch and 
  assert.throws(()=>sftpConfig(env([{...config,root:root.replace('/test','')} ])),{code:'INVALID_SFTP_TEST_ROOT'});
  assert.throws(()=>sftpConfig({...env([config,{...config,site:'test2.example.com',order:124,key_slot:2}]),HMP_SFTP_KEY_2_BASE64:Buffer.from(key).toString('base64')}),{code:'REUSED_SFTP_PRIVATE_KEY'});
 });
+
+test('real local SSH protocol: Ed25519 auth, SFTP binary packet read and pin rejection',async()=>{
+ const host=ssh2.utils.generateKeyPairSync('ed25519');
+ const hostPublic=ssh2.utils.parseKey(host.public).getPublicSSH();
+ const clients=new Set();
+ const installed=ssh2.utils.parseKey(key);
+ const {STATUS_CODE,OPEN_MODE}=ssh2.utils.sftp;
+ const server=new ssh2.Server({hostKeys:[host.private]},conn=>{
+  clients.add(conn);conn.on('error',()=>{});conn.once('close',()=>clients.delete(conn));
+  conn.on('authentication',ctx=>{
+   if(ctx.method!=='publickey'||ctx.username!==account||!ctx.key.data.equals(installed.getPublicSSH()))return ctx.reject(['publickey']);
+   if(ctx.signature&&!installed.verify(ctx.blob,ctx.signature,ctx.hashAlgo))return ctx.reject(['publickey']);
+   ctx.accept();
+  });
+  conn.on('ready',()=>conn.on('session',accept=>{
+   const session=accept();session.on('sftp',accept=>{
+    const f=accept(),remote=root+'/'+file,handle=Buffer.from('pilot');
+    const attrs={mode:0o100644,size:original.length,mtime:10,atime:10};
+    f.on('REALPATH',(id,p)=>[root,remote].includes(p)?f.name(id,[{filename:p,longname:p,attrs}]):f.status(id,STATUS_CODE.NO_SUCH_FILE));
+    f.on('LSTAT',(id,p)=>p===remote?f.attrs(id,attrs):f.status(id,STATUS_CODE.NO_SUCH_FILE));
+    f.on('OPEN',(id,p,flags)=>p===remote&&flags===OPEN_MODE.READ?f.handle(id,handle):f.status(id,STATUS_CODE.PERMISSION_DENIED));
+    f.on('FSTAT',(id,h)=>h.equals(handle)?f.attrs(id,attrs):f.status(id,STATUS_CODE.FAILURE));
+    f.on('READ',(id,h,off,n)=>h.equals(handle)?f.data(id,original.subarray(off,off+n)):f.status(id,STATUS_CODE.FAILURE));
+    f.on('CLOSE',id=>f.status(id,STATUS_CODE.OK));
+   });
+  }));
+ });
+ await new Promise((ok,no)=>{server.once('error',no);server.listen(0,'127.0.0.1',ok);});
+ try{
+  const port=server.address().port;
+  const clientFactory=()=>{
+   const c=new ssh2.Client(),real=c.connect.bind(c);
+   c.connect=o=>real({...o,host:'127.0.0.1',port});
+   return c;
+  };
+  const bindings=sftpConfig(env([{...config,fingerprint:'SHA256:'+createHash('sha256').update(hostPublic).digest('base64').replace(/=$/,'')}]));
+  const r=createSftpReader({bindings,provider:{resolve:async()=>identity},clientFactory});
+  assert.equal((await r.read(site,file)).sha256,createHash('sha256').update(original).digest('hex'));
+  const mismatched=createSftpReader({bindings:sftpConfig(env()),provider:{resolve:async()=>identity},clientFactory});
+  await assert.rejects(mismatched.read(site,file),{code:'SFTP_CONNECTION_FAILED'});
+ }finally{
+  for(const c of clients)c.end();
+  await new Promise(ok=>server.close(ok));
+ }
+});
