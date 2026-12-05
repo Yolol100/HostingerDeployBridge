@@ -7,10 +7,10 @@ import {BRIDGE_TOOLS} from './bridge-protocol.mjs';
 import {createBridgeVerifier} from './bridge-verifier.mjs';
 import {createOAuthIssuer,oauthConfig} from './oauth-issuer.mjs';
 import {createSftpReader,sftpConfig} from './sftp-read.mjs';
-import {SftpStageStorage} from './sftp-stage-storage.mjs';
+import {SftpStageStorage,NATIVE_QA_FIXTURE} from './sftp-stage-storage.mjs';
 import {CANARY_APPROVAL,CANARY_SITE,CANARY_PLAN} from './sftp-write-canary.mjs';
 
-export const VERSION='0.3.20';
+export const VERSION='0.3.21';
 const VERSIONS=['2025-03-26','2025-06-18','2025-11-25'];
 const MODERN_VERSION='2026-07-28';
 const MCP_META='io.modelcontextprotocol/';
@@ -72,7 +72,14 @@ export function handler({provider,storage,policies,sftp,sftpStage,cdnTargets=new
     for(const w of matches){byType.set(w.type,(byType.get(w.type)??0)+1);if(w.inventoryOnly)inventoryOnly++;}
     return {matches:page.map(w=>w.inventoryOnly?{site:w.domain,type:w.type,environment:'inventory_only',enabled:w.enabled,provider_read_available:false}:{site:w.domain,type:w.type,environment:'primary_or_unclassified'}),total:matches.length,truncated,summary:{hosting_packages:new Set(matches.map(w=>w.order).filter(Number.isSafeInteger)).size,inventory_only:inventoryOnly,with_provider_file_mapping:matches.length-inventoryOnly,by_type:Object.fromEntries(byType)},...(truncated?{next_offset:next}:{}),...(args.offset!==undefined||args.limit!==undefined?{offset,limit}:{})};
    }
-   case 'list_subdomains':{obj(args,['site']);const w=await provider.resolve(domain(args.site));need(w.parent===w.domain,'PARENT_WEBSITE_REQUIRED');return {site:w.domain,subdomains:(await provider.subdomains(w)).map(s=>({site:s.domain,relative_root:s.relativeRoot,environment:policies.has(s.domain)?'configured_staging_candidate':'unclassified'}))};}
+   case 'list_subdomains':{
+    obj(args,['site']);const w=await provider.resolve(domain(args.site));need(w.parent===w.domain,'PARENT_WEBSITE_REQUIRED');
+    return {site:w.domain,subdomains:(await provider.subdomains(w)).map(s=>{
+      const compatible=p=>p?.site===s.domain&&p.parent===s.parent&&p.root===s.root;
+      const configured=compatible(policies.get(s.domain))||compatible(sftpStage?.policies.get(s.domain));
+      return {site:s.domain,relative_root:s.relativeRoot,environment:configured?'configured_staging_candidate':'unclassified',exact_sftp_binding_configured:sftp?.configured(s.domain)===true};
+    })};
+   }
    case 'resolve_site':{
     obj(args,['site']);const r=await provider.resolve(domain(args.site));
     const sameTarget=sc=>['domain','parent','account','order','root','relativeRoot'].every(k=>sc?.site?.[k]===r[k]);
@@ -86,7 +93,7 @@ export function handler({provider,storage,policies,sftp,sftpStage,cdnTargets=new
     const stagePermission=actor.scopes.has('hosting:stage');
     return {site:r.domain,parent:r.parent,relative_root:r.relativeRoot,type:r.type??'unknown',environment:hasStageScope?'approved_staging':r.domain!==r.parent?'unclassified_subdomain':'primary_or_unclassified',
      file_write_configured:route!==null,local_storage_preflight:'REQUIRED_PER_FILE',provider_read_available:true,
-     capabilities:{provider_files:'mapped_not_probed',exact_read:sftp?.configured(r.domain)?'pinned_sftp_paths_only':local&&storage.enabled?'local_staging_policy_only':'not_configured',
+     capabilities:{provider_files:'mapped_not_probed',exact_read:route==='sftp_staging'?'staging_policy_and_pinned_sftp_paths':sftp?.configured(r.domain)?'pinned_sftp_paths_only':local&&storage.enabled?'local_staging_policy_only':'not_configured',
       stage_file_plan_route:stagePermission?route:null,stage_write_authorized:stagePermission&&route!==null,
       cache:local?.policy.allowCache&&stagePermission?'hostinger_staging_only':'not_configured',
       hostinger_cdn:stagePermission&&cdnTargets.get(r.domain)===r.order&&r.parent===r.domain&&r.relativeRoot===''?'configured_not_probed':'not_configured',
@@ -109,9 +116,8 @@ export function handler({provider,storage,policies,sftp,sftpStage,cdnTargets=new
    }
    case 'prepare_sftp_stage_delete':need(selected===sftpStage&&sftpStage,'STAGING_SFTP_ONLY');return sftpStage.prepareDelete(actor.subject,args);
    case 'prepare_text_change':{
-    // Temporary compatible preparation UI for one approved QA fixture.
-    // Ordinary text plans are unaffected, and this never applies a plan.
-    if(sftpStage&&selected===sftpStage&&args.site===CANARY_SITE&&args.path==='hmp-file-lifecycle/probe.css'){
+    // Native preparation only on the exact scoped QA fixture; never applies a plan.
+    if(sftpStage&&selected===sftpStage&&(args.site===CANARY_SITE||sftpStage.fixtureOnlySites?.has(args.site))&&args.path===NATIVE_QA_FIXTURE){
      obj(args,['site','path','expected_sha256','text']);
      if(args.expected_sha256===sha(Buffer.from('HMP_QA_MISSING_BASELINE_V1'))){
       need(typeof args.text==='string'&&args.text!==''&&Buffer.byteLength(args.text)<=65536&&args.text!=='[[HMP QA DELETE V1]]','INVALID_TEXT_CHANGE');
@@ -257,7 +263,11 @@ export function configure(env=process.env){
  const sftpStagePolicies=stagingPolicies(envJSON(env,'HMP_SFTP_LIFECYCLE_POLICIES',[]));
  const stageEnabled=hostingerOAuth&&Boolean(sftp)&&env.HMP_SFTP_LIFECYCLE_DURABLE_CONFIRMED==='true'&&sftpStagePolicies.size>0;
  if(stageEnabled)for(const p of sftpStagePolicies.values()){const b=bindings.get(p.site);need(b&&b.parent!==p.site&&b.parent===p.parent&&b.root===p.root&&p.prefixes.length===1&&p.prefixes[0]==='hmp-file-lifecycle'&&!p.allowCache,'INVALID_SFTP_LIFECYCLE_POLICY');}
- const sftpStage=stageEnabled?new SftpStageStorage({transport:sftp,provider:readProvider,policies:sftpStagePolicies,stateDir:env.HMP_SFTP_LIFECYCLE_STATE_DIR,enabled:true,downloadHosts}):undefined;
+ const fixtureNames=envJSON(env,'HMP_SFTP_NATIVE_FIXTURE_SITES',[]);
+ need(Array.isArray(fixtureNames)&&fixtureNames.length<=32&&new Set(fixtureNames).size===fixtureNames.length&&(!fixtureNames.length||stageEnabled&&ownerCount===1),'INVALID_NATIVE_FIXTURE_SCOPE');
+ const fixtureOnlySites=new Set(fixtureNames);
+ for(const site of fixtureOnlySites){domain(site);const b=bindings.get(site);const scope=sftpStagePolicies.get(site);need(b?.parent!==site&&scope?.site===site&&scope.allowCreate,'INVALID_NATIVE_FIXTURE_SCOPE');}
+ const sftpStage=stageEnabled?new SftpStageStorage({transport:sftp,provider:readProvider,policies:sftpStagePolicies,stateDir:env.HMP_SFTP_LIFECYCLE_STATE_DIR,enabled:true,downloadHosts,fixtureOnlySites}):undefined;
  const storage=new ScopedStorage({provider,policies,stateDir:env.HMP_PRIVATE_STATE_DIR,enabled:env.HMP_ENABLE_LOCAL_WRITES==='true'&&env.HMP_DURABLE_STATE_CONFIRMED==='true',downloadHosts});
  return {publicUrl,issuer,...authentication,invoke:handler({provider:readProvider,storage,policies,sftp,sftpStage,cdnTargets,cdnProvider:provider}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{toolCatalog:TOOLS.filter(t=>(canaryEnabled||t.name!=='run_sftp_write_canary')&&(stageEnabled||!t.name.startsWith('prepare_sftp_stage_'))&&(cdnTargets.size>0||t.name!=='clear_site_cdn'))})};
 }

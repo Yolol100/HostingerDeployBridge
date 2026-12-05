@@ -169,3 +169,27 @@ test('cached installed-app test preparation is confined to one exact staging fix
  assert.deepEqual(called,[['create','create'],['delete'],['edit'],['ordinary']]);
  await assert.rejects(run('prepare_text_change',{...input,text:'[[HMP QA DELETE V1]]'},actor),{code:'INVALID_TEXT_CHANGE'});
 });
+
+test('five exact fixture identities use the existing native tool without accepting sibling files',async()=>{
+ const {handler}=await import('../src/server.mjs');
+ const {NATIVE_QA_FIXTURE}=await import('../src/sftp-stage-storage.mjs');
+ const sites=new Set(Array.from({length:5},(_,i)=>'test'+i+'.example.test'));
+ const policies=new Map([...sites].map(site=>[site,{}]));
+ const calls=[];
+ const scope=new SftpStageStorage({enabled:true,policies,fixtureOnlySites:sites});
+ scope.prepare=async(subject,site,path,action)=>{calls.push({site,path,action});return action;};
+ scope.prepareDelete=async(subject,args)=>scope.prepare(subject,args.site,args.path,'delete');
+ scope.prepareText=async(subject,args)=>scope.prepare(subject,args.site,args.path,'replace');
+ const storage={prepareText:async()=>{throw new Error('ordinary write not enabled');}};
+ const invoke=handler({provider:{},policies:new Map(),storage,sftpStage:scope});
+ const actor={subject:'owner',scopes:new Set(['hosting:read','hosting:stage'])};
+ for(const site of sites){
+  const input={site,path:NATIVE_QA_FIXTURE,expected_sha256:sha(Buffer.from('HMP_QA_MISSING_BASELINE_V1')),text:'.qa{color:green}'};
+  assert.equal(await invoke('prepare_text_change',input,actor),'create');
+  assert.equal(await invoke('prepare_text_change',{...input,expected_sha256:sha(Buffer.from(input.text)),text:'.qa{color:blue}'},actor),'replace');
+  assert.equal(await invoke('prepare_text_change',{...input,expected_sha256:sha(Buffer.from('original')),text:'[[HMP QA DELETE V1]]'},actor),'delete');
+  await assert.rejects(invoke('prepare_text_change',{...input,path:'hmp-file-lifecycle/other.css'},actor),/ordinary write not enabled/);
+ }
+ assert.equal(calls.length,15);
+ assert.ok(calls.every(x=>x.path===NATIVE_QA_FIXTURE));
+});

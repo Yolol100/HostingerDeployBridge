@@ -31,7 +31,8 @@ function protectedKey(dir,slot){
 
 export function sftpConfig(env,{readProtectedKey=protectedKey}={}){
  const raw=env.HMP_SFTP_TEST_BINDINGS;
- if(raw===undefined||raw==='')return new Map();
+ const additional=env.HMP_SFTP_ADDITIONAL_STAGING_BINDINGS;
+ if(raw===undefined||raw===''){need(additional===undefined||additional==='','SFTP_PACKAGE_BINDINGS_REQUIRED');return new Map();}
  need(typeof raw==='string'&&raw.length<=16000,'INVALID_SFTP_CONFIGURATION');
  let rows;try{rows=JSON.parse(raw);}catch{throw new GateError('INVALID_SFTP_CONFIGURATION');}
  need(Array.isArray(rows)&&rows.length<=7,'INVALID_SFTP_CONFIGURATION');
@@ -76,6 +77,26 @@ export function sftpConfig(env,{readProtectedKey=protectedKey}={}){
   need(!fingerprints.has(id),'REUSED_SFTP_PRIVATE_KEY');
   fingerprints.add(id);orders.add(order);keys.add(key_slot);
   out.set(site,{site,parent,order,account,root,ip,pin,privateKey,files:new Set(files),publicDigest:public_probe_sha256,publicCss});
+ }
+ if(additional!==undefined&&additional!==''){
+  need(typeof additional==='string'&&additional.length<=64000,'INVALID_SFTP_ADDITIONAL_STAGING');
+  let extra;try{extra=JSON.parse(additional);}catch{throw new GateError('INVALID_SFTP_ADDITIONAL_STAGING');}
+  need(Array.isArray(extra)&&extra.length<=128,'INVALID_SFTP_ADDITIONAL_STAGING');
+  const packages=new Map([...out.values()].map(c=>[c.order,c]));
+  const occupied=new Set([...out.values()].map(c=>c.root));
+  const stages=new Set([...out.values()].filter(c=>c.site!==c.parent).map(c=>c.root));
+  for(const row of extra){
+   obj(row,['site','parent','order','root','files']);
+   const {site,parent,order,root,files}=row;
+   domain(site);domain(parent);const base=packages.get(order);
+   need(base&&site!==parent&&site.endsWith('.'+parent)&&!out.has(site),'INVALID_SFTP_ADDITIONAL_STAGING');
+   const parentRoot='/home/'+base.account+'/domains/'+parent+'/public_html';
+   need(providerRoot(root).startsWith(parentRoot+'/')&&!occupied.has(root)&&![...stages].some(r=>r.startsWith(root+'/')||root.startsWith(r+'/')),'INVALID_SFTP_ADDITIONAL_STAGING_ROOT');
+   need(Array.isArray(files)&&files.length>0&&files.length<=8&&new Set(files).size===files.length,'INVALID_SFTP_TEST_FILES');
+   for(const file of files)need(filePath(file)&&/\.(txt|md)$/i.test(file),'INVALID_SFTP_TEST_FILE');
+   occupied.add(root);stages.add(root);
+   out.set(site,{site,parent,order,account:base.account,root,ip:base.ip,pin:base.pin,privateKey:base.privateKey,files:new Set(files),publicCss:new Map()});
+  }
  }
  return out;
 }

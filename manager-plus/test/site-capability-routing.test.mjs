@@ -70,3 +70,13 @@ test('provider uses native CDN-only endpoint, rejects anomalous receipts and lea
  await assert.rejects(new ActiveReadProvider(opts).purgeCdn(t),{code:'READ_ONLY_PROVIDER'});
  assert.equal(count,2);
 });
+
+test('subdomain inventory classifies exact SFTP stage candidates without authorizing writes by name',async()=>{
+ const parentRow={...r,domain:parent,parent,root,relativeRoot:''};
+ const target2={...r,domain:'staging.example.test',root:root+'/staging',relativeRoot:'staging'};
+ const policies=new Map([[site,{site,parent,root:r.root}],[target2.domain,{site:target2.domain,parent,root:root+'/wrong'}]]);
+ const call=handler({provider:{resolve:async()=>parentRow,subdomains:async()=>[r,target2]},storage:{},policies:new Map(),
+   sftpStage:{target:()=>false,policies},sftp:{configured:x=>x===site}});
+ const a=await call('list_subdomains',{site:parent},read);
+ assert.deepEqual(a.subdomains.map(x=>[x.environment,x.exact_sftp_binding_configured]),[['configured_staging_candidate',true],['unclassified',false]]);
+});

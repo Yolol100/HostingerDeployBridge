@@ -192,3 +192,23 @@ fresh content. Verify the public response independently. To remove this tool,
 remove the allowlist and restart, preserving all other settings. The expected
 unsupported cases are WP Rocket (separate integration), inventory-only sites
 and subdomain or alias cache scopes, not silent fallback to a broader purge.
+
+### Multiple isolated staging sites on one existing SFTP package (0.3.21)
+
+Optionally add HMP_SFTP_ADDITIONAL_STAGING_BINDINGS as an array of records
+with site, parent, order, root and exact read-only text fixture files. Each
+record must identify a distinct child with a separate verified root on the
+same account as the existing package binding. The private key, hosting
+account, IP and pinned host identity are inherited from the enrolled order;
+they cannot be supplied or redirected by this record or by callers. This
+does not grant staging writes. The separate private lifecycle policy,
+scope, verified identity and exact file approval remain required. Remove
+the exact secondary entry to disable it; do not revoke the shared package
+key unless every enrolled site using that package should be disconnected.
+
+For the existing native ChatGPT QA plan tools, HMP_SFTP_NATIVE_FIXTURE_SITES
+may explicitly name already enrolled staging lifecycle sites. On these sites
+SFTP lifecycle is narrowed to hmp-file-lifecycle/probe.css; the isolated private
+directory, durable state, OAuth scope, plan-specific consent and all existing
+readback requirements still apply. The option defaults off and cannot add
+any production domain or implicitly enable a staging site.
