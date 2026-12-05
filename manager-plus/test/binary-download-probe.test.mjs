@@ -1,0 +1,109 @@
+import {request} from 'node:http';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import {createServer,handler,TOOLS} from '../src/server.mjs';
+import {createBinaryDownloadProbe,PROBE_NAME,PROBE_URI,widgetMeta} from '../src/binary-download-probe.mjs';
+import {BINARY_QA_SHA256} from '../src/sftp-stage-storage.mjs';
+import {sha} from '../src/security.mjs';
+
+async function fixture(t,{probe=true}={}){
+ let now=Date.now();
+ const local='http://127.0.0.1';
+ let port, url;
+ const tickets=createBinaryDownloadProbe({origin:'https://hmp.example.test',now:()=>now});
+ const active=probe?tickets:undefined;
+ const server=createServer({publicUrl:local,issuer:local,
+  authenticate:async bearer=>{
+   if(bearer!=='Bearer fixture-owner')throw Error('unauthorized');
+   return {subject:'owner',scopes:new Set(['hosting:read'])};
+  },
+  invoke:handler({policies:new Map(),binaryDownloadProbe:active}),
+  ...(probe?{binaryDownloadProbe:active,toolCatalog:TOOLS}:{}),acceptedHosts:['127.0.0.1'],modernProtocol:true
+ });
+ await new Promise((res,rej)=>{server.listen(0,'127.0.0.1',res);server.once('error',rej)});
+ t.after(()=>new Promise(r=>server.close(r)));
+ port=server.address().port;url=local+':'+port;
+ const send=(path,{method,headers,body})=>new Promise((resolve,reject)=>{
+  const q=request({hostname:'127.0.0.1',port,method,path,headers},r=>{
+   const chunks=[];r.on('data',x=>chunks.push(x));r.on('error',reject);
+   r.on('end',()=>{const b=Buffer.concat(chunks);resolve({status:r.statusCode,headers:{get:name=>r.headers[name]},json:async()=>JSON.parse(b),arrayBuffer:async()=>b});});
+  });q.on('error',reject);q.end(body);
+ });
+ const call=(method,params,authenticated=true)=>send('/mcp',{method:'POST',headers:{
+  host:'127.0.0.1',
+  'content-type':'application/json',accept:'application/json, text/event-stream',
+  ...(authenticated?{authorization:'Bearer fixture-owner'}:{})
+ },body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
+ const modern=()=>send('/mcp',{method:'POST',headers:{
+    host:'127.0.0.1','content-type':'application/json',accept:'application/json, text/event-stream',
+    authorization:'Bearer fixture-owner','mcp-protocol-version':'2026-07-28','mcp-method':'tools/call','mcp-name':PROBE_NAME
+ },body:JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/call',params:{
+  name:PROBE_NAME,arguments:{source:'self_test'},_meta:{'io.modelcontextprotocol/protocolVersion':'2026-07-28','io.modelcontextprotocol/clientCapabilities':{}}
+ }})});
+ const http=(href,method='GET')=>send(new URL(href).pathname,{method,headers:{host:'127.0.0.1'}});
+ const make=()=>call('tools/call',{name:PROBE_NAME,arguments:{source:'self_test'}}).then(r=>r.json());
+ return {call,http,make,modern,advance:n=>{now+=n}};
+}
+test('authenticated MCP fixture downloads exact bytes once; token lives only in widget metadata',async t=>{
+ const f=await fixture(t);
+ assert.equal((await f.call('tools/call',{name:PROBE_NAME,arguments:{source:'self_test'}},false)).status,401);
+ const {result:{structuredContent,content,_meta}}=await f.make();
+ assert.equal(structuredContent.sha256,BINARY_QA_SHA256);
+ assert.equal(structuredContent.website_changed,false);
+ const href=_meta.binaryProbe.href;
+ assert.ok(href.startsWith('https://hmp.example.test/_hmp/download-probe/'));
+ const secret=href.split('/').at(-1);
+ assert.ok(!JSON.stringify([structuredContent,content]).includes(secret));
+ assert.equal((await f.http(href,'HEAD')).status,404);
+ const result=await f.http(href);
+ assert.equal(result.status,200);
+ assert.equal(result.headers.get('cache-control'),'private, no-store');
+ assert.equal(result.headers.get('content-disposition'),'attachment; filename="hmp-proef.png"');
+ const contents=Buffer.from(await result.arrayBuffer());
+ assert.equal(contents.length,72);assert.equal(sha(contents),BINARY_QA_SHA256);
+ assert.equal((await f.http(href)).status,404);
+});
+test('expired tickets, disabled endpoint, unknown resource and unconfigured staging fail closed',async t=>{
+ const f=await fixture(t);
+ const {result:{_meta}}=await f.make();f.advance(120_000);
+ assert.equal((await f.http(_meta.binaryProbe.href)).status,404);
+ assert.equal((await f.call('resources/read',{uri:PROBE_URI},false)).status,401);
+ assert.equal((await (await f.call('resources/read',{uri:'ui://unknown/no.html'})).json()).error.code,-32602);
+ const z=await (await f.call('tools/call',{name:PROBE_NAME,arguments:{source:'staging_fixture'}})).json();
+ assert.equal(z.result.structuredContent.reason,'BINARY_PROBE_BYTES_UNVERIFIED');
+ const off=await fixture(t,{probe:false});
+ const catalog=await (await off.call('tools/list')).json();
+ assert.equal(catalog.result.tools.some(x=>x.name===PROBE_NAME),false);
+ assert.equal((await off.http(_meta.binaryProbe.href)).status,404);
+});
+test('widget opens only the generated same-origin path, only after user click',async t=>{
+ const f=await fixture(t);
+ const {result:{_meta}}=await f.make();
+ const v=await (await f.call('resources/read',{uri:PROBE_URI})).json();
+ const html=v.result.contents[0].text, code=html.match(/<script>([\s\S]+)<\/script>/)[1];
+ const forwarded=[], events={};let click;
+ const button={disabled:true,addEventListener:(_name,fn)=>{click=fn}},status={textContent:''};
+ const owner={toolResponseMetadata:{mcp_tool_result:{_meta}},openExternal:x=>forwarded.push(x)};
+ const c={document:{getElementById:n=>n==='download'?button:status},window:{openai:owner,addEventListener:(n,fn)=>{events[n]=fn}},URL};
+ vm.runInNewContext(code,c);
+ assert.equal(button.disabled,false);
+ assert.equal(forwarded.length,0);
+ click();
+ assert.equal(forwarded[0].href,_meta.binaryProbe.href);
+ assert.equal(forwarded[0].redirectUrl,false);
+ assert.equal(button.disabled,true);
+ owner.toolResponseMetadata={binaryProbe:{href:_meta.binaryProbe.href.replace('hmp.example.test','another.example.test'),expires_at:Date.now()+60000}};
+ events['openai:set_globals']();
+ assert.equal(button.disabled,true);
+ assert.equal(forwarded.length,1);
+});
+
+test('modern MCP reply keeps widget-only URL separate and preserves protocol metadata',async t=>{
+ const f=await fixture(t);
+ const {result}=await (await f.modern()).json();
+ assert.equal(result.resultType,'complete');
+ assert.equal(result._meta['io.modelcontextprotocol/serverInfo'].name,'hostinger-manager-plus');
+ assert.match(result._meta.binaryProbe.href,/^https:\/\/hmp\.example\.test\//);
+ assert.ok(!JSON.stringify([result.content,result.structuredContent]).includes(result._meta.binaryProbe.href));
+});

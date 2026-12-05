@@ -9,6 +9,8 @@ import {createBridgeVerifier} from './bridge-verifier.mjs';
 import {createOAuthIssuer,oauthConfig} from './oauth-issuer.mjs';
 import {createSftpReader,sftpConfig} from './sftp-read.mjs';
 import {SftpStageStorage,NATIVE_QA_FIXTURE} from './sftp-stage-storage.mjs';
+import {BINARY_QA_FIXTURE} from './sftp-stage-storage.mjs';
+import {createBinaryDownloadProbe,PROBE_NAME,PROBE_URI,PROBE_ORIGIN,widgetMeta} from './binary-download-probe.mjs';
 import {CANARY_APPROVAL,CANARY_SITE,CANARY_PLAN} from './sftp-write-canary.mjs';
 
 export const VERSION='0.3.25';
@@ -42,6 +44,7 @@ export const TOOLS=[
  tool('list_files','Browse website files','List provider file metadata for an explicit site-relative directory. This is not binary readback.',object({site,directory:rel,offset:{type:'integer',minimum:0}},['site','directory'])),
  tool('read_preview','Read provider text preview','Read up to 200 lines of a supported text file. Not a lossless backup.',object({site,path:rel})),
  tool('read_exact_text','Read exact authorized staging text','Read original UTF-8 bytes and SHA-256 from verified local staging or an independently approved SFTP test file. A public probe reports byte count and hash only; an explicitly pinned public theme stylesheet can return exact text.',object({site,path:rel})),
+ {...tool(PROBE_NAME,'Download sinthetisch proefbestand','Maak een eenmalige download voor alleen de vaste synthetische PNG. Geen klantbestanden of wijzigingen.',object({source:{type:'string',enum:['self_test','staging_fixture']}}),false,false,{ui:{resourceUri:PROBE_URI},'openai/outputTemplate':PROBE_URI}),annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:false,openWorldHint:false}},
  tool('inspect_attachment','Verify attached file reception','Download the selected ChatGPT attachment into bounded memory and report its byte count and SHA-256. For recognized ZIP bytes, count entries in the ZIP directory without reading file contents or extracting. Set inspect_zip to false to skip the ZIP directory check. No storage or website changes.',object({file,inspect_zip:{type:'boolean'}},['file']),false,false,{'openai/fileParams':['file']}),
  tool('prepare_attachment','Prepare attached file upload','Receive the selected ChatGPT file directly, create a durable private backup and exact-file plan. No website write. Existing-file replacement or explicitly allowed creation.',object({site,path:rel,operation:{type:'string',enum:['replace','create']},file}),true,false,{'openai/fileParams':['file']}),
  tool('prepare_sftp_stage_text','Prepare a staging file from text','Create or replace one isolated staging text or CSS fixture; no site writes until the exact plan is approved.',object({site,path:rel,operation:{type:'string',enum:['create','replace']},text:str,expected_sha256:str},['site','path','operation','text']),true),
@@ -55,8 +58,8 @@ export const TOOLS=[
  tool('clear_staging_cache','Clear verified staging cache','Apply only the cache operation configured for the explicitly confirmed staging site. Elementor-only scope regenerates generated CSS; it does not clear WP Rocket or the CDN.',object({site,confirm_site:site}),true,true),
  tool('clear_site_cdn','Purge one approved Hostinger CDN','After the user explicitly approves the exact domain, purge only its Hostinger CDN. Supports individually enabled primary sites. Does not clear WordPress plugin or origin caches.',object({site,confirm_site:site}),true,true)
 ];
-function result(data){return {content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data};}
-export function handler({provider,storage,policies,sftp,sftpStage,cdnTargets=new Map(),cdnProvider,wpCacheTargets=new Map()}){
+function result(data){const hidden=data?.[widgetMeta];return {content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data,...(hidden?{_meta:hidden}:{})};}
+export function handler({provider,storage,policies,sftp,sftpStage,cdnTargets=new Map(),cdnProvider,wpCacheTargets=new Map(),binaryDownloadProbe}){
  return async function call(name,args,actor){
   const desc=TOOLS.find(t=>t.name===name);need(desc,'UNKNOWN_TOOL');
   need(actor?.scopes?.has('hosting:read'),'INSUFFICIENT_SCOPE');if(!desc.annotations.readOnlyHint)need(actor.scopes.has('hosting:stage'),'INSUFFICIENT_SCOPE');
@@ -114,6 +117,7 @@ export function handler({provider,storage,policies,sftp,sftpStage,cdnTargets=new
    case 'read_preview':{obj(args,['site','path']);need(/\.(php|css|js|mjs|html|htm|json|txt|md)$/i.test(args.path),'TEXT_FILE_REQUIRED');const r=await provider.resolve(domain(args.site));return provider.preview(r,filePath(args.path));}
    case 'read_exact_text':{obj(args,['site','path']);if(selected===sftpStage)return sftpStage.readText(args.site,args.path);if(sftp?.configured(args.site))return sftp.read(args.site,args.path);return storage.readText(args.site,args.path);}
    case 'run_sftp_write_canary':obj(args,['site','approval_sha256']);need(sftp,'CANARY_APPROVAL_REQUIRED');return sftp.runCanary(args.site,args.approval_sha256);
+   case PROBE_NAME:{obj(args,['source']);need(binaryDownloadProbe,'BINARY_PROBE_NOT_ENABLED');return binaryDownloadProbe.issue(args.source);}
    case 'inspect_attachment':obj(args,['file'],['inspect_zip']);need(args.inspect_zip===undefined||typeof args.inspect_zip==='boolean','INVALID_ZIP_INSPECTION_OPTION');return storage.inspectAttachment(args.file,{inspectZip:args.inspect_zip});
    case 'prepare_attachment':return selected.prepareAttachment(actor.subject,args);
    case 'prepare_sftp_stage_text':{
@@ -191,7 +195,7 @@ const MAX_BODY=256*1024;
 const HEADERS={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
 function send(res,status,value=null,extra={}){const b=value===null?null:JSON.stringify(value);res.writeHead(status,{...HEADERS,...extra,...(b===null?{}:{'Content-Type':'application/json; charset=utf-8','Content-Length':Buffer.byteLength(b)})});res.end(b??undefined);}
 async function body(req){let total=0;const chunks=[];const advertised=req.headers['content-length'];need(advertised===undefined||/^\d+$/.test(advertised)&&Number(advertised)<=MAX_BODY,'BODY_TOO_LARGE');for await(const c of req){total+=c.length;need(total<=MAX_BODY,'BODY_TOO_LARGE');chunks.push(c);}const raw=Buffer.concat(chunks);try{return {message:JSON.parse(raw),raw};}catch{throw new GateError('INVALID_JSON');}}
-export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oauthHandler,allowedOrigins=['https://chatgpt.com'],acceptedHosts=[],toolCatalog=TOOLS,validateMessage,protectedMetadata=true,modernProtocol=false,diagnostic=()=>{}}){
+export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oauthHandler,allowedOrigins=['https://chatgpt.com'],acceptedHosts=[],toolCatalog=TOOLS.filter(t=>t.name!==PROBE_NAME),binaryDownloadProbe,validateMessage,protectedMetadata=true,modernProtocol=false,diagnostic=()=>{}}){
  const resource=new URL('/mcp',publicUrl).href,metadata=new URL('/.well-known/oauth-protected-resource/mcp',publicUrl).href;
  const host=new URL(publicUrl).host;const hosts=new Set([host,...acceptedHosts]);const origins=new Set([...allowedOrigins,new URL(publicUrl).origin]);let active=0,traceWindow=0,traceCount=0;
  const server=http.createServer({maxHeaderSize:32768,requestTimeout:30000,headersTimeout:10000},async(req,res)=>{
@@ -211,6 +215,7 @@ export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oa
    if((req.url==='/.well-known/oauth-protected-resource/mcp'||req.url==='/.well-known/oauth-protected-resource')&&req.method==='GET'){
     if(!ready)return send(res,503,{error:'SETUP_REQUIRED'});if(!protectedMetadata)return send(res,404,{error:'NOT_FOUND'});return send(res,200,{resource,authorization_servers:[issuer],scopes_supported:['hosting:read','hosting:stage'],bearer_methods_supported:['header'],resource_name:'Hostinger Manager Plus'});
    }
+   if(ready&&binaryDownloadProbe?.serve(req,res))return;
    if(req.url!=='/mcp'&&oauthHandler){await oauthHandler(req,res);return;}
    if(req.url!=='/mcp')return send(res,404,{error:'NOT_FOUND'});
    if(!ready)return send(res,503,{error:'SETUP_REQUIRED'});
@@ -223,7 +228,7 @@ export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oa
     const version=req.headers['mcp-protocol-version'];
     let msg;try{const b=await body(req);msg=b.message;if(validateMessage)await validateMessage(actor,b.raw,req);}catch(e){reason=e.code==='BODY_TOO_LARGE'?'BODY_TOO_LARGE':e.code==='INVALID_JSON'?'INVALID_JSON':'INVALID_REQUEST';return send(res,reason==='BODY_TOO_LARGE'?413:400,{error:reason});}
     if(!RECORD(msg)||msg.jsonrpc!=='2.0'||typeof msg.method!=='string'||(Object.hasOwn(msg,'id')&&typeof msg.id!=='string'&&!Number.isSafeInteger(msg.id))){reason='INVALID_RPC';return send(res,400,{jsonrpc:'2.0',id:null,error:{code:-32600,message:'Invalid Request'}});}
-    rpc=['initialize','server/discover','ping','tools/list','tools/call','notifications/initialized'].includes(msg.method)?msg.method:'other';
+    rpc=['initialize','server/discover','ping','tools/list','tools/call','resources/list','resources/read','notifications/initialized'].includes(msg.method)?msg.method:'other';
     const id=msg.id;
     const meta=RECORD(msg.params)?msg.params._meta:undefined;
     const bodyVersion=RECORD(meta)?meta[MCP_META+'protocolVersion']:undefined;
@@ -243,13 +248,20 @@ export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oa
      if(RECORD(msg.params)&&(Object.hasOwn(msg.params,'inputResponses')||Object.hasOwn(msg.params,'requestState')))return reject('INVALID_PARAMS',-32602,'Multi-round-trip continuations are not supported');
      if(msg.method==='tools/list'&&Object.hasOwn(msg.params,'cursor'))return reject('INVALID_CURSOR',-32602,'This catalog has no continuation pages');
     }else if(modernProtocol&&bodyVersion!==undefined){return reject('HEADER_MISMATCH',-32020,'Protocol header does not match request metadata');}
-    const reply=r=>send(res,200,{jsonrpc:'2.0',id,result:modern?{resultType:'complete',...r,_meta:{[MCP_META+'serverInfo']:SERVER_INFO}}:r});
+    const reply=r=>send(res,200,{jsonrpc:'2.0',id,result:modern?{resultType:'complete',...r,_meta:{...r._meta,[MCP_META+'serverInfo']:SERVER_INFO}}:r});
     const error=(code,message)=>send(res,modern&&code===-32601?404:200,{jsonrpc:'2.0',id:id??null,error:{code,message}});
     if(id===undefined){if(!modern&&msg.method.startsWith('notifications/'))return send(res,202);reason='REQUEST_ID_REQUIRED';return send(res,400,{error:'REQUEST_ID_REQUIRED'});}
+    const capability={tools:{listChanged:false},...(binaryDownloadProbe?{resources:{listChanged:false}}:{})};
     switch(msg.method){
-     case 'initialize':{if(modern)return error(-32601,'Method not found');const p=msg.params?.protocolVersion;return reply({protocolVersion:VERSIONS.includes(p)?p:VERSIONS.at(-1),capabilities:{tools:{listChanged:false}},serverInfo:SERVER_INFO,instructions:INSTRUCTIONS});}
-     case 'server/discover':if(!modern)return error(-32601,'Method not found');return reply({supportedVersions:supported,capabilities:{tools:{listChanged:false}},instructions:INSTRUCTIONS});
+     case 'initialize':{if(modern)return error(-32601,'Method not found');const p=msg.params?.protocolVersion;return reply({protocolVersion:VERSIONS.includes(p)?p:VERSIONS.at(-1),capabilities:capability,serverInfo:SERVER_INFO,instructions:INSTRUCTIONS});}
+     case 'server/discover':if(!modern)return error(-32601,'Method not found');return reply({supportedVersions:supported,capabilities:capability,instructions:INSTRUCTIONS});
      case 'ping':return reply({});
+     case 'resources/list':case 'resources/read':{
+      if(!binaryDownloadProbe||!actor.scopes?.has('hosting:read'))return error(-32601,'Method not found');
+      if(msg.method==='resources/list')return reply({resources:[{uri:PROBE_URI,name:'Hosting Manager Plus downloadproef',mimeType:binaryDownloadProbe.resource.mimeType}]});
+      if(msg.params?.uri!==PROBE_URI)return error(-32602,'Unknown resource');
+      return reply({contents:[binaryDownloadProbe.resource]});
+     }
      case 'tools/list':return reply({tools:toolCatalog});
      case 'tools/call':{
       try{const p=msg.params;need(p&&typeof p.name==='string','INVALID_TOOL_CALL');need(toolCatalog.some(t=>t.name===p.name),'UNKNOWN_OR_DISABLED_TOOL');const data=await invoke(p.name,p.arguments??{},actor);return reply(result(data));}
@@ -316,9 +328,14 @@ export function configure(env=process.env){
   wpCacheTargets.set(site,{parent,order:row.order,root:b.root,mode:row.mode});
  }
  const sftp=bindings.size?createSftpReader({bindings,provider:readProvider,canaryEnabled,wpCacheTargets}):undefined;
- const sftpStage=stageEnabled?new SftpStageStorage({transport:sftp,provider:readProvider,policies:sftpStagePolicies,stateDir:env.HMP_SFTP_LIFECYCLE_STATE_DIR,enabled:true,downloadHosts,fixtureOnlySites}):undefined;
+ const binaryProbeEnabled=env.HMP_BINARY_DOWNLOAD_PROBE==='true';
+ const binaryStage=env.HMP_BINARY_DOWNLOAD_STAGING_SITE;
+ if(binaryProbeEnabled)need(hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN,'BINARY_PROBE_OWNER_OR_ORIGIN_NOT_AUTHORIZED');
+ if(binaryStage!==undefined)need(binaryProbeEnabled&&binaryStage==='test.webactueel.nl'&&fixtureOnlySites.has(binaryStage),'BINARY_PROBE_STAGE_NOT_AUTHORIZED');
+ const sftpStage=stageEnabled?new SftpStageStorage({transport:sftp,provider:readProvider,policies:sftpStagePolicies,stateDir:env.HMP_SFTP_LIFECYCLE_STATE_DIR,enabled:true,downloadHosts,fixtureOnlySites,binaryFixtureSites:new Set(binaryStage?[binaryStage]:[])}):undefined;
+ const binaryDownloadProbe=binaryProbeEnabled?createBinaryDownloadProbe({origin:publicUrl,stagingRead:binaryStage?async()=>(await sftpStage.readBinaryFixture(binaryStage,BINARY_QA_FIXTURE)).data:undefined}):undefined;
  const storage=new ScopedStorage({provider,policies,stateDir:env.HMP_PRIVATE_STATE_DIR,enabled:env.HMP_ENABLE_LOCAL_WRITES==='true'&&env.HMP_DURABLE_STATE_CONFIRMED==='true',downloadHosts});
- return {publicUrl,issuer,...authentication,invoke:handler({provider:readProvider,storage,policies,sftp,sftpStage,cdnTargets,wpCacheTargets,cdnProvider:provider}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{toolCatalog:TOOLS.filter(t=>(canaryEnabled||t.name!=='run_sftp_write_canary')&&(stageEnabled||!t.name.startsWith('prepare_sftp_stage_'))&&(cdnTargets.size>0||t.name!=='clear_site_cdn'))})};
+ return {publicUrl,issuer,...authentication,binaryDownloadProbe,invoke:handler({provider:readProvider,storage,policies,sftp,sftpStage,cdnTargets,wpCacheTargets,cdnProvider:provider,binaryDownloadProbe}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{toolCatalog:TOOLS.filter(t=>(canaryEnabled||t.name!=='run_sftp_write_canary')&&(stageEnabled||!t.name.startsWith('prepare_sftp_stage_'))&&(cdnTargets.size>0||t.name!=='clear_site_cdn')&&(binaryProbeEnabled||t.name!==PROBE_NAME))})};
 }
 export function startServer(env=process.env){
  let options;try{options=configure(env);}catch{ // A partially configured service exposes no tools or provider access.

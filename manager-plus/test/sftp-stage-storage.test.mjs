@@ -135,7 +135,7 @@ test('one pinned synthetic binary fixture is binary-exact and cannot broaden rea
  assert.equal(result.receipt.sha256,sha(binary));
  assert.equal(result.receipt.website_changed,false);
  const {TOOLS}=await import('../src/server.mjs');
- assert.equal(TOOLS.some(tool=>/readBinaryFixture|download.*binary/i.test(tool.name)),false);
+ assert.equal(TOOLS.some(tool=>tool.name==='readBinaryFixture'),false);
  await assert.rejects(f.storage.readBinaryFixture(parent,BINARY_QA_FIXTURE),{code:'SFTP_BINARY_FIXTURE_NOT_ALLOWED'});
  await assert.rejects(f.storage.readBinaryFixture(site,'hmp-file-lifecycle/other.png'),{code:'SFTP_BINARY_FIXTURE_NOT_ALLOWED'});
  await assert.rejects(f.storage.prepare(who,site,BINARY_QA_FIXTURE,'replace',binary),{code:'SFTP_LIFECYCLE_PATH_OR_SIZE'});
