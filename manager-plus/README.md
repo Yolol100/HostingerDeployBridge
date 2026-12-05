@@ -41,3 +41,14 @@ bounded check supports ZIP files up to 8 MiB, at most 128 entries, and at most
 unsupported formats fail closed. The result is not a content integrity check
 for each ZIP entry, a security clearance, a restore plan, or permission to
 extract. No website or stored file is changed.
+
+### Internal binary download canary
+
+The internal SFTP read verifies only the pinned 72-byte synthetic PNG at
+`hmp-file-lifecycle/probe.png`, on a site opted into both fixture scopes.
+It requires an exact staging mapping and a verified SFTP identity, an owned
+private directory, stable file metadata and a predetermined SHA-256.
+No arbitrary binary paths, bytes in tool responses, write plans, public
+download links or UI actions are enabled. Nothing is enabled by default.
+The real SSH test verifies identical bytes and an unchanged file; it does
+not verify a live staging or ChatGPT browser download.

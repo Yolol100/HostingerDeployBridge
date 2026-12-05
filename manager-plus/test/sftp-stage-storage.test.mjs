@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {SftpStageStorage} from '../src/sftp-stage-storage.mjs';
+import {BINARY_QA_FIXTURE,BINARY_QA_SHA256,SftpStageStorage} from '../src/sftp-stage-storage.mjs';
 import {stagingPolicies} from '../src/core.mjs';
 import {sha} from '../src/security.mjs';
 
@@ -11,7 +11,8 @@ const site='test.example.com',parent='example.com',parentRoot='/home/u123/domain
 const root=parentRoot+'/test',dir=root+'/hmp-file-lifecycle',rel='hmp-file-lifecycle/probe.css',full=root+'/'+rel;
 const first=Buffer.from('.tps {color: green}\r\n'),second=Buffer.from('.tps {color: yellow}\n');
 const who='qa-owner-remote';
-async function fixture(t,{missingExtension=false,mode=0o700,initialDirectory=true,fixtureOnly=false,domain=site,main=parent}={}){
+const binary=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGNgsKm48+EXAAiBA3tZR6ijAAAAAElFTkSuQmCC','base64');
+async function fixture(t,{missingExtension=false,mode=0o700,initialDirectory=true,fixtureOnly=false,binaryFixture=false,domain=site,main=parent}={}){
  const stateDir=await fs.mkdtemp(path.join(os.tmpdir(),'sftp-stage-state-'));
  t.after(()=>fs.rm(stateDir,{recursive:true,force:true}));
  const files=new Map(),trace=[];
@@ -35,7 +36,7 @@ async function fixture(t,{missingExtension=false,mode=0o700,initialDirectory=tru
  };
  const provider={resolve:async name=>({domain:name,parent:main,order:44,account:'u123',root,parentRoot,relativeRoot:'test'})};
  const policies=stagingPolicies([{site:domain,parent:main,root,prefixes:['hmp-file-lifecycle'],allowCreate:true,allowCache:false}]);
- const storage=new SftpStageStorage({provider,policies,stateDir,enabled:true,fixtureOnlySites:new Set(fixtureOnly?[domain]:[]),transport:{withStagingSession:async(name,fn)=>{assert.equal(name,domain);return fn(ss,root);}},downloadHosts:['mock.example.test'],download:async()=>first});
+ const storage=new SftpStageStorage({provider,policies,stateDir,enabled:true,fixtureOnlySites:new Set(fixtureOnly?[domain]:[]),binaryFixtureSites:new Set(binaryFixture?[domain]:[]),transport:{withStagingSession:async(name,fn)=>{assert.equal(name,domain);return fn(ss,root);}},downloadHosts:['mock.example.test'],download:async()=>first});
  const args=plan=>({plan_id:plan.plan_id,approval_sha256:plan.approval_sha256,site:domain,path:rel});
  return {files,trace,storage,args,stateDir};
 }
@@ -124,6 +125,31 @@ test('delete refuses a changed baseline and rollback refuses recreated files',as
  assert.equal(f.files.get(full).b.toString(),second.toString());
 });
 
+test('one pinned synthetic binary fixture is binary-exact and cannot broaden read or write paths',async t=>{
+ const f=await fixture(t,{fixtureOnly:true,binaryFixture:true});
+ const file=root+'/'+BINARY_QA_FIXTURE;
+ await assert.rejects(f.storage.readBinaryFixture(site,BINARY_QA_FIXTURE),{code:'SFTP_BINARY_FIXTURE_MISSING'});
+ f.files.set(file,{b:binary,time:1});
+ const result=await f.storage.readBinaryFixture(site,BINARY_QA_FIXTURE);
+ assert.deepEqual(result.data,binary);
+ assert.equal(result.receipt.sha256,sha(binary));
+ assert.equal(result.receipt.website_changed,false);
+ const {TOOLS}=await import('../src/server.mjs');
+ assert.equal(TOOLS.some(tool=>/readBinaryFixture|download.*binary/i.test(tool.name)),false);
+ await assert.rejects(f.storage.readBinaryFixture(parent,BINARY_QA_FIXTURE),{code:'SFTP_BINARY_FIXTURE_NOT_ALLOWED'});
+ await assert.rejects(f.storage.readBinaryFixture(site,'hmp-file-lifecycle/other.png'),{code:'SFTP_BINARY_FIXTURE_NOT_ALLOWED'});
+ await assert.rejects(f.storage.prepare(who,site,BINARY_QA_FIXTURE,'replace',binary),{code:'SFTP_LIFECYCLE_PATH_OR_SIZE'});
+ await assert.rejects(f.storage.readText(site,BINARY_QA_FIXTURE),{code:'SFTP_LIFECYCLE_PATH_NOT_ALLOWED'});
+ const disabled=await fixture(t,{fixtureOnly:true});
+ await assert.rejects(disabled.storage.readBinaryFixture(site,BINARY_QA_FIXTURE),{code:'SFTP_BINARY_FIXTURE_NOT_ALLOWED'});
+ const changed=Buffer.from(binary);changed[25]^=1;
+ f.files.set(file,{b:changed,time:2});
+ await assert.rejects(f.storage.readBinaryFixture(site,BINARY_QA_FIXTURE),{code:'SFTP_BINARY_FIXTURE_BYTES_CHANGED'});
+ f.files.set(file,{b:Buffer.concat([binary,Buffer.of(0)]),time:3});
+ await assert.rejects(f.storage.readBinaryFixture(site,BINARY_QA_FIXTURE),{code:'SFTP_BINARY_FIXTURE_BYTES_CHANGED'});
+ assert.deepEqual(f.trace,[]);
+});
+
 test('durable lifecycle over real SSH and the OpenSSH SFTP subsystem',async t=>{
  const {constants}=await import('node:fs');
  const {spawn}=await import('node:child_process');
@@ -182,6 +208,15 @@ test('durable lifecycle over real SSH and the OpenSSH SFTP subsystem',async t=>{
   await restarted.rollback(who,args(d));
   assert.deepEqual(await fs.readFile(path.join(stage,rel)),first);
   assert.deepEqual(await fs.readdir(work),['probe.css']);
+  // The synthetic binary target is provisioned in the local test sandbox only.
+  const binaryPath=path.join(stage,BINARY_QA_FIXTURE);
+  await fs.writeFile(binaryPath,binary,{flag:'wx',mode:0o600});
+  const canary=new SftpStageStorage({...opts,fixtureOnlySites:new Set([site]),binaryFixtureSites:new Set([site])});
+  const read=await canary.readBinaryFixture(site,BINARY_QA_FIXTURE);
+  assert.deepEqual(read.data,binary);
+  assert.equal(read.receipt.sha256,BINARY_QA_SHA256);
+  assert.deepEqual(await fs.readFile(binaryPath),binary);
+
  }finally{
   for(const c of conns)c.end();
   for(const child of children)child.kill();
