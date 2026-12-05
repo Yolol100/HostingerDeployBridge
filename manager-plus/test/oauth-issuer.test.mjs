@@ -105,7 +105,7 @@ test('OAuth issuer exposes standards metadata, PKCE S256, RFC 9207 issuer bindin
  assert.equal((await request('http://127.0.0.1:'+server.address().port+'/.well-known/openid-configuration')).status,404);
 });
 
-test('OAuth authorization completes GitHub login, explicit consent, PKCE token exchange and refresh issuance',async t=>{
+async function exerciseOAuth(t,{offlineScope=true,remember=true,assertModern=true}={}){
  TestAdapter.store.clear();
  const upstream=[];
  const fetchFn=async(url,options)=>{
@@ -114,7 +114,8 @@ test('OAuth authorization completes GitHub login, explicit consent, PKCE token e
   if(String(url)==='https://api.github.com/user')return new Response(JSON.stringify({id:123456,login:'approved-user'}),{status:200,headers:{'content-type':'application/json'}});
   throw Error('Unexpected upstream URL');
  };
- const issuer=await createOAuthIssuer({env,publicUrl:ORIGIN,poolFactory:statefulPoolFactory,fetchFn,providerFactory:(c,options)=>new Provider(c.issuer,{...options,adapter:TestAdapter})});
+ const oauthTrace=[];
+ const issuer=await createOAuthIssuer({env,publicUrl:ORIGIN,poolFactory:statefulPoolFactory,fetchFn,diagnostic:message=>oauthTrace.push(message),providerFactory:(c,options)=>new Provider(c.issuer,{...options,adapter:TestAdapter})});
  t.after(()=>issuer.close());
  const httpTrace=[];
  const authenticate=createVerifier({issuer:ORIGIN,audience:ORIGIN+'/mcp',allowedSubjects:['123456'],jwksUrl:ORIGIN+'/jwks',fetchJwks:async()=>({keys:[issuer.config.publicJwk]})});
@@ -123,7 +124,7 @@ test('OAuth authorization completes GitHub login, explicit consent, PKCE token e
  const jar=new Map(),callback='https://chatgpt.com/connector_platform_oauth_redirect';
  const verifier='qwertyuiopasdfghjklzxcvbnmqwertyuiopasdfghjkl';
  const challenge=(await import('node:crypto')).createHash('sha256').update(verifier).digest('base64url');
- const auth=new URL(ORIGIN+'/authorize');for(const [k,v] of Object.entries({client_id:OAUTH_CLIENT_ID,redirect_uri:callback,response_type:'code',scope:'hosting:read hosting:stage offline_access',resource:ORIGIN+'/mcp',state:'chatgpt-state-fixture',code_challenge:challenge,code_challenge_method:'S256',prompt:'consent'}))auth.searchParams.set(k,v);
+ const auth=new URL(ORIGIN+'/authorize');for(const [k,v] of Object.entries({client_id:OAUTH_CLIENT_ID,redirect_uri:callback,response_type:'code',scope:'hosting:read hosting:stage'+(offlineScope?' offline_access':''),resource:ORIGIN+'/mcp',state:'chatgpt-state-fixture',code_challenge:challenge,code_challenge_method:'S256',prompt:'consent'}))auth.searchParams.set(k,v);
  let response=await getRequest(`http://127.0.0.1:${server.address().port}${auth.pathname}${auth.search}`);updateCookies(jar,response.headers['set-cookie']);
  assert.equal(response.status,303);assert.match(new URL(response.headers.location,ORIGIN).pathname,/^\/oauth\/interaction\//);
  const interactionCookie=[...jar.values()].find(c=>c.name===issuer.provider.cookieName('interaction'));assert.ok(interactionCookie);
@@ -143,7 +144,7 @@ test('OAuth authorization completes GitHub login, explicit consent, PKCE token e
  assert.equal(response.headers['referrer-policy'],'same-origin');
  const browserOrigin=response.headers['referrer-policy']==='no-referrer'?'null':ORIGIN;
  const csrf=response.body.match(/name="csrf" value="([A-Za-z0-9_-]+)"/)?.[1];assert.ok(csrf);
- const form=new URLSearchParams({csrf,decision:'approve'}).toString();
+ const form=new URLSearchParams({csrf,decision:remember&&!offlineScope?'approve_persistent':'approve'}).toString();
  const formUrl=`http://127.0.0.1:${server.address().port}/oauth/interaction/${consentUid}`;
  const formHeaders={Cookie:jar,'Content-Type':'application/x-www-form-urlencoded'};
  for(const origin of ['null','https://untrusted.example','https://chatgpt.com']){
@@ -156,7 +157,8 @@ test('OAuth authorization completes GitHub login, explicit consent, PKCE token e
  const nextUrl=localPath(response.headers.location,port);response=await getRequest(nextUrl,{Cookie:jar});updateCookies(jar,response.headers['set-cookie']);assert.equal(response.status,303,response.body);
  const callbackUrl=new URL(response.headers.location);assert.equal(callbackUrl.origin,'https://chatgpt.com');assert.equal(callbackUrl.searchParams.get('state'),'chatgpt-state-fixture');assert.equal(callbackUrl.searchParams.get('iss'),ORIGIN);const code=callbackUrl.searchParams.get('code');assert.ok(code);
  const tokenBody=new URLSearchParams({grant_type:'authorization_code',code,redirect_uri:callback,client_id:OAUTH_CLIENT_ID,code_verifier:verifier,resource:ORIGIN+'/mcp'}).toString();
- response=await postRequest(`http://127.0.0.1:${server.address().port}/token`,{'Content-Type':'application/x-www-form-urlencoded',Accept:'application/json'},tokenBody);assert.equal(response.status,200,response.body);const token=JSON.parse(response.body);assert.equal(token.token_type,'Bearer');assert.ok(token.refresh_token);assert.ok(token.access_token);
+ response=await postRequest(`http://127.0.0.1:${server.address().port}/token`,{'Content-Type':'application/x-www-form-urlencoded',Accept:'application/json'},tokenBody);assert.equal(response.status,200,response.body);const token=JSON.parse(response.body);assert.equal(token.token_type,'Bearer');assert.equal(Boolean(token.refresh_token),remember);assert.ok(token.access_token);
+ assert.deepEqual(oauthTrace.filter(x=>x.startsWith('HMP_OAUTH_GRANT')),['HMP_OAUTH_GRANT type=authorization_code refresh_issued='+(remember?'yes':'no')]);
  const claims=JSON.parse(Buffer.from(token.access_token.split('.')[1],'base64url').toString('utf8'));assert.equal(claims.iss,ORIGIN);assert.equal(claims.aud,ORIGIN+'/mcp');assert.equal(claims.sub,'123456');assert.ok(claims.scope.includes('hosting:read'));assert.ok(claims.scope.includes('hosting:stage'));
  const mcpUrl='http://127.0.0.1:'+port+'/mcp';
  const mcp=async(access,method,id=1,params={})=>postRequest(mcpUrl,{'Content-Type':'application/json',Accept:'application/json, text/event-stream',Authorization:'Bearer '+access,'MCP-Protocol-Version':'2025-11-25'},JSON.stringify({jsonrpc:'2.0',id,method,params}));
@@ -168,16 +170,31 @@ test('OAuth authorization completes GitHub login, explicit consent, PKCE token e
   assert.equal((await mcp(access,'tools/call',3,{name:'list_websites',arguments:{}})).status,200);
  }
  assert.equal((await mcp('invalid-fixture-token','tools/list')).status,401);
+ if(!remember)return;
+ if(!offlineScope){for(const key of TestAdapter.store.keys()){if(key.startsWith('Session:'))TestAdapter.store.delete(key);}}
  const refreshBody=new URLSearchParams({grant_type:'refresh_token',refresh_token:token.refresh_token,client_id:OAUTH_CLIENT_ID,resource:ORIGIN+'/mcp'}).toString();
  const refreshed=await postRequest('http://127.0.0.1:'+port+'/token',{'Content-Type':'application/x-www-form-urlencoded',Accept:'application/json'},refreshBody);
  assert.equal(refreshed.status,200,'standard refresh rejected');const rt=JSON.parse(refreshed.body);
  assert.ok(rt.access_token);assert.equal((await mcp(rt.access_token,'tools/list',4)).status,200,'refreshed token rejected at tools/list');
+ assert.notEqual(rt.refresh_token,token.refresh_token);assert.ok(rt.refresh_token);
+ assert.ok(oauthTrace.includes('HMP_OAUTH_GRANT type=refresh_token refresh_issued=yes'));
+ assert.ok(!oauthTrace.some(line=>line.includes(rt.access_token)||line.includes(rt.refresh_token)));
+ const newClaims=JSON.parse(Buffer.from(rt.access_token.split('.')[1],'base64url').toString('utf8'));
+ assert.equal(newClaims.scope,claims.scope);assert.equal(newClaims.aud,claims.aud);
+ if(!assertModern){
+  const rotated=new URLSearchParams({grant_type:'refresh_token',refresh_token:rt.refresh_token,client_id:OAUTH_CLIENT_ID,resource:ORIGIN+'/mcp'}).toString();
+  const replay=await postRequest('http://127.0.0.1:'+port+'/token',{'Content-Type':'application/x-www-form-urlencoded'},refreshBody);
+  assert.equal(replay.status,400);assert.equal(JSON.parse(replay.body).error,'invalid_grant');
+  const following=await postRequest('http://127.0.0.1:'+port+'/token',{'Content-Type':'application/x-www-form-urlencoded'},rotated);
+  assert.equal(following.status,400,'rotated family survived replay revocation');
+  return;
+ }
  // The current stateless MCP protocol must work with actual issued tokens.
  const modernMeta={'io.modelcontextprotocol/protocolVersion':'2026-07-28','io.modelcontextprotocol/clientInfo':{name:'fixture',version:'1.0'},'io.modelcontextprotocol/clientCapabilities':{}};
  const modern=async(method,params={},headers={},access=rt.access_token,id=77)=>postRequest(mcpUrl,{'Content-Type':'application/json',Accept:'application/json, text/event-stream',Authorization:'Bearer '+access,'MCP-Protocol-Version':'2026-07-28','Mcp-Method':method,...(method==='tools/call'?{'Mcp-Name':params.name}:{}),...headers},JSON.stringify({jsonrpc:'2.0',id,method,params:{_meta:modernMeta,...params}}));
  const discovery=await modern('server/discover');
  assert.equal(discovery.status,200,discovery.body);const discovered=JSON.parse(discovery.body);
- assert.equal(discovered.id,77);assert.equal(discovered.result.resultType,'complete');assert.ok(discovered.result.supportedVersions.includes('2026-07-28'));assert.ok(discovered.result.capabilities.tools);assert.equal(discovered.result._meta['io.modelcontextprotocol/serverInfo'].version,'0.3.9');
+ assert.equal(discovered.id,77);assert.equal(discovered.result.resultType,'complete');assert.ok(discovered.result.supportedVersions.includes('2026-07-28'));assert.ok(discovered.result.capabilities.tools);assert.equal(discovered.result._meta['io.modelcontextprotocol/serverInfo'].version,'0.3.10');
  const modernList=await modern('tools/list');assert.equal(modernList.status,200,modernList.body);const listed=JSON.parse(modernList.body).result;
  assert.equal(listed.resultType,'complete');assert.ok(listed.tools.some(t=>t.name==='list_websites'));assert.deepEqual(listed.tools,JSON.parse((await mcp(rt.access_token,'tools/list')).body).result.tools);
  const call=await modern('tools/call',{name:'list_websites',arguments:{}});assert.equal(call.status,200,call.body);assert.equal(JSON.parse(call.body).result.resultType,'complete');assert.equal(JSON.parse(call.body).result.structuredContent.subject_verified,true);
@@ -197,7 +214,11 @@ test('OAuth authorization completes GitHub login, explicit consent, PKCE token e
  assert.ok(httpTrace.some(l=>l==='HMP_HTTP route=mcp status=401 rpc=none auth=rejected reason=INVALID_TOKEN'));
  assert.doesNotMatch(httpTrace.join(' '),/synthetic-github-token|invalid-fixture-token|chatgpt-state-fixture/);
  assert.deepEqual(upstream.map(x=>x.url),['https://github.com/login/oauth/access_token','https://api.github.com/user']);
-});
+}
+
+test('OAuth authorization completes GitHub login, explicit consent, PKCE token exchange and refresh issuance',t=>exerciseOAuth(t));
+test('ChatGPT normal scopes refresh only following explicit persistent consent, without browser session',t=>exerciseOAuth(t,{offlineScope:false,remember:true,assertModern:false}));
+test('ChatGPT normal scopes and single-session consent do not issue a refresh token',t=>exerciseOAuth(t,{offlineScope:false,remember:false,assertModern:false}));
 
 test('OAuth failure diagnostics log only static phase and category without request data or raw exceptions',async t=>{
  TestAdapter.store.clear();
