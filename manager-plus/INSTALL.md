@@ -69,3 +69,34 @@ npm test
 ```
 
 Tests gebruiken synthetische accounts, tokens en gegevens. Live OAuth, Hostinger API-toegang, duurzame bestandsopslag en de daadwerkelijke ChatGPT-pluginverbinding moeten daarnaast op Red afzonderlijk worden gecontroleerd.
+
+### Optional exact SFTP reads on staging (off by default)
+
+Only enable in owner-authenticated Hostinger OAuth mode. The live provider must
+independently corroborate the exact site, parent, order, account, and root.
+SFTP never accepts caller-supplied connection settings, does not run shell
+commands, and cannot write. Existing writes continue to require the separate
+verified local-storage workflow and never fall back to SFTP.
+
+Set `HMP_SFTP_TEST_BINDINGS` to a JSON array with one record per enrolled
+hosting order: `site`, `parent`, numeric `order`, `account`, absolute
+provider `root`, plan's public IPv4 `ip`, independently confirmed Ed25519
+`fingerprint` in Hostinger's SHA256 format, numeric `key_slot` (1–7), and
+`files` (explicit .txt or .md fixture paths). The paired
+`HMP_SFTP_KEY_<slot>_BASE64` is the base64-encoded OpenSSH private key; supply
+it only through the app-server's protected secret configuration. Alternatively,
+set `HMP_SFTP_PRIVATE_DIR` to the app service account's own `/home/u…/.ssh`
+(mode 0700) and place the private OpenSSH key there as
+`hmp-staging-sftp-<slot>` (mode 0600). Do not set both sources. Register only
+the matching public key on the intended hosting plan. Use a distinct,
+revocable key per plan. A standard Cloud plan key may permit shell access at
+the provider even though this app only requests SFTP; the app's path policy
+is not isolation for a stolen key. Do not enroll a plan without approval for
+that scope. Never store keys or private account settings in Git or logs.
+
+Start with one known test subdomain and an existing nonsensitive text file.
+Confirm `read_exact_text` returns `source: sftp_exact_read_only` and matches an
+independent SHA-256. For rollback remove the public key in hPanel, remove the
+slot from the configuration and remove its secret; verify fallback reads and
+OAuth still work. Do not use the Hostinger API operation that replaces all
+environment values to add a single secret.
