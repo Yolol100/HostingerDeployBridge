@@ -74,6 +74,14 @@ export async function createOAuthIssuer({env=process.env,publicUrl,providerFacto
  const config=oauthConfig(env,publicUrl);
  const pool=poolFactory(env);await initializeOAuthStorage(pool);
  const Adapter=model=>new MysqlOAuthAdapter(pool,model);
+ const hasRenewalConsent=(ctx,source)=>{
+  const grant=ctx.oidc.entities.Grant;
+  return source.resourceIndicators.has(config.resource)
+   && source.scopes.has('hosting:read')
+   && grant?.clientId===CLIENT_ID && grant.accountId===source.accountId
+   && config.allowedGithubIds.has(source.accountId)
+   && grant.getOIDCScopeFiltered(['offline_access'])==='offline_access';
+ };
  const options={
   adapter:Adapter,
   jwks:{keys:[config.signing]},
@@ -98,11 +106,19 @@ export async function createOAuthIssuer({env=process.env,publicUrl,providerFacto
     return {scope:'hosting:read hosting:stage',audience:config.resource,accessTokenTTL:3600,accessTokenFormat:'jwt',jwt:{sign:{alg:'RS256'}}};
    }},
   },
-  issueRefreshToken:async(_ctx,client,source)=>client.grantTypeAllowed('refresh_token')&&source.scopes.has('offline_access')&&source.resourceIndicators.has(config.resource),
+  expiresWithSession:async(ctx,source)=>!hasRenewalConsent(ctx,source),
+  issueRefreshToken:async(ctx,client,source)=>client.clientId===CLIENT_ID&&client.grantTypeAllowed('refresh_token')&&hasRenewalConsent(ctx,source),
+  rotateRefreshToken:true,
   routes:{authorization:'/authorize',token:'/token',jwks:'/jwks',registration:'/register',revocation:'/revoke'},
  };
  const provider=providerFactory?providerFactory(config,options):new Provider(config.issuer,options);
  provider.proxy=true;
+ provider.on('grant.success',ctx=>{
+  const type=ctx.oidc.params.grant_type;
+  if(type!=='authorization_code'&&type!=='refresh_token')return;
+  const issued=typeof ctx.body?.refresh_token==='string';
+  try{diagnostic('HMP_OAUTH_GRANT type='+type+' refresh_issued='+(issued?'yes':'no'));}catch{}
+ });
  const oidcCallback=provider.callback();
  async function finishLogin(req,res,uid,accountId,mark){
   mark('github_finish_session');
@@ -155,7 +171,10 @@ export async function createOAuthIssuer({env=process.env,publicUrl,providerFacto
    const csrf=b64url(randomBytes(32));await pool.execute('INSERT INTO hmp_oauth_interaction_csrf(interaction_uid,token_hash,expires_at) VALUES(?,?,?) ON DUPLICATE KEY UPDATE token_hash=VALUES(token_hash),expires_at=VALUES(expires_at)',[uid,hash(csrf),now()+600]);
    const labels={ 'hosting:read':'Websites en hostinginformatie lezen','hosting:stage':'Voorbereiden van goedgekeurde staging-bestandswijzigingen','offline_access':'Toegang behouden met vernieuwde tokens' };
    const list=requested.map(s=>`<li>${escapeHtml(labels[s])}</li>`).join('');
-   return html(res,200,'Toegang voor ChatGPT toestaan',`<p>ChatGPT vraagt toestemming voor:</p><ul>${list}</ul><p class="muted">Bestandswijzigingen blijven per actie afgeschermd en vereisen expliciete goedkeuring.</p><form method="post"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><button class="button" name="decision" value="approve">Toestaan</button><button class="button secondary" name="decision" value="deny">Weigeren</button></form>`,'same-origin');
+   const consentButtons=requested.includes('offline_access')
+    ? '<button class="button" name="decision" value="approve">Toestaan en verbonden blijven</button>'
+    : '<button class="button" name="decision" value="approve_persistent">Toestaan en verbonden blijven</button><button class="button secondary" name="decision" value="approve">Alleen deze sessie toestaan</button>';
+   return html(res,200,'Toegang voor ChatGPT toestaan',`<p>ChatGPT vraagt toestemming voor:</p><ul>${list}</ul><p>Met ‘verbonden blijven’ kan ChatGPT toegang automatisch vernieuwen, zonder extra rechten op je hosting. Je kunt de koppeling intrekken.</p><p class="muted">Bestandswijzigingen blijven per actie afgeschermd en vereisen expliciete goedkeuring.</p><form method="post"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}">${consentButtons}<button class="button secondary" name="decision" value="deny">Weigeren</button></form>`,'same-origin');
   }
   if(req.method!=='POST')return respondError(res,405,'METHOD_NOT_ALLOWED');
   const origin=req.headers.origin;if(origin&&origin!==config.issuer)return respondError(res,403,'INVALID_ORIGIN');
@@ -168,10 +187,11 @@ export async function createOAuthIssuer({env=process.env,publicUrl,providerFacto
   if(!saved||Number(saved.expires_at)<=now()||csrf.length>100||!timingSafeEqual(Buffer.from(hash(csrf)),Buffer.from(saved.token_hash)))return respondError(res,403,'INVALID_CSRF');
   mark('consent_finish');
   if(decision==='deny')return provider.interactionFinished(req,res,{error:'access_denied',error_description:'De gebruiker heeft toegang geweigerd.'},{mergeWithLastSubmission:true});
-  if(decision!=='approve'||details.prompt?.name!=='consent')return respondError(res,400,'INVALID_DECISION');
+  if(!['approve','approve_persistent'].includes(decision)||details.prompt?.name!=='consent')return respondError(res,400,'INVALID_DECISION');
   mark('consent_grant');
   const grant=new provider.Grant({accountId:details.session.accountId,clientId:details.params.client_id});
   if(requested.length)grant.addOIDCScope(requested.join(' '));
+  if(decision==='approve_persistent')grant.addOIDCScope('offline_access');
   const resourceScopes=requested.filter(s=>s.startsWith('hosting:')).join(' ');if(resourceScopes)grant.addResourceScope(config.resource,resourceScopes);
   const grantId=await grant.save();
   mark('consent_finish');
