@@ -40,6 +40,7 @@ function tool(name,title,description,inputSchema,write=false,destructive=false,e
   const securitySchemes=[{type:'oauth2',scopes:write?['hosting:read','hosting:stage']:['hosting:read']}];
   return {name,title,description,inputSchema,securitySchemes,annotations:{readOnlyHint:!write,destructiveHint:destructive,idempotentHint:!write,openWorldHint:true},_meta:{securitySchemes,...extra}};
 }
+export const ZIP_CANARY_TOOL='extract_synthetic_zip';
 export const TOOLS=[
  tool('list_websites','Find authorized websites','Search the live Hostinger inventory within explicitly approved hosting orders. Returns up to 250 sites per page, including inventory-only platforms without file access. Use next_offset to continue; use list_subdomains for staging.',object({query:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:250}},[])),
  tool('list_subdomains','Find staging subdomains','List subdomains with independent provider root mappings for an exact parent website.',object({site})),
@@ -49,6 +50,7 @@ export const TOOLS=[
  tool('read_exact_text','Read exact authorized staging text','Read original UTF-8 bytes and SHA-256 from verified local staging or an independently approved SFTP test file. A public probe reports byte count and hash only; an explicitly pinned public theme stylesheet can return exact text.',object({site,path:rel})),
  {...tool(PROBE_NAME,'Download sinthetisch proefbestand','Maak een eenmalige download voor alleen de vaste synthetische PNG. Geen klantbestanden of wijzigingen.',object({source:{type:'string',enum:['self_test','staging_fixture']}}),false,false,cardMeta(PROBE_URI)),annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:false,openWorldHint:false}},
  tool('inspect_attachment','Verify attached file reception','Download the selected ChatGPT attachment into bounded memory and report its byte count and SHA-256. For recognized ZIP bytes, count entries in the ZIP directory without reading file contents or extracting. Set inspect_zip to false to skip the ZIP directory check. No storage or website changes.',object({file,inspect_zip:{type:'boolean'}},['file']),false,false,{'openai/fileParams':['file']}),
+ tool(ZIP_CANARY_TOOL,'Extract one fixed synthetic ZIP','Only unpack the reviewed one-entry ZIP in memory and return SHA-256 for the fixed content. Do not write files or contact any website.',object({file}),false,false,{'openai/fileParams':['file']}),
  tool('prepare_attachment','Prepare attached file upload','Receive the selected ChatGPT file directly, create a durable private backup and exact-file plan. No website write. Existing-file replacement or explicitly allowed creation.',object({site,path:rel,operation:{type:'string',enum:['replace','create']},file}),true,false,{'openai/fileParams':['file']}),
  tool('prepare_sftp_stage_text','Prepare a staging file from text','Create or replace one isolated staging text or CSS fixture; no site writes until the exact plan is approved.',object({site,path:rel,operation:{type:'string',enum:['create','replace']},text:str,expected_sha256:str},['site','path','operation','text']),true),
  tool('prepare_sftp_stage_delete','Prepare deletion of one staging file','Privately back up the exact file and prepare a deletion plan; no site writes until exact approval.',object({site,path:rel,expected_sha256:str}),true),
@@ -69,7 +71,7 @@ export function staticCardTool(toolDescriptor){
   _meta:{...toolDescriptor._meta,...cardMeta(STATIC_PROBE_URI)}};
 }
 
-export function handler({provider,storage,policies,sftp,sftpStage,cdnTargets=new Map(),cdnProvider,wpCacheTargets=new Map(),binaryDownloadProbe}){
+export function handler({provider,storage,policies,sftp,sftpStage,cdnTargets=new Map(),cdnProvider,wpCacheTargets=new Map(),binaryDownloadProbe,zipCanaryEnabled=false}){
  return async function call(name,args,actor){
   const desc=TOOLS.find(t=>t.name===name);need(desc,'UNKNOWN_TOOL');
   need(actor?.scopes?.has('hosting:read'),'INSUFFICIENT_SCOPE');if(!desc.annotations.readOnlyHint)need(actor.scopes.has('hosting:stage'),'INSUFFICIENT_SCOPE');
@@ -130,6 +132,7 @@ export function handler({provider,storage,policies,sftp,sftpStage,cdnTargets=new
    case 'run_sftp_move_canary':obj(args,['site','approval_sha256']);need(sftp&&args.site===CANARY_SITE&&args.approval_sha256===MOVE_APPROVAL,'MOVE_CANARY_APPROVAL_REQUIRED');return sftp.runMoveCanary(args.site,args.approval_sha256);
    case PROBE_NAME:{obj(args,['source']);need(binaryDownloadProbe,'BINARY_PROBE_NOT_ENABLED');return binaryDownloadProbe.issue(args.source);}
    case 'inspect_attachment':obj(args,['file'],['inspect_zip']);need(args.inspect_zip===undefined||typeof args.inspect_zip==='boolean','INVALID_ZIP_INSPECTION_OPTION');return storage.inspectAttachment(args.file,{inspectZip:args.inspect_zip});
+   case ZIP_CANARY_TOOL:obj(args,['file']);need(zipCanaryEnabled,'ZIP_CANARY_NOT_ENABLED');return storage.extractAttachedZipCanary(args.file);
    case 'prepare_attachment':return selected.prepareAttachment(actor.subject,args);
    case 'prepare_sftp_stage_text':{
     obj(args,['site','path','operation','text'],['expected_sha256']);
@@ -206,7 +209,7 @@ const MAX_BODY=256*1024;
 const HEADERS={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
 function send(res,status,value=null,extra={}){const b=value===null?null:JSON.stringify(value);res.writeHead(status,{...HEADERS,...extra,...(b===null?{}:{'Content-Type':'application/json; charset=utf-8','Content-Length':Buffer.byteLength(b)})});res.end(b??undefined);}
 async function body(req){let total=0;const chunks=[];const advertised=req.headers['content-length'];need(advertised===undefined||/^\d+$/.test(advertised)&&Number(advertised)<=MAX_BODY,'BODY_TOO_LARGE');for await(const c of req){total+=c.length;need(total<=MAX_BODY,'BODY_TOO_LARGE');chunks.push(c);}const raw=Buffer.concat(chunks);try{return {message:JSON.parse(raw),raw};}catch{throw new GateError('INVALID_JSON');}}
-export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oauthHandler,allowedOrigins=['https://chatgpt.com'],acceptedHosts=[],toolCatalog=TOOLS.filter(t=>t.name!==PROBE_NAME&&t.name!=='run_sftp_move_canary'),binaryDownloadProbe,validateMessage,protectedMetadata=true,modernProtocol=false,diagnostic=()=>{}}){
+export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oauthHandler,allowedOrigins=['https://chatgpt.com'],acceptedHosts=[],toolCatalog=TOOLS.filter(t=>t.name!==PROBE_NAME&&t.name!==ZIP_CANARY_TOOL&&t.name!=='run_sftp_move_canary'),binaryDownloadProbe,validateMessage,protectedMetadata=true,modernProtocol=false,diagnostic=()=>{}}){
  const resource=new URL('/mcp',publicUrl).href,metadata=new URL('/.well-known/oauth-protected-resource/mcp',publicUrl).href;
  const host=new URL(publicUrl).host;const hosts=new Set([host,...acceptedHosts]);const origins=new Set([...allowedOrigins,new URL(publicUrl).origin]);let active=0,traceWindow=0,traceCount=0;
  const server=http.createServer({maxHeaderSize:32768,requestTimeout:30000,headersTimeout:10000},async(req,res)=>{
@@ -346,6 +349,8 @@ export function configure(env=process.env){
   wpCacheTargets.set(site,{parent,order:row.order,root:b.root,mode:row.mode});
  }
  const sftp=bindings.size?createSftpReader({bindings,provider:readProvider,canaryEnabled,moveCanaryEnabled,wpCacheTargets}):undefined;
+ const zipCanaryEnabled=env.HMP_ZIP_EXTRACTION_CANARY==='true';
+ if(zipCanaryEnabled)need(hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&downloadHosts.length>0,'ZIP_CANARY_NOT_AUTHORIZED');
  const binaryProbeEnabled=env.HMP_BINARY_DOWNLOAD_PROBE==='true';
  const staticCardEnabled=env.HMP_BINARY_DOWNLOAD_PROBE==='static-ui-only';
  const binaryStage=env.HMP_BINARY_DOWNLOAD_STAGING_SITE;
@@ -354,7 +359,7 @@ export function configure(env=process.env){
  const sftpStage=stageEnabled?new SftpStageStorage({transport:sftp,provider:readProvider,policies:sftpStagePolicies,stateDir:env.HMP_SFTP_LIFECYCLE_STATE_DIR,enabled:true,downloadHosts,fixtureOnlySites,binaryFixtureSites:new Set(binaryStage?[binaryStage]:[])}):undefined;
  const binaryDownloadProbe=staticCardEnabled?createStaticCardProbe():binaryProbeEnabled?createBinaryDownloadProbe({origin:publicUrl,stagingRead:binaryStage?async()=>(await sftpStage.readBinaryFixture(binaryStage,BINARY_QA_FIXTURE)).data:undefined}):undefined;
  const storage=new ScopedStorage({provider,policies,stateDir:env.HMP_PRIVATE_STATE_DIR,enabled:env.HMP_ENABLE_LOCAL_WRITES==='true'&&env.HMP_DURABLE_STATE_CONFIRMED==='true',downloadHosts});
- return {publicUrl,issuer,...authentication,binaryDownloadProbe,invoke:handler({provider:readProvider,storage,policies,sftp,sftpStage,cdnTargets,wpCacheTargets,cdnProvider:provider,binaryDownloadProbe}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{toolCatalog:TOOLS.filter(t=>(canaryEnabled||t.name!=='run_sftp_write_canary')&&(moveCanaryEnabled||t.name!=='run_sftp_move_canary')&&(stageEnabled||!t.name.startsWith('prepare_sftp_stage_'))&&(cdnTargets.size>0||t.name!=='clear_site_cdn')&&(binaryProbeEnabled||staticCardEnabled||t.name!==PROBE_NAME)).map(t=>staticCardEnabled&&t.name===PROBE_NAME?staticCardTool(t):t)})};
+ return {publicUrl,issuer,...authentication,binaryDownloadProbe,invoke:handler({provider:readProvider,storage,policies,sftp,sftpStage,cdnTargets,wpCacheTargets,cdnProvider:provider,binaryDownloadProbe,zipCanaryEnabled}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{toolCatalog:TOOLS.filter(t=>(canaryEnabled||t.name!=='run_sftp_write_canary')&&(moveCanaryEnabled||t.name!=='run_sftp_move_canary')&&(stageEnabled||!t.name.startsWith('prepare_sftp_stage_'))&&(cdnTargets.size>0||t.name!=='clear_site_cdn')&&(binaryProbeEnabled||staticCardEnabled||t.name!==PROBE_NAME)&&(zipCanaryEnabled||t.name!==ZIP_CANARY_TOOL)).map(t=>staticCardEnabled&&t.name===PROBE_NAME?staticCardTool(t):t)})};
 }
 export function startServer(env=process.env){
  let options;try{options=configure(env);}catch{ // A partially configured service exposes no tools or provider access.
