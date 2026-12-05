@@ -133,3 +133,10 @@ canary is available through the pre-existing, destructive-annotated
 site, `path: "hmp-qa-sftp-proef/bewijs.txt"`, and the descriptor's
 `approval_sha256`. This executes the identical runtime guard and does not
 extend the scope or change ordinary plan behavior.
+
+Optional `public_theme_css` on a primary read-only binding pins up to four
+explicit public `wp-content/themes/<theme>/assets/<name>.css` paths to
+independently verified HTTPS SHA-256 digests. Each entry contains `path` and
+`sha256`. The existing exact-text tool exposes lossless UTF-8 only after
+matching the live provider root, SSH host key, safe path and complete digest.
+It must refuse if the public file changes. This grants no mutation permission.
