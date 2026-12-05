@@ -51,12 +51,12 @@ export function wpStagingCommand(site,root,phase){
    ${quote}['phase'=>'rocket_page','verified'=>true]);
   `;
  }
- const opts=' --path='+shell(root)+' --url='+shell(home)+' --skip-themes --no-color';
+ const opts=' --path='+shell(root)+' --url='+shell(home)+' --skip-themes --no-color --quiet';
  const run='wp'+opts+' eval '+shell(guard+action);
  return {command:run};
 }
 export function parseWpCacheReceipt(stdout,phase){
- need(typeof stdout==='string'&&Buffer.byteLength(stdout)<=8192,'WP_CACHE_OUTPUT_INVALID');
+ need(typeof stdout==='string'&&Buffer.byteLength(stdout)<=16384,'WP_CACHE_STDOUT_LIMIT');
  const lines=stdout.split(/\r?\n/).filter(x=>x.startsWith('HMP_CACHE_RECEIPT:'));
  need(lines.length===1,'WP_CACHE_RECEIPT_MISSING');
  let x;try{x=JSON.parse(lines[0].slice('HMP_CACHE_RECEIPT:'.length));}catch{throw new GateError('WP_CACHE_OUTPUT_INVALID');}
@@ -72,18 +72,23 @@ export function execFixedWp(client,command){
  return new Promise((resolve,reject)=>{
   client.exec(command,(e,channel)=>{
    if(e){reject(new GateError('WP_CLI_UNAVAILABLE'));return;}
-   let total=0,out='',signalled=false;
+   let total=0,out='',diagnostic='',signalled=false;
    const append=(b,keep)=>{
+    if(!keep){if(diagnostic.length<4096)diagnostic+=b.toString('utf8').slice(0,4096-diagnostic.length);return;}
     total+=b.length;
-    if(total>8192){reject(new GateError('WP_CACHE_OUTPUT_INVALID'));channel.close();return;}
-    if(keep)out+=b.toString('utf8');
+    if(total>16384){reject(new GateError('WP_CACHE_STDOUT_LIMIT'));channel.close();return;}
+    out+=b.toString('utf8');
    };
    channel.on('data',b=>append(b,true));
    channel.stderr.on('data',b=>append(b,false));
    channel.on('error',()=>reject(new GateError('WP_CLI_CHANNEL_FAILED')));
    channel.on('exit',(_code,signal)=>{if(signal)signalled=true;});
    channel.once('close',(code,signal)=>{
-    if(code!==0||signal||signalled){reject(new GateError('WP_CACHE_COMMAND_NOT_VERIFIED'));return;}
+    if(code!==0||signal||signalled){
+     const known=['HMP_TARGET_UNVERIFIED','HMP_ROCKET_UNAVAILABLE','HMP_ROCKET_CACHE_ROOT_UNVERIFIED','HMP_ROCKET_CACHE_NOT_WARM','HMP_ROCKET_ALIAS_CONFIGURATION_UNVERIFIED','HMP_ROCKET_CACHE_HOST_UNVERIFIED','HMP_ROCKET_UNSAFE_CACHE_TREE','HMP_ROCKET_EVENT_ISOLATION_UNVERIFIED','HMP_ROCKET_PURGE_NOT_VERIFIED'];
+     const safe=known.find(x=>new RegExp('(?:^|\\s)'+x+'(?:\\s|$)').test(diagnostic));
+     reject(new GateError(safe??'WP_CACHE_COMMAND_NOT_VERIFIED'));return;
+    }
     resolve(out);
    });
   });

@@ -38,13 +38,15 @@ test('fixed commands fail closed on configurable injections; detect Elementor wi
 });
 test('do not claim a purge if the SSH process or receipt is wrong',async()=>{
  const result='HMP_CACHE_RECEIPT:{"phase":"rocket_page","verified":true}';
- const client=(data,code)=>({exec(_cmd,cb){
+ const client=(data,code,err='')=>({exec(_cmd,cb){
   const ch=new EventEmitter();ch.stderr=new EventEmitter();ch.close=()=>{};
-  cb(null,ch);queueMicrotask(()=>{ch.emit('data',Buffer.from(data));ch.emit('close',code);});
+  cb(null,ch);queueMicrotask(()=>{ch.emit('data',Buffer.from(data));ch.stderr.emit('data',Buffer.from(err));ch.emit('close',code);});
  }});
  assert.equal(parseWpCacheReceipt(await execFixedWp(client(result,0),'fixed'),'rocket_page').status,'WP_ROCKET_PAGE_CACHE_VERIFIED');
  assert.throws(()=>parseWpCacheReceipt(result+'\n'+result,'rocket_page'),{code:'WP_CACHE_RECEIPT_MISSING'});
  assert.throws(()=>parseWpCacheReceipt(result,'probe'),{code:'WP_CACHE_OUTPUT_INVALID'});
+ assert.equal(await execFixedWp(client(result,0,'warning'.repeat(2048)),'fixed'),result);
  await assert.rejects(execFixedWp(client(result,1),'fixed'),{code:'WP_CACHE_COMMAND_NOT_VERIFIED'});
- await assert.rejects(execFixedWp(client('a'.repeat(8193),0),'fixed'),{code:'WP_CACHE_OUTPUT_INVALID'});
+ await assert.rejects(execFixedWp(client('',1,'Error: HMP_TARGET_UNVERIFIED\nSECRET'),'fixed'),{code:'HMP_TARGET_UNVERIFIED'});
+ await assert.rejects(execFixedWp(client('a'.repeat(16385),0),'fixed'),{code:'WP_CACHE_STDOUT_LIMIT'});
 });
