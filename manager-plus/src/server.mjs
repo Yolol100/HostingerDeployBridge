@@ -10,7 +10,7 @@ import {createSftpReader,sftpConfig} from './sftp-read.mjs';
 import {SftpStageStorage} from './sftp-stage-storage.mjs';
 import {CANARY_APPROVAL,CANARY_SITE,CANARY_PLAN} from './sftp-write-canary.mjs';
 
-export const VERSION='0.3.20';
+export const VERSION='0.3.21';
 const VERSIONS=['2025-03-26','2025-06-18','2025-11-25'];
 const MODERN_VERSION='2026-07-28';
 const MCP_META='io.modelcontextprotocol/';
@@ -72,7 +72,14 @@ export function handler({provider,storage,policies,sftp,sftpStage,cdnTargets=new
     for(const w of matches){byType.set(w.type,(byType.get(w.type)??0)+1);if(w.inventoryOnly)inventoryOnly++;}
     return {matches:page.map(w=>w.inventoryOnly?{site:w.domain,type:w.type,environment:'inventory_only',enabled:w.enabled,provider_read_available:false}:{site:w.domain,type:w.type,environment:'primary_or_unclassified'}),total:matches.length,truncated,summary:{hosting_packages:new Set(matches.map(w=>w.order).filter(Number.isSafeInteger)).size,inventory_only:inventoryOnly,with_provider_file_mapping:matches.length-inventoryOnly,by_type:Object.fromEntries(byType)},...(truncated?{next_offset:next}:{}),...(args.offset!==undefined||args.limit!==undefined?{offset,limit}:{})};
    }
-   case 'list_subdomains':{obj(args,['site']);const w=await provider.resolve(domain(args.site));need(w.parent===w.domain,'PARENT_WEBSITE_REQUIRED');return {site:w.domain,subdomains:(await provider.subdomains(w)).map(s=>({site:s.domain,relative_root:s.relativeRoot,environment:policies.has(s.domain)?'configured_staging_candidate':'unclassified'}))};}
+   case 'list_subdomains':{
+    obj(args,['site']);const w=await provider.resolve(domain(args.site));need(w.parent===w.domain,'PARENT_WEBSITE_REQUIRED');
+    return {site:w.domain,subdomains:(await provider.subdomains(w)).map(s=>{
+      const compatible=p=>p?.site===s.domain&&p.parent===s.parent&&p.root===s.root;
+      const configured=compatible(policies.get(s.domain))||compatible(sftpStage?.policies.get(s.domain));
+      return {site:s.domain,relative_root:s.relativeRoot,environment:configured?'configured_staging_candidate':'unclassified',exact_sftp_binding_configured:sftp?.configured(s.domain)===true};
+    })};
+   }
    case 'resolve_site':{
     obj(args,['site']);const r=await provider.resolve(domain(args.site));
     const sameTarget=sc=>['domain','parent','account','order','root','relativeRoot'].every(k=>sc?.site?.[k]===r[k]);
@@ -86,7 +93,7 @@ export function handler({provider,storage,policies,sftp,sftpStage,cdnTargets=new
     const stagePermission=actor.scopes.has('hosting:stage');
     return {site:r.domain,parent:r.parent,relative_root:r.relativeRoot,type:r.type??'unknown',environment:hasStageScope?'approved_staging':r.domain!==r.parent?'unclassified_subdomain':'primary_or_unclassified',
      file_write_configured:route!==null,local_storage_preflight:'REQUIRED_PER_FILE',provider_read_available:true,
-     capabilities:{provider_files:'mapped_not_probed',exact_read:sftp?.configured(r.domain)?'pinned_sftp_paths_only':local&&storage.enabled?'local_staging_policy_only':'not_configured',
+     capabilities:{provider_files:'mapped_not_probed',exact_read:route==='sftp_staging'?'staging_policy_and_pinned_sftp_paths':sftp?.configured(r.domain)?'pinned_sftp_paths_only':local&&storage.enabled?'local_staging_policy_only':'not_configured',
       stage_file_plan_route:stagePermission?route:null,stage_write_authorized:stagePermission&&route!==null,
       cache:local?.policy.allowCache&&stagePermission?'hostinger_staging_only':'not_configured',
       hostinger_cdn:stagePermission&&cdnTargets.get(r.domain)===r.order&&r.parent===r.domain&&r.relativeRoot===''?'configured_not_probed':'not_configured',

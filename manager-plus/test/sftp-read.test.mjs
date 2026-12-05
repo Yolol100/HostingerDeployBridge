@@ -168,3 +168,30 @@ test('exact public theme CSS is opt-in, restricted to pinned paths and never ret
  await assert.rejects(f(row).read(parent,'wp-content/themes/example/assets/other.css'),{code:'SFTP_TEST_FILE_NOT_ALLOWED'});
  assert.throws(()=>sftpConfig(env([{...row,public_theme_css:[{path:'wp-content/themes/example/functions.php',sha256:digest}]}])),{code:'INVALID_SFTP_PUBLIC_THEME_PATH'});
 });
+
+test('secondary staging identity inherits enrolled package credentials only and keeps exact-file scope',async()=>{
+ const extra={site:'qa.example.org',parent:'example.org',order,root:'/home/u123/domains/example.org/public_html/qa',files:['license.txt']};
+ const settings=rows=>({...env(),HMP_SFTP_ADDITIONAL_STAGING_BINDINGS:JSON.stringify(rows)});
+ const bindings=sftpConfig(settings([extra]));
+ const copy=bindings.get(extra.site),base=bindings.get(site);
+ assert.equal(copy.account,base.account);
+ assert.equal(copy.privateKey,base.privateKey);
+ assert.equal(copy.pin,base.pin);
+ assert.deepEqual([...copy.files],['license.txt']);
+ assert.equal(copy.publicDigest,undefined);
+ const bad=[
+  {...extra,order:987},
+  {...extra,key_slot:2},
+  {...extra,root:'/home/u987/domains/example.org/public_html/qa'},
+  {...extra,root:'/home/u123/domains/example.org/public_html'},
+  {...extra,site:extra.parent},
+  {...extra,site:'qa.example.com',parent:'example.com',root:root+'/nested'},
+  {...extra,files:['wp-config.php']}
+ ];
+ for(const row of bad)assert.throws(()=>sftpConfig(settings([row])));
+ assert.throws(()=>sftpConfig(settings([extra,extra])));
+ assert.throws(()=>sftpConfig({HMP_SFTP_ADDITIONAL_STAGING_BINDINGS:JSON.stringify([extra])}),{code:'SFTP_PACKAGE_BINDINGS_REQUIRED'});
+ const missingAccount=createSftpReader({bindings,provider:{resolve:async()=>({...copy,domain:extra.site,account:'u999'})},clientFactory:()=>assert.fail('must not open SSH')});
+ await assert.rejects(missingAccount.read(extra.site,'license.txt'),{code:'SFTP_SCOPE_MISMATCH'});
+ await assert.rejects(missingAccount.read(extra.site,'notes.txt'),{code:'SFTP_TEST_FILE_NOT_ALLOWED'});
+});
