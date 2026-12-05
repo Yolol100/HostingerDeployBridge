@@ -1,4 +1,5 @@
 import http from 'node:http';
+import {cacheSequence} from './cache-plan.mjs';
 import {pathToFileURL} from 'node:url';
 import {need,GateError,obj,domain,relative,filePath,createVerifier,safeUrl,sha} from './security.mjs';
 import {HostingerProvider,ActiveReadProvider} from './provider.mjs';
@@ -50,6 +51,7 @@ export const TOOLS=[
  tool('rollback_file_plan','Restore approved staging file','Restore the exact verified original or remove only the file created by this plan, if current bytes and identity still match. Ask for approval.',approval,true,true),
  tool('file_plan_status','Read private plan status','Verify ownership and report whether an exact plan is prepared, applied, rolled back or requires recovery.',approval),
  tool('run_sftp_write_canary','Run one approved staging file fixture','Only test.concept-webactueel-4.com/hmp-qa-sftp-proef/bewijs.txt. Creates, replaces, restores and removes its own fixture. Never call without exact user approval.',object({site,approval_sha256:str}),true,true),
+ tool('inspect_site_cache','Inspect cache layers without changing them','Detect active WordPress caching plugins, supported page builders and exact Hostinger server/CDN states. Return a read-only order of operations; nothing is cleared.',object({site})),
  tool('clear_staging_cache','Clear verified staging cache','Use Hostinger API to clear only the explicitly approved staging installation. WordPress plugin cache may require separate action.',object({site,confirm_site:site}),true,true),
  tool('clear_site_cdn','Purge one approved Hostinger CDN','After the user explicitly approves the exact domain, purge only its Hostinger CDN. Supports individually enabled primary sites. Does not clear WordPress plugin or origin caches.',object({site,confirm_site:site}),true,true)
 ];
@@ -135,6 +137,12 @@ export function handler({provider,storage,policies,sftp,sftpStage,cdnTargets=new
    }
    case 'rollback_file_plan':return selected.rollback(actor.subject,args);
    case 'file_plan_status':return selected.status(actor.subject,args);
+   case 'inspect_site_cache':{
+    obj(args,['site']);
+    const r=await provider.resolve(domain(args.site));
+    const cache=await provider.inspectCache(r);
+    return {site:r.domain,...cache,plan:cacheSequence(r.domain,cache)};
+   }
    case 'clear_staging_cache':obj(args,['site','confirm_site']);return storage.clearCache(args.site,args.confirm_site);
    case 'clear_site_cdn':{
     obj(args,['site','confirm_site']);const exact=domain(args.site);

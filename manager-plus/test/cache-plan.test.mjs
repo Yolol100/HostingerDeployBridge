@@ -1,0 +1,60 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {cacheSequence,identifyCache,exactWordPressInstall} from '../src/cache-plan.mjs';
+import {ActiveReadProvider} from '../src/provider.mjs';
+import {GateError} from '../src/security.mjs';
+const site='test.example.test', account='qa', rec={domain:site,parent:'example.test',relativeRoot:'test',account,type:'wordpress'};
+const install={id:'1234',username:account,domain:site,directory:'',url:'https://'+site+'/',is_valid:true};
+const p=(name,status='active')=>({name,status});
+test('require exact website, account and WordPress root; no substring or subdirectory fallback',()=>{
+ assert.equal(exactWordPressInstall([{...install,domain:'near-'+site},install],site,account),'1234');
+ for(const v of [[],[install,install],[{...install,directory:'staging'}],[{...install,is_valid:false}],[{...install,username:'other'}],[{...install,url:'https://other.test/'}],[{...install,url:'https://'+site+'/customer'}]])
+  assert.throws(()=>exactWordPressInstall(v,site,account),{code:'WORDPRESS_INSTALLATION_NOT_VERIFIED'});
+});
+test('use active plugins, include unknown cache-category entries and builder themes',()=>{
+ const rocket=p('wp-rocket'),unknown=p('unknown-cache');
+ const s=identifyCache({plugins:[rocket,unknown,p('litespeed-cache','inactive'),p('elementor')],cacheCategory:[rocket,unknown],themes:[p('bricks')],server:{is_enabled:true},cdn:{is_enabled:true}});
+ assert.deepEqual(s.cache_plugins.map(x=>x.id),['wp-rocket','unknown-cache']);
+ assert.deepEqual(s.page_builders.map(x=>x.id),['elementor','bricks']);
+ assert.deepEqual(cacheSequence(site,s,{stage:true,exactHostingTarget:true,available:['elementor_css','hostinger_server_and_optional_cdn']}).steps,[
+  {id:'elementor_css',status:'available_for_exact_approval'},{id:'builder_bricks',status:'blocked_not_verified'},
+  {id:'plugin_wp-rocket',status:'blocked_not_verified'},{id:'plugin_unknown-cache',status:'blocked_not_verified'},
+  {id:'hostinger_server_and_optional_cdn',status:'available_for_exact_approval'}
+ ]);
+});
+test('CDN-only when server disabled; never substitute parent or make a second CDN call',()=>{
+ const s=identifyCache({plugins:[],cacheCategory:[],cdn:{is_enabled:true},server:{is_enabled:false}});
+ assert.equal(s.plugin_inventory,'none_in_provider_inventory');
+ assert.deepEqual(cacheSequence(site,s).steps,[{id:'hostinger_cdn_only',status:'blocked_not_verified'}]);
+ assert.deepEqual(cacheSequence(site,s,{stage:true,exactHostingTarget:true,available:['hostinger_cdn_only']}).steps,[{id:'hostinger_cdn_only',status:'available_for_exact_approval'}]);
+});
+test('missing, conflicting, disabled and unrelated inventory remains distinguishable',()=>{
+ for(const [plugins,cacheCategory] of [[[],null],[[p('wp-rocket')],[p('wp-rocket','inactive')]],[[p('wp-rocket','some_new_status')],[]]]){
+  const s=identifyCache({plugins,cacheCategory,server:null,cdn:{error:'upstream'}});
+  assert.equal(s.plugin_inventory,'unknown');
+  assert.equal(s.cdn_cache,'unknown');
+  assert.equal(cacheSequence(site,s).executed,false);
+ }
+});
+test('provider calls exact domain only, uses verified software ID and performs no writes',async()=>{
+ const called=[];
+ const replies=[{is_enabled:false},{is_enabled:true},[install],[p('litespeed-cache'),p('elementor')],[p('litespeed-cache')],[]];
+ const reader=new ActiveReadProvider({token:'t'.repeat(30),orders:[1],request:async(u,opts)=>{called.push([new URL(u),opts.method]);return replies.shift();}});
+ const s=await reader.inspectCache(rec);
+ assert.deepEqual(s.cache_plugins.map(x=>x.id),['litespeed-cache']);
+ assert.equal(s.cdn_cache,'active');
+ assert.equal(called.length,6);
+ assert.ok(called.every(([,m])=>m==='GET'));
+ assert.ok(called.slice(0,2).every(([u])=>u.pathname.includes('/websites/'+site+'/')));
+ assert.equal(called[2][0].searchParams.get('domain'),site);
+ assert.ok(called.slice(3).every(([u])=>u.pathname.includes('/wordpress/1234/')));
+ assert.equal(called[4][0].searchParams.get('category'),'cache');
+});
+test('provider 404 leaves that layer unknown; a cooldown never raises a fresh request',async()=>{
+ const seen=[];
+ const reader=new ActiveReadProvider({token:'t'.repeat(30),orders:[1],request:async(u)=>{seen.push(u);if(u.includes(site+'/'))throw new GateError('UPSTREAM_HTTP_404');return [];}});
+ const state=await reader.inspectCache(rec);
+ assert.equal(state.server_cache,'unknown');assert.equal(state.plugin_inventory,'unknown');
+ assert.equal(seen.length,3);
+ assert.ok(seen.every(u=>!u.includes('/websites/example.test/')));
+});

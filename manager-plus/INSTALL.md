@@ -220,3 +220,19 @@ SFTP lifecycle is narrowed to hmp-file-lifecycle/probe.css; the isolated private
 directory, durable state, OAuth scope, plan-specific consent and all existing
 readback requirements still apply. The option defaults off and cannot add
 any production domain or implicitly enable a staging site.
+
+### Inspect cache layers without clearing them
+
+`inspect_site_cache` resolves the exact authorized website and reads its Hostinger
+server and CDN states independently. For WordPress it requires a verified exact
+HTTPS installation with matching hosting account and root. It compares the full
+and cache-category plugin inventories; inactive plugins are not listed as active.
+Some host or MU/drop-in caches may not appear in the provider inventory: absence
+there is not proof of no caching. It reports known builders and separates unknown
+or unavailable layers from disabled layers.
+
+The order is builder assets, supported WordPress page cache, then hosting.
+A verified active origin uses one combined Hostinger action (no duplicate CDN
+purge); when the origin is disabled and CDN enabled, the plan is CDN-only.
+Unrecognized plugins, unverified origins and unapproved environments are blocked.
+This tool only returns a plan. It does not execute, schedule, or widen any purge.
