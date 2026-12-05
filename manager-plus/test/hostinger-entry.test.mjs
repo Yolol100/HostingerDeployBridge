@@ -1,9 +1,11 @@
 import test from 'node:test';
+import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import net from 'node:net';
 import http from 'node:http';
 import { once } from 'node:events';
+const releaseVersion=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version;
 
 test('Hostinger-style import starts the fail-closed HTTP server without a main-module match', {timeout:10000}, async t=>{
  const free=net.createServer();
@@ -23,14 +25,14 @@ test('Hostinger-style import starts the fail-closed HTTP server without a main-m
   const finish=(error)=>{clearTimeout(timer);error?reject(error):resolve();};
   child.on('error',finish);
   child.on('exit',(code)=>finish(Error('Entry exited: '+code)));
-  child.stdout.on('data',chunk=>{output+=chunk;if(output.includes('Hostinger Manager Plus 0.3.22 setup_required'))finish();});
+  child.stdout.on('data',chunk=>{output+=chunk;if(output.includes(`Hostinger Manager Plus ${releaseVersion} setup_required`))finish();});
  });
  const request=(path,host='backend.example.test')=>new Promise((resolve,reject)=>{
   http.get({hostname:'127.0.0.1',port,path,headers:{Host:host}},res=>{
    let body='';res.on('data',chunk=>body+=chunk);res.on('end',()=>resolve({status:res.statusCode,body:JSON.parse(body)}));
   }).on('error',reject);
  });
- assert.deepEqual(await request('/healthz'),{status:503,body:{service:'Hostinger Manager Plus',version:'0.3.22',status:'setup_required'}});
+ assert.deepEqual(await request('/healthz'),{status:503,body:{service:'Hostinger Manager Plus',version:releaseVersion,status:'setup_required'}});
  assert.equal((await request('/mcp')).status,503);
  assert.equal((await request('/healthz','other.example.test')).status,403);
 });
