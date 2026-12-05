@@ -50,11 +50,6 @@ export class SftpStageStorage extends ScopedStorage{
  constructor({transport,fixtureOnlySites=new Set(),...options}){super(options);this.transport=transport;this.fixtureOnlySites=fixtureOnlySites;}
  target(site,rel){return this.enabled&&this.policies.has(site)&&validFile(rel)&&(!this.fixtureOnlySites.has(site)||rel===NATIVE_QA_FIXTURE);}
  allowedOperations(){return ['replace','create','delete'];}
- planCapacity(sc,rel,operation,data,old){
-  const base=super.planCapacity(sc,rel,operation,data,old);
-  // Small reserve for the enrolled Webactueel proof only. Do not prune any recovery object.
-  return sc.site.domain==='test.webactueel.nl'&&sc.site.parent==='webactueel.nl'&&this.fixtureOnlySites.has(sc.site.domain)&&rel===NATIVE_QA_FIXTURE&&operation==='create'&&old.data===null&&data.length>0&&data.length<=4096?base+4:base;
- }
  async validatePreparation(_sc,_state,old){need(Number.isSafeInteger(old.parent.uid)&&Number.isSafeInteger(old.parent.gid),'SFTP_STAGE_OWNER_UNVERIFIED');}
  plannedPlacement(old){return {mode:0o600,uid:old.parent.uid,gid:old.meta?.gid??old.parent.gid};}
  async locate(sc,rel){

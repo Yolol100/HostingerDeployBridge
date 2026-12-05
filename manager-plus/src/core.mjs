@@ -5,10 +5,9 @@ import {randomUUID} from 'node:crypto';
 import {GateError,need,obj,domain,relative,filePath,sha,httpsBytes,attachmentLinkDiagnostic} from './security.mjs';
 import {providerRoot} from './provider.mjs';
 
-const LIMIT=8*1024*1024, TEXT_LIMIT=64*1024, MAX_PLANS=32;
+const LIMIT=8*1024*1024, TEXT_LIMIT=64*1024, MAX_PLANS=32, MAX_ARCHIVED_PLANS=128;
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const HASH=/^[a-f0-9]{64}$/;
-export const ATTACHMENT_SOURCE_PROBE_FILENAME = /^hmp-origin-probe-[a-f0-9]{24}\.css$/;
 // File IDs are opaque provider metadata: never use them as a URL, path, key,
  // or authority. Only bound and validate the value as a single printable token.
 function validAttachmentRef(v){return typeof v==='string'&&v.length>0&&v.length<=512&&!/[^!-~]/.test(v);}
@@ -39,8 +38,8 @@ export function stagingPolicies(rows){
 }
 
 export class ScopedStorage {
-  constructor({provider,policies,stateDir,enabled=false,downloadHosts=[],attachmentSourceProbeName=null,download=httpsBytes,now=()=>Date.now()}){
-    this.provider=provider;this.policies=policies;this.enabled=enabled===true;this.stateDir=stateDir;this.downloadHosts=downloadHosts;this.attachmentSourceProbeName=attachmentSourceProbeName;this.download=download;this.now=now;
+  constructor({provider,policies,stateDir,enabled=false,downloadHosts=[],download=httpsBytes,now=()=>Date.now()}){
+    this.provider=provider;this.policies=policies;this.enabled=enabled===true;this.stateDir=stateDir;this.downloadHosts=downloadHosts;this.download=download;this.now=now;
   }
   async scope(site,rel=null){
     const r=await this.provider.resolve(domain(site));const p=this.policies.get(site);
@@ -77,17 +76,6 @@ export class ScopedStorage {
   }
   async inspectAttachment(file){
     obj(file,['download_url','file_id'],['mime_type','file_name']);
-    if(this.attachmentSourceProbeName&&file.file_name===this.attachmentSourceProbeName){
-      // Owner-only, exact synthetic filename, classify without resolving or fetching.
-      const diagnostic=attachmentLinkDiagnostic(file.download_url,this.downloadHosts);
-      let hostname=null;
-      if(diagnostic.link_format==='https'){
-        const host=new URL(file.download_url).hostname;
-        // This is an observation, not an allowlist decision. Never send an HTTP request or look up DNS here.
-        if(!host.split('.').some(label=>label.startsWith('xn--'))&&/\.[a-z]{2,63}$/.test(host)&&!/\.(localhost|local|internal|test|invalid|example|onion|arpa)$/.test(host))hostname=host;
-      }
-      return {status:'ATTACHMENT_SOURCE_PROBE_NO_FETCH',...diagnostic,hostname,file_reference_valid:validAttachmentRef(file.file_id),website_changed:false};
-    }
     need(validAttachmentRef(file.file_id),'INVALID_FILE_REFERENCE');
     let data;
     try {
@@ -125,8 +113,46 @@ export class ScopedStorage {
     await fs.unlink(full);await syncDir(path.dirname(full));
     need((await this.snapshot(sc,rel)).meta===null,'ROLLBACK_VERIFY_FAILED');
   }
-  planCapacity(_sc,_rel,_operation,_data,_old){return MAX_PLANS;}
-  async reservePlanDirectory(state,limit){
+  async planArchive(create=false){
+    const root=this.stateDir, archive=path.join(root,'archive-rolled-back');
+    if(create)try{await fs.mkdir(archive,{mode:0o700});await syncDir(root);}catch(e){if(e.code!=='EEXIST')throw e;}
+    const stat=await ancestors(archive,root);
+    need((stat.mode&0o077)===0,'UNSAFE_PLAN_ARCHIVE');
+    return archive;
+  }
+  async archiveCompleted(active){
+    const archive=await this.planArchive(true);
+    let archived=(await fs.readdir(archive)).filter(n=>UUID.test(n)).length;
+    for(const id of active){
+      if(active.length<MAX_PLANS||archived>=MAX_ARCHIVED_PLANS)break;
+      const dir=path.join(this.stateDir,id);
+      // Only immutable rolled-back receipts, not applied, prepared, broken or uncertain plans.
+      try{
+        const stat=await ancestors(dir,this.stateDir);
+        if(stat.mode&0o077)continue;
+        const state=await this.getState(dir);
+        if(state.status!=='rolled_back'||Object.keys(state).length!==1)continue;
+        const raw=await readPrivate(path.join(dir,'plan.json'),64*1024);
+        const record=JSON.parse(raw);
+        if(record.schema!==1||record.id!==id||!this.allowedOperations().includes(record.operation))continue;
+        if(record.before!==null){
+          const before=await readPrivate(path.join(dir,'old.bin'));
+          if(before.length!==record.before.size||sha(before)!==record.before.sha256)continue;
+        }
+        if(record.after!==null){
+          const after=await readPrivate(path.join(dir,'new.bin'));
+          if(after.length!==record.after.size||sha(after)!==record.after.sha256)continue;
+        }
+      }catch{continue;}
+      const destination=path.join(archive,id);
+      try{await fs.lstat(destination);continue;}catch(e){if(e.code!=='ENOENT')throw e;}
+      await fs.rename(dir,destination);
+      await syncDir(archive);await syncDir(this.stateDir);
+      active=active.filter(n=>n!==id);archived++;
+    }
+    return active;
+  }
+  async reservePlanDirectory(state){
     // Serializes the quota check and local directory allocation across processes, not SFTP I/O.
     // A crashed allocator fails closed and leaves existing journals readable and recoverable.
     const root=this.stateDir, lock=path.join(root,'plan-allocation.lock');
@@ -136,8 +162,9 @@ export class ScopedStorage {
       throw error;
     }
     try{
-      const count=(await fs.readdir(root)).filter(n=>UUID.test(n)).length;
-      need(count<limit,'PRIVATE_PLAN_STORAGE_LIMIT');
+      let active=(await fs.readdir(root)).filter(n=>UUID.test(n));
+      if(active.length>=MAX_PLANS)active=await this.archiveCompleted(active);
+      need(active.length<MAX_PLANS,'PRIVATE_PLAN_STORAGE_LIMIT');
       const id=randomUUID(),dir=path.join(root,id);
       await fs.mkdir(dir,{mode:0o700});await syncDir(root);
       return {id,dir};
@@ -151,7 +178,7 @@ export class ScopedStorage {
     else need(sc.policy.allowCreate&&old.data===null,'CREATE_NOT_ALLOWED_OR_FILE_EXISTS');
     if(expected!==null)need(old.meta?.sha256===expected,'BASELINE_DIGEST_MISMATCH');
     const after=operation==='delete'?null:sha(data);need(operation==='delete'||old.meta?.sha256!==after,'NO_CHANGE');
-    const {id,dir}=await this.reservePlanDirectory(state,this.planCapacity(sc,rel,operation,data,old));
+    const {id,dir}=await this.reservePlanDirectory(state);
     const plan={schema:1,id,subject:sha(subject),site,path:rel,operation,target:sc.identity,before:old.meta,after:operation==='delete'?null:{sha256:after,size:data.length,...this.plannedPlacement(old)},created_at:this.now(),expires_at:this.now()+3600000};
     if(after!==null)await writePrivate(path.join(dir,'new.bin'),data);if(old.data!==null)await writePrivate(path.join(dir,'old.bin'),old.data);
     const raw=bytes(plan);await writePrivate(path.join(dir,'plan.json'),raw);await writePrivate(path.join(dir,'state.json'),bytes({status:'prepared'}));await syncDir(dir);await syncDir(this.stateDir);
@@ -161,7 +188,14 @@ export class ScopedStorage {
   }
   async load(subject,args){
     obj(args,['plan_id','approval_sha256','site','path']);need(typeof args.plan_id==='string'&&UUID.test(args.plan_id)&&typeof args.approval_sha256==='string'&&HASH.test(args.approval_sha256),'INVALID_PLAN_ID_OR_APPROVAL');
-    await this.privateState();const dir=path.join(this.stateDir,args.plan_id);const ds=await ancestors(dir,this.stateDir);need((ds.mode&0o077)===0,'UNSAFE_PLAN_DIRECTORY');
+    await this.privateState();let dir=path.join(this.stateDir,args.plan_id),ds,archived=false;
+    try{ds=await ancestors(dir,this.stateDir);}catch(e){
+      if(e.code!=='ENOENT')throw e;
+      dir=path.join(await this.planArchive(),args.plan_id);
+      ds=await ancestors(dir,this.stateDir);archived=true;
+    }
+    need((ds.mode&0o077)===0,'UNSAFE_PLAN_DIRECTORY');
+    if(archived)need((await this.getState(dir)).status==='rolled_back','UNSAFE_ARCHIVED_PLAN');
     const raw=await readPrivate(path.join(dir,'plan.json'),64*1024);need(sha(raw)===args.approval_sha256,'EXACT_PLAN_APPROVAL_REQUIRED');
     const plan=JSON.parse(raw);need(plan.schema===1&&plan.id===args.plan_id&&plan.subject===sha(subject)&&plan.site===args.site&&plan.path===args.path&&this.allowedOperations().includes(plan.operation),'PLAN_OWNER_OR_TARGET_MISMATCH');
     const sc=await this.scope(plan.site,plan.path);need(sc.identity===plan.target,'TARGET_CHANGED_AFTER_PLAN');

@@ -2,7 +2,7 @@ import http from 'node:http';
 import {pathToFileURL} from 'node:url';
 import {need,GateError,obj,domain,relative,filePath,createVerifier,safeUrl,sha} from './security.mjs';
 import {HostingerProvider,ActiveReadProvider} from './provider.mjs';
-import {ScopedStorage,ATTACHMENT_SOURCE_PROBE_FILENAME,stagingPolicies} from './core.mjs';
+import {ScopedStorage,stagingPolicies} from './core.mjs';
 import {BRIDGE_TOOLS} from './bridge-protocol.mjs';
 import {createBridgeVerifier} from './bridge-verifier.mjs';
 import {createOAuthIssuer,oauthConfig} from './oauth-issuer.mjs';
@@ -10,7 +10,7 @@ import {createSftpReader,sftpConfig} from './sftp-read.mjs';
 import {SftpStageStorage,NATIVE_QA_FIXTURE} from './sftp-stage-storage.mjs';
 import {CANARY_APPROVAL,CANARY_SITE,CANARY_PLAN} from './sftp-write-canary.mjs';
 
-export const VERSION='0.3.22';
+export const VERSION='0.3.23';
 const VERSIONS=['2025-03-26','2025-06-18','2025-11-25'];
 const MODERN_VERSION='2026-07-28';
 const MCP_META='io.modelcontextprotocol/';
@@ -268,9 +268,7 @@ export function configure(env=process.env){
  const fixtureOnlySites=new Set(fixtureNames);
  for(const site of fixtureOnlySites){domain(site);const b=bindings.get(site);const scope=sftpStagePolicies.get(site);need(b?.parent!==site&&scope?.site===site&&scope.allowCreate,'INVALID_NATIVE_FIXTURE_SCOPE');}
  const sftpStage=stageEnabled?new SftpStageStorage({transport:sftp,provider:readProvider,policies:sftpStagePolicies,stateDir:env.HMP_SFTP_LIFECYCLE_STATE_DIR,enabled:true,downloadHosts,fixtureOnlySites}):undefined;
- const attachmentSourceProbeName=env.HMP_ATTACHMENT_SOURCE_PROBE_NAME??null;
- need(attachmentSourceProbeName===null||(hostingerOAuth&&ownerCount===1&&publicUrl==='https://ambient-red-salmon-75.hostingersite.com'&&downloadHosts.length===0&&typeof attachmentSourceProbeName==='string'&&ATTACHMENT_SOURCE_PROBE_FILENAME.test(attachmentSourceProbeName)&&!attachmentSourceProbeName.includes('\n')),'INVALID_ATTACHMENT_SOURCE_PROBE_CONFIG');
- const storage=new ScopedStorage({provider,policies,stateDir:env.HMP_PRIVATE_STATE_DIR,enabled:env.HMP_ENABLE_LOCAL_WRITES==='true'&&env.HMP_DURABLE_STATE_CONFIRMED==='true',downloadHosts,attachmentSourceProbeName});
+ const storage=new ScopedStorage({provider,policies,stateDir:env.HMP_PRIVATE_STATE_DIR,enabled:env.HMP_ENABLE_LOCAL_WRITES==='true'&&env.HMP_DURABLE_STATE_CONFIRMED==='true',downloadHosts});
  return {publicUrl,issuer,...authentication,invoke:handler({provider:readProvider,storage,policies,sftp,sftpStage,cdnTargets,cdnProvider:provider}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{toolCatalog:TOOLS.filter(t=>(canaryEnabled||t.name!=='run_sftp_write_canary')&&(stageEnabled||!t.name.startsWith('prepare_sftp_stage_'))&&(cdnTargets.size>0||t.name!=='clear_site_cdn'))})};
 }
 export function startServer(env=process.env){

@@ -60,36 +60,40 @@ test('staging lifecycle: attachment create, exact download, edit, restore, delet
  assert.deepEqual([...f.files.keys()],[full]);
  assert.ok(f.trace.includes('fsync'));assert.ok(f.trace.includes('link'));assert.ok(f.trace.includes('rename'));
 });
-test('a bounded reserve at the exact staging fixture preserves all older recovery journals',async t=>{
- const domain='test.webactueel.nl',main='webactueel.nl';
- const f=await fixture(t,{fixtureOnly:true,domain,main}),u=f.storage;
- const old=[];
- // Include an actually usable applied plan, then restore it before the new absent-file fixture.
- const prior=await u.prepare(who,domain,rel,'create',first);
- await u.apply(who,f.args(prior)); await u.rollback(who,f.args(prior));
- for(let i=0;i<31;i++){
-  const dir=path.join(f.stateDir,'cafed00d-0000-0000-0000-'+String(i).padStart(12,'0'));
-  await fs.mkdir(dir,{mode:0o700});await fs.writeFile(path.join(dir,'preserve'),first,{mode:0o600});old.push(dir);
+test('full plan storage archives only verified rolled-back plans without losing receipts',async t=>{
+ const f=await fixture(t,{fixtureOnly:true}),u=f.storage;
+ const original=await u.prepare(who,site,rel,'create',first);
+ await u.apply(who,f.args(original)); await u.rollback(who,f.args(original));
+ const applied=await u.prepare(who,site,rel,'create',first);
+ await u.apply(who,f.args(applied));
+ for(let i=0;i<30;i++){
+  const d=path.join(f.stateDir,'cafed00d-0000-0000-0000-'+String(i).padStart(12,'0'));
+  await fs.mkdir(d,{mode:0o700});await fs.writeFile(path.join(d,'preserve'),first,{mode:0o600});
  }
- await assert.rejects(u.prepare(who,domain,rel,'create',Buffer.alloc(4097)),{code:'PRIVATE_PLAN_STORAGE_LIMIT'});
- const plan=await u.prepareAttachment(who,{site:domain,path:rel,operation:'create',file:{file_id:'fixture',download_url:'https://mock.example.test/demo'}});
- assert.equal(plan.before_sha256,null);
- assert.equal((await u.status(who,f.args(prior))).status,'rolled_back');
- for(const dir of old)assert.deepEqual(await fs.readFile(path.join(dir,'preserve')),first);
- await u.apply(who,f.args(plan)); assert.equal((await u.readText(domain,rel)).sha256,sha(first));
- await u.rollback(who,f.args(plan)); assert.equal(f.files.size,0);
- for(let i=0;i<2;i++)await u.prepare(who,domain,rel,'create',first);
- const parallel=await Promise.allSettled([u.prepare(who,domain,rel,'create',first),u.prepare(who,domain,rel,'create',first)]);
- assert.equal(parallel.filter(x=>x.status==='fulfilled').length,1);
- assert.ok(['PLAN_ALLOCATION_BUSY','PRIVATE_PLAN_STORAGE_LIMIT'].includes(parallel.find(x=>x.status==='rejected').reason.code));
- await assert.rejects(u.prepare(who,domain,rel,'create',first),{code:'PRIVATE_PLAN_STORAGE_LIMIT'});
- assert.equal((await fs.readdir(f.stateDir)).length,36);
+ const revised=await u.prepareAttachment(who,{site,path:rel,operation:'replace',file:{file_id:'fixture',download_url:'https://mock.example.test/demo'}}).catch(e=>e);
+ assert.equal(revised.code,'NO_CHANGE');
+ const next=await u.prepareText(who,{site,path:rel,expected_sha256:sha(first),text:second.toString()});
+ assert.equal((await u.status(who,f.args(original))).status,'rolled_back');
+ assert.deepEqual(await fs.readdir(path.join(f.stateDir,'archive-rolled-back')),[original.plan_id]);
+ assert.equal((await u.status(who,f.args(applied))).status,'applied');
+ assert.equal((await u.readText(site,rel)).sha256,sha(first));
+ await u.apply(who,f.args(next));
+ assert.equal((await u.readText(site,rel)).sha256,sha(second));
+ await u.rollback(who,f.args(next));
+ assert.equal((await u.readText(site,rel)).sha256,sha(first));
+ await assert.rejects(u.apply(who,f.args(original)),{code:'PLAN_NOT_PREPARED_OR_EXPIRED'});
+ await assert.rejects(u.rollback(who,f.args(applied)),{code:'ROLLBACK_CONFLICT'});
+ const leaf=await u.prepareDelete(who,{site,path:rel,expected_sha256:sha(first)});
+ await u.apply(who,f.args(leaf));
+ assert.equal(f.files.size,0);
 });
-test('the ordinary quota is unchanged for the other staging sites',async t=>{
+test('no free space leaves every unknown or active journal untouched',async t=>{
  const f=await fixture(t,{fixtureOnly:true});
  for(let i=0;i<32;i++)await fs.mkdir(path.join(f.stateDir,'deadbeef-0000-0000-0000-'+String(i).padStart(12,'0')),{mode:0o700});
  await assert.rejects(f.storage.prepare(who,site,rel,'create',first),{code:'PRIVATE_PLAN_STORAGE_LIMIT'});
- assert.equal((await fs.readdir(f.stateDir)).length,32);
+ const dirs=await fs.readdir(f.stateDir);
+ assert.equal(dirs.filter(n=>n.startsWith('deadbeef')).length,32);
+ assert.deepEqual(await fs.readdir(path.join(f.stateDir,'archive-rolled-back')),[]);
 });
 
 test('unapproved paths, primary sites and non-private staging directories cannot write',async t=>{
