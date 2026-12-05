@@ -10,7 +10,7 @@ import {createOAuthIssuer,oauthConfig} from './oauth-issuer.mjs';
 import {createSftpReader,sftpConfig} from './sftp-read.mjs';
 import {SftpStageStorage,NATIVE_QA_FIXTURE} from './sftp-stage-storage.mjs';
 import {BINARY_QA_FIXTURE} from './sftp-stage-storage.mjs';
-import {createBinaryDownloadProbe,PROBE_NAME,PROBE_URI,PROBE_URI_LEGACY,PROBE_ORIGIN,widgetMeta} from './binary-download-probe.mjs';
+import {createBinaryDownloadProbe,createStaticCardProbe,STATIC_PROBE_URI,PROBE_NAME,PROBE_URI,PROBE_URI_LEGACY,PROBE_ORIGIN,widgetMeta} from './binary-download-probe.mjs';
 import {CANARY_APPROVAL,CANARY_SITE,CANARY_PLAN} from './sftp-write-canary.mjs';
 
 export const VERSION='0.3.25';
@@ -59,6 +59,12 @@ export const TOOLS=[
  tool('clear_site_cdn','Purge one approved Hostinger CDN','After the user explicitly approves the exact domain, purge only its Hostinger CDN. Supports individually enabled primary sites. Does not clear WordPress plugin or origin caches.',object({site,confirm_site:site}),true,true)
 ];
 function result(data){const hidden=data?.[widgetMeta];return {content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data,...(hidden?{_meta:hidden}:{})};}
+export function staticCardTool(toolDescriptor){
+ return {...toolDescriptor,title:'Statische kaartproef',description:'Toon uitsluitend vaste testtekst in een kaart, zonder scripts, download of websitebestanden.',
+  inputSchema:object({source:{type:'string',const:'self_test'}}),
+  _meta:{...toolDescriptor._meta,ui:{resourceUri:STATIC_PROBE_URI},'openai/outputTemplate':STATIC_PROBE_URI}};
+}
+
 export function handler({provider,storage,policies,sftp,sftpStage,cdnTargets=new Map(),cdnProvider,wpCacheTargets=new Map(),binaryDownloadProbe}){
  return async function call(name,args,actor){
   const desc=TOOLS.find(t=>t.name===name);need(desc,'UNKNOWN_TOOL');
@@ -258,12 +264,14 @@ export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oa
      case 'ping':return reply({});
      case 'resources/list':case 'resources/read':{
       if(!binaryDownloadProbe||!actor.scopes?.has('hosting:read')){reason='UI_RESOURCE_UNAVAILABLE';return error(-32601,'Method not found');}
-      if(msg.method==='resources/list')return reply({resources:[{uri:PROBE_URI,name:'Hosting Manager Plus downloadproef',mimeType:binaryDownloadProbe.resource.mimeType}]});
+      const selected=binaryDownloadProbe.resource.uri;
+      const staticOnly=selected===STATIC_PROBE_URI;
+      if(msg.method==='resources/list')return reply({resources:[{uri:selected,name:staticOnly?'Statische kaartproef':'Hosting Manager Plus downloadproef',mimeType:binaryDownloadProbe.resource.mimeType}]});
       const u=msg.params?.uri;
-      if(u!==PROBE_URI&&u!==PROBE_URI_LEGACY){reason='UI_RESOURCE_UNKNOWN';return error(-32602,'Unknown resource');}
+      if(u!==selected&&(staticOnly||u!==PROBE_URI_LEGACY)){reason='UI_RESOURCE_UNKNOWN';return error(-32602,'Unknown resource');}
       // Clients may retain the old approved resource URI in an app snapshot.
       // Only the exact historical URI is supported, with the same OAuth gate.
-      reason=u===PROBE_URI?'UI_RESOURCE_CURRENT':'UI_RESOURCE_LEGACY';
+      reason=staticOnly?'UI_RESOURCE_STATIC':u===PROBE_URI?'UI_RESOURCE_CURRENT':'UI_RESOURCE_LEGACY';
       return reply({contents:[{...binaryDownloadProbe.resource,uri:u}]});
      }
      case 'tools/list':return reply({tools:toolCatalog});
@@ -333,13 +341,14 @@ export function configure(env=process.env){
  }
  const sftp=bindings.size?createSftpReader({bindings,provider:readProvider,canaryEnabled,wpCacheTargets}):undefined;
  const binaryProbeEnabled=env.HMP_BINARY_DOWNLOAD_PROBE==='true';
+ const staticCardEnabled=env.HMP_BINARY_DOWNLOAD_PROBE==='static-ui-only';
  const binaryStage=env.HMP_BINARY_DOWNLOAD_STAGING_SITE;
- if(binaryProbeEnabled)need(hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN,'BINARY_PROBE_OWNER_OR_ORIGIN_NOT_AUTHORIZED');
+ if(binaryProbeEnabled||staticCardEnabled)need(hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN,'BINARY_PROBE_OWNER_OR_ORIGIN_NOT_AUTHORIZED');
  if(binaryStage!==undefined)need(binaryProbeEnabled&&binaryStage==='test.webactueel.nl'&&fixtureOnlySites.has(binaryStage),'BINARY_PROBE_STAGE_NOT_AUTHORIZED');
  const sftpStage=stageEnabled?new SftpStageStorage({transport:sftp,provider:readProvider,policies:sftpStagePolicies,stateDir:env.HMP_SFTP_LIFECYCLE_STATE_DIR,enabled:true,downloadHosts,fixtureOnlySites,binaryFixtureSites:new Set(binaryStage?[binaryStage]:[])}):undefined;
- const binaryDownloadProbe=binaryProbeEnabled?createBinaryDownloadProbe({origin:publicUrl,stagingRead:binaryStage?async()=>(await sftpStage.readBinaryFixture(binaryStage,BINARY_QA_FIXTURE)).data:undefined}):undefined;
+ const binaryDownloadProbe=staticCardEnabled?createStaticCardProbe():binaryProbeEnabled?createBinaryDownloadProbe({origin:publicUrl,stagingRead:binaryStage?async()=>(await sftpStage.readBinaryFixture(binaryStage,BINARY_QA_FIXTURE)).data:undefined}):undefined;
  const storage=new ScopedStorage({provider,policies,stateDir:env.HMP_PRIVATE_STATE_DIR,enabled:env.HMP_ENABLE_LOCAL_WRITES==='true'&&env.HMP_DURABLE_STATE_CONFIRMED==='true',downloadHosts});
- return {publicUrl,issuer,...authentication,binaryDownloadProbe,invoke:handler({provider:readProvider,storage,policies,sftp,sftpStage,cdnTargets,wpCacheTargets,cdnProvider:provider,binaryDownloadProbe}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{toolCatalog:TOOLS.filter(t=>(canaryEnabled||t.name!=='run_sftp_write_canary')&&(stageEnabled||!t.name.startsWith('prepare_sftp_stage_'))&&(cdnTargets.size>0||t.name!=='clear_site_cdn')&&(binaryProbeEnabled||t.name!==PROBE_NAME))})};
+ return {publicUrl,issuer,...authentication,binaryDownloadProbe,invoke:handler({provider:readProvider,storage,policies,sftp,sftpStage,cdnTargets,wpCacheTargets,cdnProvider:provider,binaryDownloadProbe}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{toolCatalog:TOOLS.filter(t=>(canaryEnabled||t.name!=='run_sftp_write_canary')&&(stageEnabled||!t.name.startsWith('prepare_sftp_stage_'))&&(cdnTargets.size>0||t.name!=='clear_site_cdn')&&(binaryProbeEnabled||staticCardEnabled||t.name!==PROBE_NAME)).map(t=>staticCardEnabled&&t.name===PROBE_NAME?staticCardTool(t):t)})};
 }
 export function startServer(env=process.env){
  let options;try{options=configure(env);}catch{ // A partially configured service exposes no tools or provider access.

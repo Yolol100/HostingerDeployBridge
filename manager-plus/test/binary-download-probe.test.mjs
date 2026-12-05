@@ -3,24 +3,24 @@ import {request} from 'node:http';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mountProbe} from '../widget/binary-probe-view.mjs';
-import {createServer,handler,TOOLS} from '../src/server.mjs';
-import {createBinaryDownloadProbe,PROBE_NAME,PROBE_URI,PROBE_URI_LEGACY,widgetMeta} from '../src/binary-download-probe.mjs';
+import {createServer,handler,staticCardTool,TOOLS} from '../src/server.mjs';
+import {createBinaryDownloadProbe,createStaticCardProbe,STATIC_PROBE_URI,PROBE_NAME,PROBE_URI,PROBE_URI_LEGACY,widgetMeta} from '../src/binary-download-probe.mjs';
 import {BINARY_QA_SHA256} from '../src/sftp-stage-storage.mjs';
 import {sha} from '../src/security.mjs';
 
-async function fixture(t,{probe=true}={}){
+async function fixture(t,{probe=true,staticOnly=false}={}){
  let now=Date.now();
  const local='http://127.0.0.1';
  let port, url;const diagnostics=[];
  const tickets=createBinaryDownloadProbe({origin:'https://hmp.example.test',now:()=>now});
- const active=probe?tickets:undefined;
+ const active=probe?(staticOnly?createStaticCardProbe():tickets):undefined;
  const server=createServer({publicUrl:local,issuer:local,
   authenticate:async bearer=>{
    if(bearer!=='Bearer fixture-owner')throw Error('unauthorized');
    return {subject:'owner',scopes:new Set(['hosting:read'])};
   },
   invoke:handler({policies:new Map(),binaryDownloadProbe:active}),
-  ...(probe?{binaryDownloadProbe:active,toolCatalog:TOOLS}:{}),acceptedHosts:['127.0.0.1'],modernProtocol:true,diagnostic:x=>diagnostics.push(x)
+  ...(probe?{binaryDownloadProbe:active,toolCatalog:staticOnly?TOOLS.map(x=>x.name===PROBE_NAME?staticCardTool(x):x):TOOLS}:{}),acceptedHosts:['127.0.0.1'],modernProtocol:true,diagnostic:x=>diagnostics.push(x)
  });
  await new Promise((res,rej)=>{server.listen(0,'127.0.0.1',res);server.once('error',rej)});
  t.after(()=>new Promise(r=>server.close(r)));
@@ -166,4 +166,34 @@ test('both exact card URIs return an SDK-valid card, current is the only adverti
  assert.ok(f.diagnostics.some(x=>x.endsWith('reason=UI_RESOURCE_LEGACY')));
  assert.ok(f.diagnostics.some(x=>x.endsWith('reason=UI_RESOURCE_UNKNOWN')));
  assert.ok(f.diagnostics.every(x=>!x.includes('another-private-card')&&!x.includes(PROBE_URI_LEGACY)&&!x.includes(PROBE_URI)));
+});
+
+test('static probe registers only its exact fresh URI, serves inert text and cannot issue any download',async t=>{
+ const f=await fixture(t,{staticOnly:true});
+ const catalog=(await (await f.call('tools/list',{})).json()).result.tools;
+ const tool=catalog.find(x=>x.name===PROBE_NAME);
+ assert.equal(tool._meta.ui.resourceUri,STATIC_PROBE_URI);
+ assert.equal(tool._meta['openai/outputTemplate'],STATIC_PROBE_URI);
+ assert.deepEqual(tool._meta.securitySchemes,[{type:'oauth2',scopes:['hosting:read']}]);
+ assert.equal(tool.inputSchema.properties.source.const,'self_test');
+ for(const v of [false,true]){
+  const list=ListResourcesResultSchema.parse((await (await f.call('resources/list',{},true,v)).json()).result);
+  assert.deepEqual(list.resources.map(x=>x.uri),[STATIC_PROBE_URI]);
+  const result=await (await f.call('resources/read',{uri:STATIC_PROBE_URI},true,v)).json();
+  const [card]=ReadResourceResultSchema.parse(result.result).contents;
+  assert.equal(card.uri,STATIC_PROBE_URI);
+  assert.equal(card.mimeType,'text/html;profile=mcp-app');
+  assert.match(card.text,/Statische controle 54-K/);
+  assert.doesNotMatch(card.text,/<(?:script|a|iframe|button|link|img)\b|https?:|(?:href|src)=/i);
+  assert.equal(card._meta,undefined);
+  for(const uri of [PROBE_URI,PROBE_URI_LEGACY])assert.equal((await (await f.call('resources/read',{uri},true,v)).json()).error.code,-32602);
+ }
+ assert.equal((await f.call('resources/read',{uri:STATIC_PROBE_URI},false)).status,401);
+ const out=(await f.make()).result;
+ assert.deepEqual(out.structuredContent,{status:'STATIC_CARD_PROBE_READY',website_changed:false});
+ assert.equal(out._meta,undefined);
+ assert.equal((await f.http('https://hmp.example.test/_hmp/download-probe/'+('A'.repeat(43)))).status,404);
+ assert.equal((await (await f.call('tools/call',{name:PROBE_NAME,arguments:{source:'staging_fixture'}})).json()).result.isError,true);
+ assert.ok(f.diagnostics.some(x=>x.endsWith('reason=UI_RESOURCE_STATIC')));
+ assert.ok(f.diagnostics.every(x=>!x.includes(STATIC_PROBE_URI)));
 });
