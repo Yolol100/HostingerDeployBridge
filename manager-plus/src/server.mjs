@@ -10,7 +10,7 @@ import {createOAuthIssuer,oauthConfig} from './oauth-issuer.mjs';
 import {createSftpReader,sftpConfig} from './sftp-read.mjs';
 import {SftpStageStorage,NATIVE_QA_FIXTURE} from './sftp-stage-storage.mjs';
 import {BINARY_QA_FIXTURE} from './sftp-stage-storage.mjs';
-import {createBinaryDownloadProbe,PROBE_NAME,PROBE_URI,PROBE_ORIGIN,widgetMeta} from './binary-download-probe.mjs';
+import {createBinaryDownloadProbe,PROBE_NAME,PROBE_URI,PROBE_URI_LEGACY,PROBE_ORIGIN,widgetMeta} from './binary-download-probe.mjs';
 import {CANARY_APPROVAL,CANARY_SITE,CANARY_PLAN} from './sftp-write-canary.mjs';
 
 export const VERSION='0.3.25';
@@ -257,10 +257,14 @@ export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oa
      case 'server/discover':if(!modern)return error(-32601,'Method not found');return reply({supportedVersions:supported,capabilities:capability,instructions:INSTRUCTIONS});
      case 'ping':return reply({});
      case 'resources/list':case 'resources/read':{
-      if(!binaryDownloadProbe||!actor.scopes?.has('hosting:read'))return error(-32601,'Method not found');
+      if(!binaryDownloadProbe||!actor.scopes?.has('hosting:read')){reason='UI_RESOURCE_UNAVAILABLE';return error(-32601,'Method not found');}
       if(msg.method==='resources/list')return reply({resources:[{uri:PROBE_URI,name:'Hosting Manager Plus downloadproef',mimeType:binaryDownloadProbe.resource.mimeType}]});
-      if(msg.params?.uri!==PROBE_URI)return error(-32602,'Unknown resource');
-      return reply({contents:[binaryDownloadProbe.resource]});
+      const u=msg.params?.uri;
+      if(u!==PROBE_URI&&u!==PROBE_URI_LEGACY){reason='UI_RESOURCE_UNKNOWN';return error(-32602,'Unknown resource');}
+      // Clients may retain the old approved resource URI in an app snapshot.
+      // Only the exact historical URI is supported, with the same OAuth gate.
+      reason=u===PROBE_URI?'UI_RESOURCE_CURRENT':'UI_RESOURCE_LEGACY';
+      return reply({contents:[{...binaryDownloadProbe.resource,uri:u}]});
      }
      case 'tools/list':return reply({tools:toolCatalog});
      case 'tools/call':{
