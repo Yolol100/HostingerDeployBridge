@@ -162,3 +162,12 @@ for no-clobber; replace requires POSIX atomic rename. The candidate file is
 verified and fsynced first. No non-atomic fallback is permitted. Unsupported
 server behavior or ambiguous results demand manual reconciliation before retry.
 The additional text/delete tools are shown only when lifecycle is enabled.
+
+When the installed app still caches the old preparation tool catalog, the
+same opt-in staging lifecycle supports the pre-existing `prepare_text_change`
+only for the canonical QA path `test.concept-webactueel-4.com/hmp-file-lifecycle/probe.css`.
+Use SHA-256 of `HMP_QA_MISSING_BASELINE_V1` as the expected digest to prepare
+creation from supplied synthetic CSS bytes. Use the actual verified existing
+file hash and the exact text `[[HMP QA DELETE V1]]` to prepare deletion of that
+fixture. Neither form applies a change. The returned operation, hashes, exact
+scope and separate approval remain mandatory before apply or restore.

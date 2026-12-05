@@ -151,3 +151,21 @@ test('durable lifecycle over real SSH and the OpenSSH SFTP subsystem',async t=>{
   await new Promise(resolve=>server.close(resolve));
  }
 });
+
+test('cached installed-app test preparation is confined to one exact staging fixture',async()=>{
+ const {handler}=await import('../src/server.mjs');
+ const exact='test.concept-webactueel-4.com',path='hmp-file-lifecycle/probe.css',called=[];
+ const stage={target:(s,p)=>s===exact&&p.startsWith('hmp-file-lifecycle/'),
+  prepare:async(...p)=>{called.push(['create',p[3]]);return 'create';},
+  prepareDelete:async()=>{called.push(['delete']);return 'delete';},
+  prepareText:async()=>{called.push(['edit']);return 'edit';}};
+ const run=handler({provider:{},storage:{prepareText:async()=>{called.push(['ordinary']);return 'ordinary';}},policies:new Map(),sftpStage:stage});
+ const actor={subject:'owner',scopes:new Set(['hosting:read','hosting:stage'])};
+ const input={site:exact,path,expected_sha256:sha(Buffer.from('HMP_QA_MISSING_BASELINE_V1')),text:'.x{color:green}'};
+ assert.equal(await run('prepare_text_change',input,actor),'create');
+ assert.equal(await run('prepare_text_change',{...input,expected_sha256:sha(Buffer.from('old')),text:'[[HMP QA DELETE V1]]'},actor),'delete');
+ assert.equal(await run('prepare_text_change',{...input,path:'hmp-file-lifecycle/other.css'},actor),'edit');
+ assert.equal(await run('prepare_text_change',{...input,site:'example.com'},actor),'ordinary');
+ assert.deepEqual(called,[['create','create'],['delete'],['edit'],['ordinary']]);
+ await assert.rejects(run('prepare_text_change',{...input,text:'[[HMP QA DELETE V1]]'},actor),{code:'INVALID_TEXT_CHANGE'});
+});

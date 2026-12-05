@@ -1,6 +1,6 @@
 import http from 'node:http';
 import {pathToFileURL} from 'node:url';
-import {need,GateError,obj,domain,relative,filePath,createVerifier,safeUrl} from './security.mjs';
+import {need,GateError,obj,domain,relative,filePath,createVerifier,safeUrl,sha} from './security.mjs';
 import {HostingerProvider,ActiveReadProvider} from './provider.mjs';
 import {ScopedStorage,stagingPolicies} from './core.mjs';
 import {BRIDGE_TOOLS} from './bridge-protocol.mjs';
@@ -10,7 +10,7 @@ import {createSftpReader,sftpConfig} from './sftp-read.mjs';
 import {SftpStageStorage} from './sftp-stage-storage.mjs';
 import {CANARY_APPROVAL,CANARY_SITE,CANARY_PLAN} from './sftp-write-canary.mjs';
 
-export const VERSION='0.3.18';
+export const VERSION='0.3.19';
 const VERSIONS=['2025-03-26','2025-06-18','2025-11-25'];
 const MODERN_VERSION='2026-07-28';
 const MCP_META='io.modelcontextprotocol/';
@@ -86,7 +86,19 @@ export function handler({provider,storage,policies,sftp,sftpStage}){
     return sftpStage.prepare(actor.subject,args.site,args.path,args.operation,Buffer.from(args.text),hash);
    }
    case 'prepare_sftp_stage_delete':need(selected===sftpStage&&sftpStage,'STAGING_SFTP_ONLY');return sftpStage.prepareDelete(actor.subject,args);
-   case 'prepare_text_change':return selected.prepareText(actor.subject,args);
+   case 'prepare_text_change':{
+    // Temporary compatible preparation UI for one approved QA fixture.
+    // Ordinary text plans are unaffected, and this never applies a plan.
+    if(sftpStage&&selected===sftpStage&&args.site===CANARY_SITE&&args.path==='hmp-file-lifecycle/probe.css'){
+     obj(args,['site','path','expected_sha256','text']);
+     if(args.expected_sha256===sha(Buffer.from('HMP_QA_MISSING_BASELINE_V1'))){
+      need(typeof args.text==='string'&&args.text!==''&&Buffer.byteLength(args.text)<=65536&&args.text!=='[[HMP QA DELETE V1]]','INVALID_TEXT_CHANGE');
+      return sftpStage.prepare(actor.subject,args.site,args.path,'create',Buffer.from(args.text));
+     }
+     if(args.text==='[[HMP QA DELETE V1]]')return sftpStage.prepareDelete(actor.subject,{site:args.site,path:args.path,expected_sha256:args.expected_sha256});
+    }
+    return selected.prepareText(actor.subject,args);
+   }
    case 'apply_file_plan':{
     if(args?.plan_id!=='sftp-write-canary-v1')return selected.apply(actor.subject,args);
     obj(args,['plan_id','approval_sha256','site','path']);
