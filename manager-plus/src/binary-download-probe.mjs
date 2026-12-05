@@ -6,12 +6,23 @@ import {BINARY_QA_SHA256} from './sftp-stage-storage.mjs';
 export const PROBE_NAME='download_binary_probe';
 export const PROBE_URI_LEGACY='ui://hosting-manager-plus/binary-download-probe.html';
 export const PROBE_URI='ui://hosting-manager-plus/binary-download-probe-v2.html';
+export const STATIC_PROBE_URI='ui://hosting-manager-plus/static-card-probe-v1.html';
 export const PROBE_ORIGIN='https://ambient-red-salmon-75.hostingersite.com';
 const ROUTE='/_hmp/download-probe/';
 const PNG=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGNgsKm48+EXAAiBA3tZR6ijAAAAAElFTkSuQmCC','base64');
 const HEADERS={'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Robots-Tag':'noindex, nofollow','Content-Security-Policy':"default-src 'none'; sandbox"};
 const TTL=120_000, CAP=16;
 export const widgetMeta=Symbol('private widget-only metadata');
+
+// A control for resource rendering, deliberately independent of link issuance and the UI bridge.
+export function createStaticCardProbe(){
+ return {
+  issue(source){need(source==='self_test','UNKNOWN_BINARY_PROBE_SOURCE');return {status:'STATIC_CARD_PROBE_READY',website_changed:false};},
+  serve(){return false;},
+  resource:{uri:STATIC_PROBE_URI,mimeType:'text/html;profile=mcp-app',
+   text:'<!doctype html><html lang="nl"><head><meta charset="utf-8"><title>Kaartproef</title></head><body><main><h1>HMP-kaartproef</h1><p>Statische controle 54-K</p></main></body></html>'}
+ };
+}
 
 export function createBinaryDownloadProbe({origin, now=Date.now, stagingRead}){
  const tickets=new Map();
