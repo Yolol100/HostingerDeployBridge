@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mountProbe} from '../widget/binary-probe-view.mjs';
 import {createServer,handler,staticCardTool,TOOLS} from '../src/server.mjs';
-import {createBinaryDownloadProbe,createStaticCardProbe,STATIC_PROBE_URI,PROBE_NAME,PROBE_URI,PROBE_URI_LEGACY,widgetMeta,LINK_PROBE_NAME,LINK_PROBE_PATH,createSyntheticLinkProbe} from '../src/binary-download-probe.mjs';
+import {createBinaryDownloadProbe,createStaticCardProbe,STATIC_PROBE_URI,PROBE_NAME,PROBE_URI,PROBE_URI_LEGACY,widgetMeta,LINK_PROBE_NAME,LINK_PROBE_PATH,LINK_PROBE_RAW_PATH,createSyntheticLinkProbe} from '../src/binary-download-probe.mjs';
 import {BINARY_QA_SHA256} from '../src/sftp-stage-storage.mjs';
 import {sha} from '../src/security.mjs';
 
@@ -218,8 +218,10 @@ test('widgetless MCP resource link serves one exact immutable public PNG and no 
  const off=await fixture(t,{probe:false});
  const on=await fixture(t,{probe:false,linkOnly:true});
  const request={name:LINK_PROBE_NAME,arguments:{}};
- const localHref='https://hmp.example.test'+LINK_PROBE_PATH;
- assert.equal((await off.http(localHref)).status,404);
+ const localHref='https://hmp.example.test'+LINK_PROBE_RAW_PATH;
+ const preview='https://hmp.example.test'+LINK_PROBE_PATH;
+ const chatHref=localHref+'?utm_source=chatgpt.com';
+ for(const href of [localHref,chatHref,preview])assert.equal((await off.http(href)).status,404);
  assert.ok(!(await (await off.call('tools/list')).json()).result.tools.some(x=>x.name===LINK_PROBE_NAME));
  assert.equal((await on.call('tools/call',request,false)).status,401);
  const bad=await (await on.call('tools/call',{...request,arguments:{site:'test.example.com'}})).json();
@@ -228,14 +230,19 @@ test('widgetless MCP resource link serves one exact immutable public PNG and no 
  assert.equal(reply.structuredContent.href,localHref);
  assert.equal(reply.structuredContent.website_changed,false);
  assert.equal(reply._meta,undefined);
- assert.deepEqual(ResourceLinkSchema.parse(reply.content[1]),{type:'resource_link',uri:localHref,name:'hmp-proef.png',mimeType:'image/png',size:72});
- for(const forbidden of [localHref+'?x=1',localHref+'/other.txt','https://hmp.example.test/_hmp/synthetic-fixture/v1/other.png']){
+ assert.deepEqual(ResourceLinkSchema.parse(reply.content[1]),{type:'resource_link',uri:localHref,name:'hmp-proef.png',mimeType:'application/octet-stream',size:72});
+ for(const forbidden of [localHref+'?x=1',chatHref+'&x=1',localHref+'?utm_source=other',localHref+'/other.txt','https://hmp.example.test/_hmp/synthetic-fixture/v1/other.png']){
   assert.equal((await on.http(forbidden)).status,404);
  }
  assert.equal((await on.http(localHref,'POST')).status,404);
- const file=await on.http(localHref);
- assert.equal(file.status,200);
- assert.equal(file.headers.get('content-disposition'),'attachment; filename="hmp-proef.png"');
- assert.equal(file.headers.get('cache-control'),'private, no-store');
- assert.equal(sha(Buffer.from(await file.arrayBuffer())),BINARY_QA_SHA256);
+ for(const href of [localHref,chatHref,preview]){
+  const file=await on.http(href);
+  assert.equal(file.status,200);
+  assert.equal(file.headers.get('content-type'),href===preview?'image/png':'application/octet-stream');
+  assert.equal(file.headers.get('content-disposition'),'attachment; filename="hmp-proef.png"');
+  assert.equal(file.headers.get('x-content-type-options'),'nosniff');
+  assert.equal(file.headers.get('cache-control'),'private, no-store');
+  const data=Buffer.from(await file.arrayBuffer());assert.equal(data.length,72);
+  assert.equal(sha(data),BINARY_QA_SHA256);
+ }
 });
