@@ -8,7 +8,7 @@ import {BRIDGE_TOOLS} from './bridge-protocol.mjs';
 import {createBridgeVerifier} from './bridge-verifier.mjs';
 import {createOAuthIssuer,oauthConfig} from './oauth-issuer.mjs';
 import {createSftpReader,sftpConfig,EXTENSION_BASELINE_FILES} from './sftp-read.mjs';
-import {SftpStageStorage,ExtensionCommentStorage,NATIVE_QA_FIXTURE} from './sftp-stage-storage.mjs';
+import {SftpStageStorage,ExtensionCommentStorage,StagingMoveStorage,NATIVE_QA_FIXTURE} from './sftp-stage-storage.mjs';
 import {BINARY_QA_FIXTURE} from './sftp-stage-storage.mjs';
 import {createBinaryDownloadProbe,createStaticCardProbe,STATIC_PROBE_URI,PROBE_NAME,PROBE_URI,PROBE_URI_LEGACY,PROBE_ORIGIN,widgetMeta} from './binary-download-probe.mjs';
 import {CANARY_APPROVAL,CANARY_SITE,CANARY_PLAN,MOVE_APPROVAL} from './sftp-write-canary.mjs';
@@ -35,11 +35,14 @@ const approval=object({plan_id:str,approval_sha256:str,site,path:rel});
 // Mirror the ext-apps registerAppTool descriptor, plus ChatGPT's documented alias.
 // Keep all three markers bound to the same exact registered resource.
 const cardMeta=uri=>({ui:{resourceUri:uri},'ui/resourceUri':uri,'openai/outputTemplate':uri});
+const movePaths={site,from_path:rel,to_path:rel};
+const moveApproval=object({...movePaths,plan_id:str,approval_sha256:str});
 const file=object({download_url:str,file_id:str,mime_type:str,file_name:str},['download_url','file_id']);
 function tool(name,title,description,inputSchema,write=false,destructive=false,extra={}){
   const securitySchemes=[{type:'oauth2',scopes:write?['hosting:read','hosting:stage']:['hosting:read']}];
   return {name,title,description,inputSchema,securitySchemes,annotations:{readOnlyHint:!write,destructiveHint:destructive,idempotentHint:!write,openWorldHint:true},_meta:{securitySchemes,...extra}};
 }
+const SCOPED_MOVE_TOOLS=['prepare_staging_move','apply_staging_move','restore_staging_move'];
 const EXTENSION_COMMENT_TOOLS=['prepare_staging_extension_comment','apply_staging_extension_comment','restore_staging_extension_comment'];
 export const EXTENSION_BASELINE_TOOL='inspect_staging_extension_file';
 const STAGING_CDN_TOOL='clear_concept4_staging_cdn';
@@ -52,6 +55,9 @@ export const TOOLS=[
  tool('read_preview','Read provider text preview','Read up to 200 lines of a supported text file. Not a lossless backup.',object({site,path:rel})),
  tool('read_exact_text','Read exact authorized staging text','Read original UTF-8 bytes and SHA-256 from verified local staging or an independently approved SFTP test file. A public probe reports byte count and hash only; an explicitly pinned public theme stylesheet can return exact text.',object({site,path:rel})),
  {...tool(PROBE_NAME,'Download sinthetisch proefbestand','Maak een eenmalige download voor alleen de vaste synthetische PNG. Geen klantbestanden of wijzigingen.',object({source:{type:'string',enum:['self_test','staging_fixture']}}),false,false,cardMeta(PROBE_URI)),annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:false,openWorldHint:false}},
+ tool(SCOPED_MOVE_TOOLS[0],'Prepare a Concept 4 staging file move','Only existing UTF-8 TXT or CSS files in the managed staging test directory and pre-existing private subdirectories. Plan only; use explicit approval for the exact source and destination.',object({...movePaths,expected_sha256:str}),true),
+ tool(SCOPED_MOVE_TOOLS[1],'Apply exact approved staging file move','Apply only the approved move plan on Concept 4, without replacing an existing destination.',moveApproval,true,true),
+ tool(SCOPED_MOVE_TOOLS[2],'Restore a moved staging file','Return the moved file to its exact original path after explicit approval, only if the expected file still matches and original path is empty.',moveApproval,true,true),
  tool(EXTENSION_COMMENT_TOOLS[0],'Prepare fixed staging comment','Concept 4 only. Prepare the one approved marker on one inactive fixed extension file; privately saves the original. No website write yet.',object({site,path:rel,expected_sha256:str}),true),
  tool(EXTENSION_COMMENT_TOOLS[1],'Apply approved fixed staging comment','Apply one exact approved fixed comment plan on Concept 4 staging. Immediately use the matching restore operation; never retry on uncertain outcome.',approval,true,true),
  tool(EXTENSION_COMMENT_TOOLS[2],'Restore exact staging extension file','Restore a fixed comment test from its verified exact private original and recheck SHA-256, mode and ownership.',approval,true,true),
@@ -79,7 +85,7 @@ export function staticCardTool(toolDescriptor){
   _meta:{...toolDescriptor._meta,...cardMeta(STATIC_PROBE_URI)}};
 }
 
-export function handler({provider,storage,policies,sftp,sftpStage,extensionComments,concept4CdnProvider,cdnTargets=new Map(),cdnProvider,wpCacheTargets=new Map(),binaryDownloadProbe,zipCanaryEnabled=false}){
+export function handler({provider,storage,policies,sftp,sftpStage,extensionComments,stagingMoves,concept4CdnProvider,cdnTargets=new Map(),cdnProvider,wpCacheTargets=new Map(),binaryDownloadProbe,zipCanaryEnabled=false}){
  let concept4CdnAttempted=false;
  return async function call(name,args,actor){
   const desc=TOOLS.find(t=>t.name===name);need(desc,'UNKNOWN_TOOL');
@@ -137,6 +143,9 @@ export function handler({provider,storage,policies,sftp,sftpStage,extensionComme
    case 'list_files':{obj(args,['site','directory'],['offset']);const r=await provider.resolve(domain(args.site));return provider.listFiles(r,relative(args.directory,true),args.offset??0);}
    case 'read_preview':{obj(args,['site','path']);need(/\.(php|css|js|mjs|html|htm|json|txt|md)$/i.test(args.path),'TEXT_FILE_REQUIRED');const r=await provider.resolve(domain(args.site));return provider.preview(r,filePath(args.path));}
    case 'read_exact_text':{obj(args,['site','path']);if(selected===sftpStage)return sftpStage.readText(args.site,args.path);if(sftp?.configured(args.site))return sftp.read(args.site,args.path);return storage.readText(args.site,args.path);}
+   case SCOPED_MOVE_TOOLS[0]:need(stagingMoves,'STAGING_MOVE_NOT_ENABLED');return stagingMoves.prepareMove(actor.subject,args);
+   case SCOPED_MOVE_TOOLS[1]:need(stagingMoves,'STAGING_MOVE_NOT_ENABLED');return stagingMoves.turnMove(actor.subject,args,false);
+   case SCOPED_MOVE_TOOLS[2]:need(stagingMoves,'STAGING_MOVE_NOT_ENABLED');return stagingMoves.turnMove(actor.subject,args,true);
    case EXTENSION_COMMENT_TOOLS[0]:need(extensionComments,'EXTENSION_COMMENT_NOT_ENABLED');return extensionComments.prepareComment(actor.subject,args);
    case EXTENSION_COMMENT_TOOLS[1]:need(extensionComments,'EXTENSION_COMMENT_NOT_ENABLED');return extensionComments.applyComment(actor.subject,args);
    case EXTENSION_COMMENT_TOOLS[2]:need(extensionComments,'EXTENSION_COMMENT_NOT_ENABLED');return extensionComments.restoreComment(actor.subject,args);
@@ -231,7 +240,7 @@ const MAX_BODY=256*1024;
 const HEADERS={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
 function send(res,status,value=null,extra={}){const b=value===null?null:JSON.stringify(value);res.writeHead(status,{...HEADERS,...extra,...(b===null?{}:{'Content-Type':'application/json; charset=utf-8','Content-Length':Buffer.byteLength(b)})});res.end(b??undefined);}
 async function body(req){let total=0;const chunks=[];const advertised=req.headers['content-length'];need(advertised===undefined||/^\d+$/.test(advertised)&&Number(advertised)<=MAX_BODY,'BODY_TOO_LARGE');for await(const c of req){total+=c.length;need(total<=MAX_BODY,'BODY_TOO_LARGE');chunks.push(c);}const raw=Buffer.concat(chunks);try{return {message:JSON.parse(raw),raw};}catch{throw new GateError('INVALID_JSON');}}
-export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oauthHandler,allowedOrigins=['https://chatgpt.com'],acceptedHosts=[],toolCatalog=TOOLS.filter(t=>t.name!==PROBE_NAME&&t.name!==ZIP_CANARY_TOOL&&t.name!==EXTENSION_BASELINE_TOOL&&t.name!==STAGING_CDN_TOOL&&!EXTENSION_COMMENT_TOOLS.includes(t.name)&&t.name!=='run_sftp_move_canary'),binaryDownloadProbe,validateMessage,protectedMetadata=true,modernProtocol=false,diagnostic=()=>{}}){
+export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oauthHandler,allowedOrigins=['https://chatgpt.com'],acceptedHosts=[],toolCatalog=TOOLS.filter(t=>t.name!==PROBE_NAME&&t.name!==ZIP_CANARY_TOOL&&t.name!==EXTENSION_BASELINE_TOOL&&t.name!==STAGING_CDN_TOOL&&!EXTENSION_COMMENT_TOOLS.includes(t.name)&&!SCOPED_MOVE_TOOLS.includes(t.name)&&t.name!=='run_sftp_move_canary'),binaryDownloadProbe,validateMessage,protectedMetadata=true,modernProtocol=false,diagnostic=()=>{}}){
  const resource=new URL('/mcp',publicUrl).href,metadata=new URL('/.well-known/oauth-protected-resource/mcp',publicUrl).href;
  const host=new URL(publicUrl).host;const hosts=new Set([host,...acceptedHosts]);const origins=new Set([...allowedOrigins,new URL(publicUrl).origin]);let active=0,traceWindow=0,traceCount=0;
  const server=http.createServer({maxHeaderSize:32768,requestTimeout:30000,headersTimeout:10000},async(req,res)=>{
@@ -380,6 +389,10 @@ export function configure(env=process.env){
  if(binaryProbeEnabled||staticCardEnabled)need(hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN,'BINARY_PROBE_OWNER_OR_ORIGIN_NOT_AUTHORIZED');
  if(binaryStage!==undefined)need(binaryProbeEnabled&&binaryStage==='test.webactueel.nl'&&fixtureOnlySites.has(binaryStage),'BINARY_PROBE_STAGE_NOT_AUTHORIZED');
  const sftpStage=stageEnabled?new SftpStageStorage({transport:sftp,provider:readProvider,policies:sftpStagePolicies,stateDir:env.HMP_SFTP_LIFECYCLE_STATE_DIR,enabled:true,downloadHosts,fixtureOnlySites,binaryFixtureSites:new Set(binaryStage?[binaryStage]:[])}):undefined;
+ const scopedMoveEnabled=stageEnabled&&hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&
+  sftpStagePolicies.has(CANARY_SITE)&&env.HMP_CONCEPT4_SCOPED_STAGE_MOVE==='true';
+ const stagingMoves=scopedMoveEnabled?new StagingMoveStorage({transport:sftp,provider:readProvider,policies:new Map([[CANARY_SITE,sftpStagePolicies.get(CANARY_SITE)]]),
+  stateDir:env.HMP_SFTP_LIFECYCLE_STATE_DIR,enabled:true}):undefined;
  const canCdnBinding=bindings.get(CANARY_SITE);
  const concept4CdnEnabled=stageEnabled&&hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&
   sftpStagePolicies.has(CANARY_SITE)&&canCdnBinding?.parent==='concept-webactueel-4.com'&&env.HMP_CONCEPT4_STAGING_CDN_PROBE==='true';
@@ -391,7 +404,7 @@ export function configure(env=process.env){
   stateDir:env.HMP_SFTP_LIFECYCLE_STATE_DIR,enabled:true}):undefined;
  const binaryDownloadProbe=staticCardEnabled?createStaticCardProbe():binaryProbeEnabled?createBinaryDownloadProbe({origin:publicUrl,stagingRead:binaryStage?async()=>(await sftpStage.readBinaryFixture(binaryStage,BINARY_QA_FIXTURE)).data:undefined}):undefined;
  const storage=new ScopedStorage({provider,policies,stateDir:env.HMP_PRIVATE_STATE_DIR,enabled:env.HMP_ENABLE_LOCAL_WRITES==='true'&&env.HMP_DURABLE_STATE_CONFIRMED==='true',downloadHosts});
- return {publicUrl,issuer,...authentication,binaryDownloadProbe,invoke:handler({provider:readProvider,storage,policies,sftp,sftpStage,extensionComments,concept4CdnProvider,cdnTargets,wpCacheTargets,cdnProvider:provider,binaryDownloadProbe,zipCanaryEnabled}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{toolCatalog:TOOLS.filter(t=>(canaryEnabled||t.name!=='run_sftp_write_canary')&&(moveCanaryEnabled||t.name!=='run_sftp_move_canary')&&(stageEnabled||!t.name.startsWith('prepare_sftp_stage_'))&&(cdnTargets.size>0||t.name!=='clear_site_cdn')&&(binaryProbeEnabled||staticCardEnabled||t.name!==PROBE_NAME)&&(zipCanaryEnabled||t.name!==ZIP_CANARY_TOOL)&&(extensionBaselineEnabled||t.name!==EXTENSION_BASELINE_TOOL)&&(extensionCommentEnabled||!EXTENSION_COMMENT_TOOLS.includes(t.name))&&(concept4CdnEnabled||t.name!==STAGING_CDN_TOOL)).map(t=>staticCardEnabled&&t.name===PROBE_NAME?staticCardTool(t):t)})};
+ return {publicUrl,issuer,...authentication,binaryDownloadProbe,invoke:handler({provider:readProvider,storage,policies,sftp,sftpStage,extensionComments,stagingMoves,concept4CdnProvider,cdnTargets,wpCacheTargets,cdnProvider:provider,binaryDownloadProbe,zipCanaryEnabled}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{toolCatalog:TOOLS.filter(t=>(canaryEnabled||t.name!=='run_sftp_write_canary')&&(moveCanaryEnabled||t.name!=='run_sftp_move_canary')&&(stageEnabled||!t.name.startsWith('prepare_sftp_stage_'))&&(cdnTargets.size>0||t.name!=='clear_site_cdn')&&(binaryProbeEnabled||staticCardEnabled||t.name!==PROBE_NAME)&&(zipCanaryEnabled||t.name!==ZIP_CANARY_TOOL)&&(extensionBaselineEnabled||t.name!==EXTENSION_BASELINE_TOOL)&&(extensionCommentEnabled||!EXTENSION_COMMENT_TOOLS.includes(t.name))&&(concept4CdnEnabled||t.name!==STAGING_CDN_TOOL)&&(scopedMoveEnabled||!SCOPED_MOVE_TOOLS.includes(t.name))).map(t=>staticCardEnabled&&t.name===PROBE_NAME?staticCardTool(t):t)})};
 }
 export function startServer(env=process.env){
  let options;try{options=configure(env);}catch{ // A partially configured service exposes no tools or provider access.
