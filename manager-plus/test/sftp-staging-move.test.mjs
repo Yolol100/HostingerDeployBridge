@@ -1,0 +1,86 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {lstat,mkdtemp,readFile,readdir,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {StagingMoveStorage} from '../src/sftp-stage-storage.mjs';
+import {stagingPolicies} from '../src/core.mjs';
+import {handler} from '../src/server.mjs';
+import {GateError,sha} from '../src/security.mjs';
+
+const site='test.concept-webactueel-4.com',parent='concept-webactueel-4.com';
+const parentRoot='/home/u123/domains/'+parent+'/public_html',root=parentRoot+'/test';
+const folder='hmp-file-lifecycle',from=folder+'/draft.css',to=folder+'/move-review/final.css';
+const identity={domain:site,parent,root,parentRoot,relativeRoot:'test',type:'wordpress',account:'u123',order:10};
+const source=Buffer.from('.synthetic { color: teal }\n'),owner='user-fixture';
+const args={site,from_path:from,to_path:to,expected_sha256:sha(source)};
+const accept=p=>({site,from_path:p.from_path,to_path:p.to_path,plan_id:p.plan_id,approval_sha256:p.approval_sha256});
+async function fixture(t,{subdir=true,failAfterRename=false}={}){
+ const stateDir=await mkdtemp(join(tmpdir(),'hmp-move-journal-'));
+ t.after(()=>rm(stateDir,{recursive:true,force:true}));
+ const fs=new Map();
+ const dir=(path,mode=0o700)=>fs.set(path,{mode,isDir:true,uid:41,gid:42,mtime:7});
+ dir(root,0o755);dir(root+'/'+folder);if(subdir)dir(root+'/'+folder+'/move-review');
+ const file=(path,bytes)=>fs.set(root+'/'+path,{mode:0o600,isDir:false,uid:41,gid:42,mtime:8,bytes});
+ file(from,source);
+ const get=p=>{if(!fs.has(p))throw Object.assign(Error('not found'),{code:2});return fs.get(p);};
+ const stat=f=>({...f,size:f.bytes?.length??0,isFile:()=>!f.isDir,isDirectory:()=>f.isDir});
+ const wrap=f=>(...a)=>{const cb=a.pop();try{cb(null,f(...a));}catch(e){cb(e);}};
+ const mutations=[];
+ const wire={
+  lstat:wrap(p=>stat(get(p))),realpath:wrap(p=>{get(p);return p;}),
+  open:wrap((p,flags)=>{assert.equal(flags,'r');get(p);return p;}),fstat:wrap(p=>stat(get(p))),
+  read:wrap((p,b,off,n,pos)=>get(p).bytes.copy(b,off,pos,pos+n)),close:wrap(()=>{}),
+  rename:wrap((a,b)=>{if(fs.has(b))throw new Error('no overwrite');const x=get(a);mutations.push([a,b]);fs.set(b,x);fs.delete(a);if(failAfterRename)throw Error('ack lost');})
+ };
+ const storage=new StagingMoveStorage({transport:{withStagingSession:async(s,fn)=>{assert.equal(s,site);return fn(wire,root);}},provider:{resolve:async()=>identity},enabled:true,stateDir,
+   policies:stagingPolicies([{site,parent,root,prefixes:[folder],allowCreate:false,allowCache:false}])});
+ return {storage,stateDir,fs,file,mutations};
+}
+test('approved stages may move within the managed tree then restore unchanged complete bytes and modes',async t=>{
+ const f=await fixture(t);
+ const p=await f.storage.prepareMove(owner,args);assert.equal(p.status,'MOVE_PLAN_PREPARED_NO_WEBSITE_WRITE');
+ assert.equal(f.mutations.length,0);
+ assert.deepEqual(await readFile(join(f.stateDir,p.plan_id,'old.bin')),source);
+ assert.equal((await lstat(join(f.stateDir,p.plan_id,'old.bin'))).mode&0o777,0o600);
+ const a=accept(p);
+ await assert.rejects(f.storage.turnMove('different-owner',a,false),{code:'PLAN_OWNER_OR_TARGET_MISMATCH'});
+ await assert.rejects(f.storage.turnMove(owner,{...a,to_path:folder+'/other.css'},false),{code:'PLAN_OWNER_OR_TARGET_MISMATCH'});
+ const r=await f.storage.turnMove(owner,a,false);
+ assert.equal(r.status,'STAGING_MOVE_VERIFIED');assert.equal(r.sha256,sha(source));
+ assert.equal(f.fs.has(root+'/'+from),false);
+ assert.deepEqual(f.fs.get(root+'/'+to),{mode:0o600,isDir:false,uid:41,gid:42,mtime:8,bytes:source});
+ await assert.rejects(f.storage.turnMove(owner,a,false),{code:'MOVE_PLAN_INVALID_STATE'});
+ const rr=await f.storage.turnMove(owner,a,true);
+ assert.equal(rr.status,'STAGING_MOVE_RESTORED');
+ assert.deepEqual(f.fs.get(root+'/'+from).bytes,source);assert.equal(f.fs.has(root+'/'+to),false);
+ assert.deepEqual(f.mutations,[[root+'/'+from,root+'/'+to],[root+'/'+to,root+'/'+from]]);
+});
+test('same-directory rename works and an occupied destination never gets replaced',async t=>{
+ const f=await fixture(t);const alternate=folder+'/final.css';const p=await f.storage.prepareMove(owner,{...args,to_path:alternate});
+ f.file(alternate,Buffer.from('existing'));
+ await assert.rejects(f.storage.turnMove(owner,accept(p),false),{code:'MOVE_PLAN_BASELINE_OR_DESTINATION_CHANGED'});
+ assert.equal(f.mutations.length,0);
+ assert.equal(f.fs.get(root+'/'+alternate).bytes.toString(),'existing');
+ f.fs.delete(root+'/'+alternate);
+ assert.equal((await f.storage.turnMove(owner,accept(p),false)).to_path,alternate);
+ assert.equal((await f.storage.turnMove(owner,accept(p),true)).to_path,from);
+});
+test('invalid scope and missing directories or unapproved types are refused with no remote writes',async t=>{
+ const f=await fixture(t,{subdir:false});
+ for(const delta of [{site:parent},{to_path:folder+'/other.txt'},{to_path:'wp-content/themes/theme/style.css'},{to_path:from},{from_path:folder+'/a.php'}])
+  await assert.rejects(f.storage.prepareMove(owner,{...args,...delta}),{code:'MOVE_PLAN_PATH_NOT_AUTHORIZED'});
+ await assert.rejects(f.storage.prepareMove(owner,args),{code:'MOVE_PLAN_DIRECTORY_NOT_PRIVATE'});
+ assert.equal(f.mutations.length,0);assert.deepEqual(await readdir(f.stateDir),[]);
+ const actor={subject:owner,scopes:new Set(['hosting:read'])};
+ await assert.rejects(handler({})('prepare_staging_move',args,actor),{code:'INSUFFICIENT_SCOPE'});
+ await assert.rejects(handler({})('prepare_staging_move',args,{...actor,scopes:new Set(['hosting:read','hosting:stage'])}),{code:'STAGING_MOVE_NOT_ENABLED'});
+});
+test('ambiguous rename outcome retains private original and disables further writes to the staging site',async t=>{
+ const f=await fixture(t,{failAfterRename:true});const p=await f.storage.prepareMove(owner,args);
+ await assert.rejects(f.storage.turnMove(owner,accept(p),false),{code:'RECOVERY_REQUIRED_DO_NOT_RETRY'});
+ assert.deepEqual(await readFile(join(f.stateDir,p.plan_id,'old.bin')),source);
+ assert.deepEqual(JSON.parse(await readFile(join(f.stateDir,p.plan_id,'state.json'),'utf8')),{status:'recovery_required'});
+ await assert.rejects(f.storage.turnMove(owner,accept(p),true),{code:'SITE_RELEASE_LOCKED_RECONCILE_WITH_OPERATOR'});
+ assert.equal(f.mutations.length,1);
+});
