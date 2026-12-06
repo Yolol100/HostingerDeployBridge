@@ -230,7 +230,7 @@ test('widgetless MCP resource link serves one exact immutable public PNG and no 
  assert.equal(reply.structuredContent.href,localHref);
  assert.equal(reply.structuredContent.website_changed,false);
  assert.equal(reply._meta,undefined);
- assert.deepEqual(ResourceLinkSchema.parse(reply.content[1]),{type:'resource_link',uri:localHref,name:'hmp-proef.png',mimeType:'application/octet-stream',size:72});
+ assert.deepEqual(ResourceLinkSchema.parse(reply.content[1]),{type:'resource_link',uri:localHref,name:'hmp-proef.bin',mimeType:'application/octet-stream',size:72});
  for(const forbidden of [localHref+'?x=1',chatHref+'&x=1',localHref+'?utm_source=other',localHref+'/other.txt','https://hmp.example.test/_hmp/synthetic-fixture/v1/other.png']){
   assert.equal((await on.http(forbidden)).status,404);
  }
@@ -239,9 +239,10 @@ test('widgetless MCP resource link serves one exact immutable public PNG and no 
   const file=await on.http(href);
   assert.equal(file.status,200);
   assert.equal(file.headers.get('content-type'),href===preview?'image/png':'application/octet-stream');
-  assert.equal(file.headers.get('content-disposition'),'attachment; filename="hmp-proef.png"');
+  assert.equal(file.headers.get('content-disposition'),"attachment; filename=\""+(href===preview?'hmp-proef.png':'hmp-proef.bin')+'"');
   assert.equal(file.headers.get('x-content-type-options'),'nosniff');
-  assert.equal(file.headers.get('cache-control'),'private, no-store');
+  assert.equal(file.headers.get('cache-control'),href===preview?'private, no-store':'private, no-store, no-transform');
+  assert.equal(file.headers.get('x-hmp-fixture-route'),href===preview?undefined:'opaque-v1');
   const data=Buffer.from(await file.arrayBuffer());assert.equal(data.length,72);
   assert.equal(sha(data),BINARY_QA_SHA256);
  }
