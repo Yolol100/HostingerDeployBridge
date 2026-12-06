@@ -191,7 +191,7 @@ test('owner can select two different pinned files, without exposing bytes or cha
  const reads=[], contents=new Map([[a,'/* buttons */'],[b,'/* l10n */']]);
  const pins=new Map([...contents].map(([path,body])=>[path,{size:Buffer.byteLength(body),sha256:digest(body)}]));
  for(const [path,body] of contents)pins.get(path).sha256=createHash('sha256').update(body).digest('hex');
- const s=await setup(t,{packageDownload:{targets:new Map([[site,{}]]),approvedCss:pins,
+ const s=await setup(t,{packageDownload:{targets:new Map([[site,{}]]),approvedCss:new Map([[site,{type:'other',files:pins}]]),
   read:async(k,path)=>{reads.push([k,path]);return cssReceipt(contents.get(path),path);}}});
  for(const path of [undefined,'wp-config.php','wp-includes/css/../buttons.min.css',a+'\n']){
   await assert.rejects(s.probe.issue(actor,site,path),/PACKAGE_SAVE_FILE_NOT_ALLOWED/);
@@ -220,4 +220,27 @@ test('owner can select two different pinned files, without exposing bytes or cha
   assert.equal((await s.request(url+'/download','POST',hdr)).status,403);
  }
  assert.deepEqual(reads,[[site,a],[site,b],[site,a],[site,b]]);
+});
+
+
+test('approved path, digest and grant cannot cross staging sites',async t=>{
+ const a='test.first.example', b='test.second.example', same='wp-includes/css/buttons.min.css', aOnly='wp-admin/css/l10n.min.css';
+ const text=new Map([[a,'first CSS'],[b,'second CSS']]);
+ const pin=site=>({size:Buffer.byteLength(text.get(site)),sha256:createHash('sha256').update(text.get(site)).digest('hex')});
+ const css=new Map([[a,{files:new Map([[same,pin(a)],[aOnly,pin(a)]])}],[b,{files:new Map([[same,pin(b)]])}]]);
+ const reads=[];
+ const s=await setup(t,{packageDownload:{targets:new Map([[a,{}],[b,{}]]),approvedCss:css,read:async (site,path)=>{
+  reads.push([site,path]); return cssReceipt(text.get(site),path);
+ }}});
+ await assert.rejects(s.probe.issue(actor,b,aOnly),/PACKAGE_SAVE_FILE_NOT_ALLOWED/);
+ assert.deepEqual(reads,[]);
+ const one=await s.probe.issue(actor,a,same), two=await s.probe.issue(actor,b,same);
+ assert.notEqual(one.sha256,two.sha256);
+ assert.equal(one.site,a); assert.equal(two.site,b);
+ const u=new URL(one.open_url).pathname,v=new URL(two.open_url).pathname;
+ const flow=await s.login(u), signed=await s.request(flow.cb,'GET',{Cookie:flow.flow});
+ const headers={Origin:origin,Cookie:signed.headers['set-cookie'][1].split(';')[0]};
+ assert.equal((await s.request(v+'/download','POST',headers)).status,403);
+ assert.equal((await s.request(u+'/download','POST',headers)).body.toString(),text.get(a));
+ assert.deepEqual(reads,[[a,same],[b,same],[a,same]]);
 });
