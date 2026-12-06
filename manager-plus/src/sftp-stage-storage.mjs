@@ -85,9 +85,9 @@ export class SftpStageStorage extends SftpJournalStorage{
   need(this.target(sc.site.domain,rel),'SFTP_LIFECYCLE_PATH_NOT_ALLOWED');
   return {full:sc.site.root+'/'+rel};
  }
- async prepare(subject,site,rel,operation,data,expected=null){
+ async prepare(subject,site,rel,operation,data,expected=null,options){
   need(this.target(site,rel)&&Buffer.isBuffer(data)&&data.length<=MAX,'SFTP_LIFECYCLE_PATH_OR_SIZE');
-  return super.prepare(subject,site,rel,operation,data,expected);
+  return super.prepare(subject,site,rel,operation,data,expected,options);
  }
  async prepareDelete(subject,args){
   obj(args,['site','path','expected_sha256']);
@@ -104,11 +104,11 @@ export class SftpStageStorage extends SftpJournalStorage{
    return fileSnapshot(s,full,parent);
   });
  }
- async put(sc,rel,data,expected,wanted){
+ async put(sc,rel,data,expected,wanted,{requireExistingDirectory=false}={}){
   const {full}=await this.locate(sc,rel);need(data.length<=MAX,'SFTP_FILE_TOO_LARGE');
   return this.transport.withStagingSession(sc.site.domain,async(s,root)=>{
    need(root===sc.site.root,'TARGET_CHANGED_AFTER_PLAN');
-   const canCreate=expected===null&&this.fixtureOnlySites.has(sc.site.domain)&&rel===NATIVE_QA_FIXTURE;
+   const canCreate=!requireExistingDirectory&&expected===null&&this.fixtureOnlySites.has(sc.site.domain)&&rel===NATIVE_QA_FIXTURE;
    let parent=await checkedDirectory(s,root,canCreate);
    if(parent.absent){
     need(parent.uid===wanted.uid&&parent.gid===wanted.gid,'SFTP_STAGE_OWNER_UNVERIFIED');
