@@ -165,8 +165,8 @@ export function packageSaveSettings(raw,bindings,staging){
  return {targets:packageSaveTargets(raw,bindings,staging),coreButtons:false};
 }
 
-export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.Client(),canaryEnabled=false,moveCanaryEnabled=false,moveCanarySite=CANARY_SITE,extensionBaselineEnabled=false,packageDownloadTargets=new Map(),packageCoreButtons=false,packageApprovedCss,wpCacheTargets=new Map(),rocketTest7Enabled=false}){
- let busy=false,canaryAttempted=false,moveAttempted=false,rocketTest7Attempted=false;
+export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.Client(),canaryEnabled=false,moveCanaryEnabled=false,moveCanarySite=CANARY_SITE,extensionBaselineEnabled=false,packageDownloadTargets=new Map(),packageCoreButtons=false,packageApprovedCss,wpCacheTargets=new Map(),rocketTest7Enabled=false,rocketHomeEnabled=false}){
+ let busy=false,canaryAttempted=false,moveAttempted=false,rocketTest7Attempted=false,rocketHomeInFlight=false,rocketHomeNeedsCheck=false,rocketHomeLast=0;
  async function session(site,conf,operation,deadline=DEADLINE_MS,execChannel=false,requiredType){
   const verified=await provider.resolve(site);
   need(verified?.domain===site&&verified.parent===conf.parent&&verified.order===conf.order&&verified.account===conf.account&&verified.root===conf.root&&(!requiredType||verified.type===requiredType),'SFTP_SCOPE_MISMATCH');
@@ -193,8 +193,35 @@ export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.C
   }catch(e){throw e instanceof GateError?e:new GateError('SFTP_CONNECTION_FAILED');}
   finally{ended=true;clearTimeout(timer);client?.destroy();busy=false;}
  }
+ const rocketBinding=identity=>{
+  const old=bindings.get('test.'+ROCKET_TEST7_PARENT);
+  if(!old||old.parent!==ROCKET_TEST7_PARENT||old.publicDigest!==undefined||old.root!=='/home/'+old.account+'/domains/'+old.parent+'/public_html/test')return;
+  const conf={...old,root:old.root+'7'};
+  if(identity?.domain===ROCKET_TEST7&&identity.parent===conf.parent&&identity.order===conf.order&&identity.account===conf.account&&
+     identity.root===conf.root&&identity.relativeRoot==='test7'&&identity.type==='wordpress')return conf;
+ };
  return {
   configured:site=>bindings.has(site),
+  rocketHomeConfigured:identity=>rocketHomeEnabled&&!rocketHomeNeedsCheck&&Boolean(rocketBinding(identity)),
+  async clearRocketHome(site){
+   need(rocketHomeEnabled&&site===ROCKET_TEST7&&!rocketHomeNeedsCheck,'ROCKET_HOME_NOT_AUTHORIZED_OR_REQUIRES_CHECK');
+   need(!rocketHomeInFlight&&Date.now()-rocketHomeLast>=60000,'ROCKET_HOME_IN_PROGRESS_OR_COOLDOWN');
+   rocketHomeInFlight=true;
+   try{
+    const identity=await provider.resolve(site),conf=rocketBinding(identity);
+    need(conf,'SFTP_SCOPE_MISMATCH');
+    const active=await provider.inspectCache(identity);
+    need(active.cache_plugins?.some(x=>x.id==='wp-rocket'&&x.status==='active'),'ROCKET_TEST7_NOT_ACTIVE');
+    rocketHomeLast=Date.now();
+    return await session(site,conf,s=>purgeTest7RocketHomeFiles(s,conf.root),17000,false,'wordpress');
+   }catch(e){
+    if(['SFTP_CONNECTION_CLOSED','SFTP_CONNECTION_FAILED','SFTP_TIMEOUT','ROCKET_HOME_CHECK_RESULT_DO_NOT_RETRY'].includes(e?.code)){
+     rocketHomeNeedsCheck=true;
+     throw new GateError('ROCKET_HOME_CHECK_RESULT_DO_NOT_RETRY');
+    }
+    throw e;
+   }finally{rocketHomeInFlight=false;}
+  },
   async withStagingSession(site,operation){
    const conf=bindings.get(site);
    need(conf&&conf.parent!==site&&conf.publicDigest===undefined,'STAGING_SFTP_ONLY');

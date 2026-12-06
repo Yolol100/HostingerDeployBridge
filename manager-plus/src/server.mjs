@@ -14,7 +14,7 @@ import {BINARY_QA_FIXTURE} from './sftp-stage-storage.mjs';
 import {createBinaryDownloadProbe,createStaticCardProbe,STATIC_PROBE_URI,PROBE_NAME,PROBE_URI,PROBE_URI_LEGACY,PROBE_ORIGIN,widgetMeta,LINK_PROBE_NAME,binaryResourceLink,createSyntheticLinkProbe,PRIVATE_PROBE_NAME,privateProbeContent,createPrivateSyntheticProbe} from './binary-download-probe.mjs';
 import {CANARY_APPROVAL,CANARY_SITE,CANARY_PLAN,approvedMoveCanary} from './sftp-write-canary.mjs';
 
-export const VERSION='0.3.26';
+export const VERSION='0.3.27';
 const VERSIONS=['2025-03-26','2025-06-18','2025-11-25'];
 const MODERN_VERSION='2026-07-28';
 const MCP_META='io.modelcontextprotocol/';
@@ -52,7 +52,7 @@ const ROCKET_TEST7_SITE='test7.concept-webactueel-7.com';
 const STAGING_SERVER_CACHE_TOOL='clear_concept8_staging_server_cache';
 const STAGING_CDN_TOOL='clear_concept4_staging_cdn';
 const LAYER_TOOL='clear_site_cache_layer';
-const LAYERS=['elementor_css','hostinger_cdn_only'];
+const LAYERS=['elementor_css','hostinger_cdn_only','wp_rocket_home'];
 const ZIP_TEXT_TOOL='inspect_zip_text_entry', ZIP_STAGE_TOOL='prepare_concept4_staging_zip_css';
 export const ZIP_CANARY_TOOL='extract_synthetic_zip';
 export const TOOLS=[
@@ -246,6 +246,7 @@ export function handler({provider,storage,policies,sftp,sftpStage,extensionComme
     const available=[];
     if(stage&&(primaryCdnTarget(r)||stagingCdnTarget(r)))available.push('hostinger_cdn_only');
     if(stage&&elementorTarget(r))available.push('elementor_css');
+    if(stage&&cacheLayerEnabled&&sftp?.rocketHomeConfigured?.(r))available.push('wp_rocket_home');
     return {site:r.domain,...cache,plan:cacheSequence(r.domain,cache,{stage,exactHostingTarget,available,
      separateCdn:cacheLayerEnabled})};
    }
@@ -259,6 +260,10 @@ export function handler({provider,storage,policies,sftp,sftpStage,extensionComme
     try{
      const r=await provider.resolve(exact);
      need(r.domain===exact,'CACHE_LAYER_NOT_AUTHORIZED');
+     if(layer==='wp_rocket_home'){
+      need(exact===ROCKET_TEST7_SITE&&sftp?.rocketHomeConfigured?.(r),'CACHE_LAYER_NOT_AUTHORIZED');
+      return await sftp.clearRocketHome(exact);
+     }
      const cdn=layer==='hostinger_cdn_only';
      need(cdn?(stagingCdnTarget(r)||primaryCdnTarget(r)):elementorTarget(r),'CACHE_LAYER_NOT_AUTHORIZED');
      const state=await provider.inspectCache(r);
@@ -471,7 +476,10 @@ export function configure(env=process.env){
  }
  const rocketTest7Enabled=stageEnabled&&hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&
   bindings.has('test.concept-webactueel-7.com')&&sftpStagePolicies.has('test.concept-webactueel-7.com')&&env.HMP_TEST7_WP_ROCKET_HOME_PROBE==='true';
- const sftp=bindings.size?createSftpReader({bindings,packageDownloadTargets,packageCoreButtons,packageApprovedCss,provider:readProvider,canaryEnabled,moveCanaryEnabled,moveCanarySite,extensionBaselineEnabled,wpCacheTargets,rocketTest7Enabled}):undefined;
+ const rocketHomeEnabled=stageEnabled&&hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&
+  bindings.has('test.concept-webactueel-7.com')&&sftpStagePolicies.has('test.concept-webactueel-7.com')&&
+  env.HMP_CACHE_LAYER_ACTIONS==='true'&&env.HMP_TEST7_WP_ROCKET_HOME_ACTION==='true'&&!rocketTest7Enabled;
+ const sftp=bindings.size?createSftpReader({bindings,packageDownloadTargets,packageCoreButtons,packageApprovedCss,provider:readProvider,canaryEnabled,moveCanaryEnabled,moveCanarySite,extensionBaselineEnabled,wpCacheTargets,rocketTest7Enabled,rocketHomeEnabled}):undefined;
  const zipCanaryEnabled=env.HMP_ZIP_EXTRACTION_CANARY==='true';
  if(zipCanaryEnabled)need(hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&downloadHosts.length>0,'ZIP_CANARY_NOT_AUTHORIZED');
  const zipTextEnabled=hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&downloadHosts.length>0&&env.HMP_ZIP_TEXT_ENTRY_PREVIEW==='true';
