@@ -1,6 +1,6 @@
 import posix from 'node:path/posix';
 import {randomUUID} from 'node:crypto';
-import {ScopedStorage} from './core.mjs';
+import {ScopedStorage,ancestors,syncDir,writePrivate,readPrivate} from './core.mjs';
 import {CANARY_SITE} from './sftp-write-canary.mjs';
 import {EXTENSION_BASELINE_FILES} from './sftp-read.mjs';
 import {GateError,domain,need,obj,sha} from './security.mjs';
@@ -234,6 +234,105 @@ export class ExtensionCommentStorage extends ScopedStorage {
    }finally{
     const current=await lstat(s,tmp);
     if(current!==null){need(safeFile(current,parent.uid,[0o600,0o644])&&await rpc(s,'realpath',tmp)===tmp,'SFTP_TEMP_CLEANUP_CONFLICT');await rpc(s,'unlink',tmp);}
+   }
+  });
+ }
+}
+
+
+// General file names, but only bounded text/CSS in the one approved private staging
+// fixture tree. Both paths must already have a trusted parent. No mkdir or overwrite.
+const movePath=v=>typeof v==='string'&&/^hmp-file-lifecycle\/(?:move-[a-z0-9][a-z0-9_-]{0,30}\/)?[a-z0-9][a-z0-9_-]{0,60}\.(txt|css)$/.test(v);
+const moveId=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const moveHash=/^[a-f0-9]{64}$/;
+export class StagingMoveStorage extends ScopedStorage {
+ constructor({transport,...options}){super(options);this.transport=transport;}
+ allowedOperations(){return ['move'];}
+ async pair(site,from,to){
+  need(this.enabled&&site===CANARY_SITE&&movePath(from)&&movePath(to)&&from!==to&&posix.extname(from)===posix.extname(to),'MOVE_PLAN_PATH_NOT_AUTHORIZED');
+  const sc=await this.scope(site,from);
+  need(sc.site.relativeRoot==='test'&&sc.site.parent==='concept-webactueel-4.com','CANARY_STAGING_ONLY');
+  const dest=await this.scope(site,to);
+  need(dest.identity===sc.identity,'TARGET_CHANGED_AFTER_PLAN');
+  return sc;
+ }
+ async verifyMoveDirectory(s,root,rel,p){
+  const sub=rel.split('/').at(-2);
+  if(sub==='hmp-file-lifecycle')return p;
+  const dir=root+'/hmp-file-lifecycle/'+sub,a=await lstat(s,dir);
+  need(privateDir(a,p.uid)&&(a.mode&0o7777)===0o700&&await rpc(s,'realpath',dir)===dir,'MOVE_PLAN_DIRECTORY_NOT_PRIVATE');
+  return {...p,dir};
+ }
+ async runPair(sc,from,to,visit){
+  return this.transport.withStagingSession(sc.site.domain,async(s,root)=>{
+   need(root===sc.site.root,'TARGET_CHANGED_AFTER_PLAN');
+   const p=await checkedDirectory(s,root);
+   const pa=await lstat(s,p.dir);need(privateDir(pa,p.uid)&&(pa.mode&0o7777)===0o700&&await rpc(s,'realpath',p.dir)===p.dir,'MOVE_PLAN_DIRECTORY_NOT_PRIVATE');
+   const f=root+'/'+from,d=root+'/'+to;
+   const check=async()=>{
+    const parentFrom=await this.verifyMoveDirectory(s,root,from,p),parentTo=await this.verifyMoveDirectory(s,root,to,p);
+    return {from:await fileSnapshot(s,f,parentFrom),to:await fileSnapshot(s,d,parentTo)};
+   };
+   return visit({s,f,d,check});
+  });
+ }
+ async prepareMove(subject,args){
+  obj(args,['site','from_path','to_path','expected_sha256']);
+  need(typeof subject==='string'&&subject.length>0&&typeof args.expected_sha256==='string'&&moveHash.test(args.expected_sha256),'BASELINE_DIGEST_REQUIRED');
+  const {site,from_path:from,to_path:to,expected_sha256:expected}=args;
+  const sc=await this.pair(site,from,to),state=await this.privateState();
+  const before=await this.runPair(sc,from,to,async({check})=>{
+   const v=await check();
+   need(v.from.meta?.sha256===expected&&v.to.meta===null,'MOVE_PLAN_BASELINE_OR_DESTINATION_CHANGED');
+   try{new TextDecoder('utf-8',{fatal:true}).decode(v.from.data);}catch{throw new GateError('MOVE_PLAN_UTF8_REQUIRED');}
+   return v.from;
+  });
+  const {id,dir}=await this.reservePlanDirectory(state);
+  const plan={schema:1,id,subject:sha(subject),site,path:from,to,operation:'move',target:sc.identity,before:before.meta,after:null,expires_at:this.now()+3600000};
+  const raw=Buffer.from(JSON.stringify(plan));
+  await writePrivate(posix.join(dir,'old.bin'),before.data);
+  await writePrivate(posix.join(dir,'plan.json'),raw);
+  await writePrivate(posix.join(dir,'state.json'),Buffer.from('{"status":"prepared"}'));
+  await syncDir(dir);await syncDir(this.stateDir);
+  need(sha(await readPrivate(posix.join(dir,'old.bin'),MAX))===expected,'BACKUP_VERIFY_FAILED');
+  return {status:'MOVE_PLAN_PREPARED_NO_WEBSITE_WRITE',site,from_path:from,to_path:to,sha256:expected,plan_id:id,approval_sha256:sha(raw),expires_at:plan.expires_at};
+ }
+ async loadMove(subject,args){
+  obj(args,['site','from_path','to_path','plan_id','approval_sha256']);
+  need(typeof subject==='string'&&subject.length>0&&typeof args.plan_id==='string'&&moveId.test(args.plan_id)&&typeof args.approval_sha256==='string'&&moveHash.test(args.approval_sha256),'INVALID_PLAN_ID_OR_APPROVAL');
+  const sc=await this.pair(args.site,args.from_path,args.to_path);await this.privateState();
+  const dir=posix.join(this.stateDir,args.plan_id),stat=await ancestors(dir,this.stateDir);
+  need((stat.mode&0o077)===0,'UNSAFE_PLAN_DIRECTORY');
+  const raw=await readPrivate(posix.join(dir,'plan.json'),64*1024);
+  need(sha(raw)===args.approval_sha256,'EXACT_PLAN_APPROVAL_REQUIRED');const p=JSON.parse(raw);
+  need(p.schema===1&&p.id===args.plan_id&&p.operation==='move'&&p.subject===sha(subject)&&p.site===args.site&&p.path===args.from_path&&p.to===args.to_path&&p.target===sc.identity,'PLAN_OWNER_OR_TARGET_MISMATCH');
+  const original=await readPrivate(posix.join(dir,'old.bin'),MAX);
+  need(sha(original)===p.before.sha256&&original.length===p.before.size,'BACKUP_CORRUPT');
+  return {p,sc,dir};
+ }
+ async turnMove(subject,args,undo){
+  const {p,sc,dir}=await this.loadMove(subject,args);
+  return this.lock(sc,async preserve=>{
+   const s=await this.getState(dir);
+   need(undo?s.status==='applied':s.status==='prepared'&&this.now()<=p.expires_at,'MOVE_PLAN_INVALID_STATE');
+   const from=undo?p.to:p.path,to=undo?p.path:p.to;
+   let started=false;
+   try{
+    return await this.runPair(sc,from,to,async({s,f,d,check})=>{
+     const before=await check();
+     need(same(before.from.meta,p.before)&&before.to.meta===null,'MOVE_PLAN_BASELINE_OR_DESTINATION_CHANGED');
+     started=true;
+     await this.setState(dir,{status:undo?'rolling_back':'applying'});
+     // Standard SFTP v3 non-overwriting RENAME. No POSIX extension fallback.
+     await rpc(s,'rename',f,d);
+     const after=await check();
+     need(after.from.meta===null&&same(after.to.meta,p.before),'MOVE_PLAN_READBACK_FAILED');
+     await this.setState(dir,{status:undo?'rolled_back':'applied'});
+     return {status:undo?'STAGING_MOVE_RESTORED':'STAGING_MOVE_VERIFIED',site:p.site,from_path:from,to_path:to,sha256:after.to.meta.sha256,destination_overwritten:false};
+    });
+   }catch(e){
+    if(!started)throw e;
+    preserve();await this.setState(dir,{status:'recovery_required'}).catch(()=>{});throw new GateError('RECOVERY_REQUIRED_DO_NOT_RETRY');
    }
   });
  }
