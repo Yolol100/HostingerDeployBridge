@@ -5,6 +5,7 @@ import ssh2 from 'ssh2';
 import {GateError,need,obj,domain,filePath,publicIPv4,sha} from './security.mjs';
 import {providerRoot} from './provider.mjs';
 import {CANARY_SITE,CANARY_APPROVAL,executeSftpCanary,MOVE_APPROVAL,executeSftpMoveCanary} from './sftp-write-canary.mjs';
+import {STAGING_SAVE_FILE} from './authenticated-download-probe.mjs';
 import {execFixedWp,wpStagingCommand,parseWpCacheReceipt} from './wp-staging-cache.mjs';
 
 export const EXTENSION_BASELINE_FILES=Object.freeze({
@@ -170,6 +171,12 @@ export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.C
     return {path:result.path,size_bytes:result.size_bytes,sha256:result.sha256,source:'sftp_public_probe_read_only'};
    }
    return result;
+  },
+  async readConcept4DownloadCss(){
+   const conf=bindings.get(CANARY_SITE);
+   need(conf&&conf.parent==='concept-webactueel-4.com'&&conf.publicDigest===undefined&&
+    conf.root===providerRoot('/home/'+conf.account+'/domains/'+conf.parent+'/public_html/test'),'CANARY_STAGING_ONLY');
+   return session(CANARY_SITE,conf,sftp=>readExact(sftp,conf.root,STAGING_SAVE_FILE,true));
   },
   async inspectExtensionBaseline(site,file){
    need(extensionBaselineEnabled&&site===CANARY_SITE,'EXTENSION_BASELINE_NOT_ENABLED');

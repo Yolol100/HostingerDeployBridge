@@ -3,21 +3,22 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import {createHash} from 'node:crypto';
 import {createServer,handler} from '../src/server.mjs';
-import {createAuthenticatedDownloadProbe,SAVE_PROBE_NAME,SAVE_PREFIX} from '../src/authenticated-download-probe.mjs';
+import {createAuthenticatedDownloadProbe,SAVE_PROBE_NAME,STAGING_SAVE_NAME,STAGING_SAVE_FILE,SAVE_PREFIX} from '../src/authenticated-download-probe.mjs';
 import {createDownloadGithubSubjectResolver} from '../src/oauth-issuer.mjs';
 
 const origin='https://save.example.test', owner='1234', host=new URL(origin).host;
 const actor={subject:owner,scopes:new Set(['hosting:read'])};
 const expected='206836e72fd44a33398ee4f75588c3d58f0c190f05a4f1335f436cfa8f134ae2';
 const digest=s=>createHash('sha256').update(s).digest('base64url');
-async function setup(t,{subject=owner,enabled=true}={}){
+async function setup(t,{subject=owner,enabled=true,readStagingCss}={}){
  let clock=0,exchanges=0,lastVerifier;
- const probe=createAuthenticatedDownloadProbe({owner,origin,githubClientId:'test-client',now:()=>clock,
+ const probe=createAuthenticatedDownloadProbe({owner,origin,githubClientId:'test-client',readStagingCss,now:()=>clock,
   resolveGithubSubject:async(code,verifier)=>{exchanges++;lastVerifier=verifier;assert.equal(code,'mock-code');return subject;}});
- const tool={name:SAVE_PROBE_NAME,description:'test',inputSchema:{type:'object',properties:{}}};
+ const name=readStagingCss?STAGING_SAVE_NAME:SAVE_PROBE_NAME;
+ const tool={name,description:'test',inputSchema:{type:'object',properties:{}}};
  const server=createServer({publicUrl:origin,issuer:origin,toolCatalog:enabled?[tool]:[],
   authenticate:async auth=>{if(auth!=='Bearer test')throw Error('auth');return actor;},
-  invoke:handler({authenticatedSave:enabled?probe:undefined}),authenticatedSave:enabled?probe:undefined,
+  invoke:handler({authenticatedSave:enabled?probe:undefined,authenticatedSaveTool:name}),authenticatedSave:enabled?probe:undefined,
   oauthHandler:(_req,res)=>res.writeHead(404,{'X-OAuth-Fallback':'yes'}).end()});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>server.close());
  const request=(path,method='GET',extra={},body)=>new Promise((resolve,reject)=>{
@@ -25,7 +26,7 @@ async function setup(t,{subject=owner,enabled=true}={}){
    const chunks=[];res.on('data',x=>chunks.push(x));res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,body:Buffer.concat(chunks)}));});
   req.on('error',reject);req.end(body);
  });
- const mcp=(auth,method='tools/call',params={name:SAVE_PROBE_NAME,arguments:{}})=>request('/mcp','POST',{
+ const mcp=(auth,method='tools/call',params={name,arguments:{}})=>request('/mcp','POST',{
   Accept:'application/json, text/event-stream','Content-Type':'application/json',...(auth?{Authorization:auth}:{})},JSON.stringify({jsonrpc:'2.0',id:1,method,params}));
  const plan=async()=>{const r=await mcp('Bearer test');assert.equal(r.status,200);return JSON.parse(r.body).result.structuredContent;};
  const login=async path=>{
@@ -102,4 +103,45 @@ test('GitHub resolver uses exact endpoints, verifier and matching numeric accoun
  assert.equal(JSON.parse(calls[0].opts.body).code_verifier,'mock-verifier');
  assert.equal(JSON.parse(calls[0].opts.body).redirect_uri,origin+'/oauth/github/callback');
  assert.equal(calls[1].opts.headers.Authorization,'Bearer test-token');
+});
+
+
+const cssReceipt=(content,path=STAGING_SAVE_FILE)=>({content,path,size_bytes:Buffer.byteLength(content),sha256:createHash('sha256').update(content).digest('hex')});
+test('fixed staging CSS is read no sooner than scoped MCP and returned byte-for-byte only after same-owner browser login',async t=>{
+ const source='\uFEFF/* één */\r\nbody {color: black}\r\n';
+ let reads=0;
+ const s=await setup(t,{readStagingCss:async()=>{reads++;return cssReceipt(source);}});
+ assert.equal((await s.mcp()).status,401);
+ await assert.rejects(s.probe.issue({subject:'8901',scopes:actor.scopes}),/INSUFFICIENT_SCOPE/);
+ assert.equal(reads,0);
+ const p=await s.plan(), path=new URL(p.open_url).pathname;
+ assert.deepEqual(Object.keys(p).sort(),['filename','open_url','sha256','size_bytes','status','website_changed']);
+ assert.equal(p.status,'AUTHENTICATED_CONCEPT4_CSS_SAVE_READY');
+ assert.equal(p.sha256,cssReceipt(source).sha256);
+ assert.equal(p.filename,'style.css');
+ assert.equal((await s.request(path+'/download','POST',{Origin:origin})).status,403);
+ assert.equal(reads,1);
+ const login=await s.login(path);
+ const verified=await s.request(login.cb,'GET',{Cookie:login.flow});
+ const grant=verified.headers['set-cookie'][1].split(';')[0];
+ const downloads=await Promise.all([0,1].map(()=>s.request(path+'/download','POST',{Origin:origin,Cookie:grant})));
+ assert.deepEqual(downloads.map(d=>d.status).sort(),[200,403]);
+ const result=downloads.find(d=>d.status===200);
+ assert.deepEqual(result.body,Buffer.from(source));
+ assert.equal(result.headers['content-disposition'],'attachment; filename="style.css"');
+ assert.equal(reads,2);
+});
+test('staging save rejects wrong paths, mismatched receipts and changes after issue',async t=>{
+ for(const receipt of [cssReceipt('body{}','wp-config.php'),{...cssReceipt('body{}'),sha256:'incorrect'},cssReceipt('x'.repeat(16385))]){
+  const s=await setup(t,{readStagingCss:async()=>receipt});
+  await assert.rejects(s.probe.issue(actor),/STAGING_SAVE_FILE_UNVERIFIED/);
+ }
+ let reads=0;
+ const s=await setup(t,{readStagingCss:async()=>cssReceipt(++reads===1?'a{}':'b{}')});
+ const path=new URL((await s.plan()).open_url).pathname,l=await s.login(path);
+ const v=await s.request(l.cb,'GET',{Cookie:l.flow}),grant=v.headers['set-cookie'][1].split(';')[0];
+ const failed=await s.request(path+'/download','POST',{Origin:origin,Cookie:grant});
+ assert.equal(failed.status,409);
+ assert.equal(failed.headers['content-disposition'],undefined);
+ assert.equal((await s.request(path+'/download','POST',{Origin:origin,Cookie:grant})).status,403);
 });
