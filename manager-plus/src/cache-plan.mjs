@@ -68,7 +68,10 @@ export function cacheSequence(site,state,{stage=false,exactHostingTarget=false,a
  domain(site);const allow=new Set(available),steps=[];
  const add=(id,eligible=true)=>steps.push({id,status:eligible&&stage&&allow.has(id)?'available_for_exact_approval':'blocked_not_verified'});
  for(const x of state.page_builders)add(x.id==='elementor'?'elementor_css':'builder_'+x.id);
- for(const x of state.cache_plugins)add('plugin_'+x.id);
+ for(const x of state.cache_plugins){
+  if(x.id==='wp-rocket'&&x.status==='active'&&allow.has('wp_rocket_home'))add('wp_rocket_home');
+  else add('plugin_'+x.id);
+ }
  if(state.plugin_inventory==='unknown')steps.push({id:'wordpress_inventory',status:'blocked_not_verified'});
  const {server_cache:server,cdn_cache:cdn}=state;
  if(server==='active'&&!state.cacheless_mode){

@@ -74,3 +74,37 @@ test('lost SSH acknowledgement after unlink needs reconciliation and cannot repl
  await assert.rejects(reader.purgeTest7RocketHome(ROCKET_TEST7),{code:'ROCKET_TEST7_NOT_AUTHORIZED_OR_ALREADY_ATTEMPTED'});
  assert.equal(attempts,1);assert.ok(!db.has(html)&&db.has(gzip)&&db.has(other));
 });
+
+test('regular cache tool advertises only the exact active homepage layer and never dispatches other domains',async()=>{
+ let called=0;
+ const actor={scopes:new Set(['hosting:read','hosting:stage'])},state={cache_plugins:[{id:'wp-rocket',status:'active'}],page_builders:[],server_cache:'inactive',cdn_cache:'inactive'};
+ const op=handler({cacheLayerEnabled:true,policies:new Map(),provider:{resolve:async domain=>({domain}),inspectCache:async()=>state},
+  sftp:{rocketHomeConfigured:()=>true,clearRocketHome:async site=>{assert.equal(site,ROCKET_TEST7);return ++called;}}});
+ const args={site:ROCKET_TEST7,confirm_site:ROCKET_TEST7,layer:'wp_rocket_home',confirm_layer:'wp_rocket_home'};
+ const inspected=await op('inspect_site_cache',{site:ROCKET_TEST7},actor);
+ assert.deepEqual(inspected.plan.steps,[{id:'wp_rocket_home',status:'available_for_exact_approval'}]);
+ assert.equal(called,0);
+ await assert.rejects(op('clear_site_cache_layer',{...args,confirm_layer:'hostinger_cdn_only'},actor),{code:'EXACT_CACHE_LAYER_APPROVAL_REQUIRED'});
+ await assert.rejects(op('clear_site_cache_layer',{...args,site:'test1.concept-webactueel-7.com',confirm_site:'test1.concept-webactueel-7.com'},actor),{code:'CACHE_LAYER_NOT_AUTHORIZED'});
+ assert.equal(await op('clear_site_cache_layer',args,actor),1);
+});
+test('regular action is opt-in and unpublishes after an interrupted SFTP operation',async()=>{
+ const {createSftpReader}=await import('../src/sftp-read.mjs');
+ const parent='concept-webactueel-7.com',account='u123',order=11;
+ const binding={parent,account,order,root:root.slice(0,-1)},identity={domain:ROCKET_TEST7,parent,account,order,root,relativeRoot:'test7',type:'wordpress'};
+ const {s,db}=fixture();let attempts=0;
+ const config={bindings:new Map([['test.'+parent,binding]]),
+  provider:{resolve:async()=>identity,inspectCache:async()=>({cache_plugins:[{id:'wp-rocket',status:'active'}]})},
+  clientFactory(){
+   const ssh=new EventEmitter();ssh.connect=()=>queueMicrotask(()=>ssh.emit('ready'));ssh.destroy=()=>{};
+   ssh.sftp=cb=>cb(null,{...s,unlink(p){attempts++;db.delete(p);ssh.emit('close');}});return ssh;
+  }};
+ const off=createSftpReader(config);assert.equal(off.rocketHomeConfigured(identity),false);
+ await assert.rejects(off.clearRocketHome(ROCKET_TEST7),{code:'ROCKET_HOME_NOT_AUTHORIZED_OR_REQUIRES_CHECK'});
+ const on=createSftpReader({...config,rocketHomeEnabled:true});
+ assert.equal(on.rocketHomeConfigured(identity),true);assert.equal(on.configured(ROCKET_TEST7),false);
+ await assert.rejects(on.clearRocketHome(ROCKET_TEST7),{code:'ROCKET_HOME_CHECK_RESULT_DO_NOT_RETRY'});
+ assert.equal(on.rocketHomeConfigured(identity),false);
+ await assert.rejects(on.clearRocketHome(ROCKET_TEST7),{code:'ROCKET_HOME_NOT_AUTHORIZED_OR_REQUIRES_CHECK'});
+ assert.equal(attempts,1);assert.ok(db.has(gzip)&&db.has(other));
+});

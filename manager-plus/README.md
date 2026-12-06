@@ -101,3 +101,11 @@ generated files on the already configured site and Hostinger CDN on configured
 exact targets (including independently registered Concept 4 staging). It does
 not run a combined server/CDN purge or run WP Rocket/UltraCache by inference.
 No cache is cleared at deployment or automatically after a file change.
+
+Optional: `HMP_TEST7_WP_ROCKET_HOME_ACTION=true` adds `wp_rocket_home` to
+the per-layer cache action on test7 Concept 7 only. The exact domain,
+WordPress installation and active WP Rocket plugin are checked again at
+execution. This removes only the two proven generated HTTPS homepage files.
+There is no recursive deletion or other purge. A missing complete baseline
+stops the operation; an uncertain SFTP outcome requires manual checking and
+must not be retried. Leave the older one-shot probe off.
