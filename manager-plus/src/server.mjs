@@ -14,7 +14,7 @@ import {BINARY_QA_FIXTURE} from './sftp-stage-storage.mjs';
 import {createBinaryDownloadProbe,createStaticCardProbe,STATIC_PROBE_URI,PROBE_NAME,PROBE_URI,PROBE_URI_LEGACY,PROBE_ORIGIN,widgetMeta,LINK_PROBE_NAME,binaryResourceLink,createSyntheticLinkProbe,PRIVATE_PROBE_NAME,privateProbeContent,createPrivateSyntheticProbe} from './binary-download-probe.mjs';
 import {CANARY_APPROVAL,CANARY_SITE,CANARY_PLAN,approvedMoveCanary} from './sftp-write-canary.mjs';
 
-export const VERSION='0.3.27';
+export const VERSION='0.3.28';
 const VERSIONS=['2025-03-26','2025-06-18','2025-11-25'];
 const MODERN_VERSION='2026-07-28';
 const MCP_META='io.modelcontextprotocol/';

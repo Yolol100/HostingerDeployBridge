@@ -88,8 +88,8 @@ test('full plan storage archives only verified rolled-back plans without losing 
  await u.apply(who,f.args(leaf));
  assert.equal(f.files.size,0);
 });
-test('no free space leaves every unknown or active journal untouched',async t=>{
- const f=await fixture(t,{fixtureOnly:true});
+test('normal writes still refuse quota overflow and preserve every active journal',async t=>{
+ const f=await fixture(t);
  for(let i=0;i<32;i++)await fs.mkdir(path.join(f.stateDir,'deadbeef-0000-0000-0000-'+String(i).padStart(12,'0')),{mode:0o700});
  await assert.rejects(f.storage.prepare(who,site,rel,'create',first),{code:'PRIVATE_PLAN_STORAGE_LIMIT'});
  const dirs=await fs.readdir(f.stateDir);
@@ -302,4 +302,23 @@ test('strict create plans cannot initialize a missing private directory, includi
  assert.equal((await u.rollback(who,f.args(p))).status,'ROLLED_BACK_VERIFIED');
  assert.equal(f.files.size,0);
  assert.ok(!f.trace.includes('mkdir'));
+});
+
+test('reserve applies only to the tiny fixed fixture and keeps room for cleanup while preserving plans',async t=>{
+ const f=await fixture(t,{fixtureOnly:true}),u=f.storage;
+ const fill=async(a,b)=>{for(let i=a;i<b;i++)await fs.mkdir(path.join(f.stateDir,'deadbeef-0000-0000-0000-'+String(i).padStart(12,'0')),{mode:0o700});};
+ await fill(0,32);
+ await assert.rejects(u.prepare(who,site,rel,'create',Buffer.alloc(1025)),{code:'PRIVATE_PLAN_STORAGE_LIMIT'});
+ await assert.rejects(u.prepare(who,site,'hmp-file-lifecycle/other.css','create',first),{code:'SFTP_LIFECYCLE_PATH_OR_SIZE'});
+ const p=await u.prepare(who,site,rel,'create',first);
+ await u.apply(who,f.args(p));
+ await fill(32,63);
+ await assert.rejects(u.prepare(who,site,rel,'replace',second,sha(first)),{code:'PRIVATE_PLAN_STORAGE_LIMIT'});
+ const cleanup=await u.prepareDelete(who,{site,path:rel,expected_sha256:sha(first)});
+ assert.equal((await u.apply(who,f.args(cleanup))).status,'DELETED_BACKUP_RETAINED_VERIFIED');
+ assert.equal(f.files.size,0);
+ assert.equal((await u.status(who,f.args(p))).status,'applied');
+ assert.equal((await fs.readdir(f.stateDir)).filter(n=>n.startsWith('deadbeef')).length,63);
+ await fill(63,70);
+ await assert.rejects(u.prepare(who,site,rel,'create',first),{code:'PRIVATE_PLAN_STORAGE_LIMIT'});
 });

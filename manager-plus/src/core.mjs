@@ -186,7 +186,9 @@ export class ScopedStorage {
     }
     return active;
   }
-  async reservePlanDirectory(state){
+  extraPlanSlots(){return 0;}
+  async reservePlanDirectory(state,extra=0){
+    need(Number.isInteger(extra)&&extra>=0&&extra<=40,'INVALID_PRIVATE_PLAN_RESERVE');
     // Serializes the quota check and local directory allocation across processes, not SFTP I/O.
     // A crashed allocator fails closed and leaves existing journals readable and recoverable.
     const root=this.stateDir, lock=path.join(root,'plan-allocation.lock');
@@ -198,7 +200,7 @@ export class ScopedStorage {
     try{
       let active=(await fs.readdir(root)).filter(n=>UUID.test(n));
       if(active.length>=MAX_PLANS)active=await this.archiveCompleted(active);
-      need(active.length<MAX_PLANS,'PRIVATE_PLAN_STORAGE_LIMIT');
+      need(active.length<MAX_PLANS+extra,'PRIVATE_PLAN_STORAGE_LIMIT');
       const id=randomUUID(),dir=path.join(root,id);
       await fs.mkdir(dir,{mode:0o700});await syncDir(root);
       return {id,dir};
@@ -214,7 +216,7 @@ export class ScopedStorage {
     else need(sc.policy.allowCreate&&old.data===null,'CREATE_NOT_ALLOWED_OR_FILE_EXISTS');
     if(expected!==null)need(old.meta?.sha256===expected,'BASELINE_DIGEST_MISMATCH');
     const after=operation==='delete'?null:sha(data);need(operation==='delete'||old.meta?.sha256!==after,'NO_CHANGE');
-    const {id,dir}=await this.reservePlanDirectory(state);
+    const {id,dir}=await this.reservePlanDirectory(state,this.extraPlanSlots(sc,rel,operation,old,data));
     const plan={schema:1,id,subject:sha(subject),site,path:rel,operation,target:sc.identity,before:old.meta,after:operation==='delete'?null:{sha256:after,size:data.length,...this.plannedPlacement(old)},created_at:this.now(),expires_at:this.now()+3600000,...(requireExistingDirectory?{require_existing_directory:true}:{}),...(sourceArchiveSha256?{source_archive_sha256:sourceArchiveSha256}:{})};
     if(after!==null)await writePrivate(path.join(dir,'new.bin'),data);if(old.data!==null)await writePrivate(path.join(dir,'old.bin'),old.data);
     const raw=bytes(plan);await writePrivate(path.join(dir,'plan.json'),raw);await writePrivate(path.join(dir,'state.json'),bytes({status:'prepared'}));await syncDir(dir);await syncDir(this.stateDir);

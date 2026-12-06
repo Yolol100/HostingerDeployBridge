@@ -78,6 +78,13 @@ export class SftpStageStorage extends SftpJournalStorage{
   });
  }
  allowedOperations(){return ['replace','create','delete'];}
+ // Only the already configured isolated CSS fixture can use this tiny quota.
+ // Cleanup gets an additional reserve so a partial QA run can be unwound.
+ extraPlanSlots(sc,rel,operation,old,data){
+  if(rel!==NATIVE_QA_FIXTURE||!this.fixtureOnlySites.has(sc.site.domain)||!this.target(sc.site.domain,rel)||
+     (old.data?.length??0)>1024||data.length>1024)return 0;
+  return operation==='delete'?40:32;
+ }
  async validatePreparation(_sc,_state,old){need(Number.isSafeInteger(old.parent.uid)&&Number.isSafeInteger(old.parent.gid),'SFTP_STAGE_OWNER_UNVERIFIED');}
  plannedPlacement(old){return {mode:0o600,uid:old.parent.uid,gid:old.meta?.gid??old.parent.gid};}
  async locate(sc,rel){
