@@ -66,3 +66,25 @@ export function createBinaryDownloadProbe({origin, now=Date.now, stagingRead}){
  </main><script type="module">${widgetCode.replace(/<\/script/gi,'<\\/script')}</script></html>`;
  return {issue,serve,resource:{uri:PROBE_URI,mimeType:'text/html;profile=mcp-app',text:html,_meta:{ui:{csp:{redirectDomains:[origin],connectDomains:[],resourceDomains:[]}}}}};
 }
+
+// Separate control: a standard MCP resource link, no UI cards, private URLs,
+// staging files, user data or client-provided path. Only this public fixture.
+export const LINK_PROBE_NAME='download_synthetic_png_link';
+export const LINK_PROBE_PATH='/_hmp/synthetic-fixture/v1/hmp-proef.png';
+export const binaryResourceLink=Symbol('reviewed synthetic MCP resource link');
+export function createSyntheticLinkProbe({origin}){
+ const href=origin+LINK_PROBE_PATH;
+ return {
+  issue(){
+   return {status:'SYNTHETIC_DOWNLOAD_LINK_READY',href,filename:'hmp-proef.png',
+    size_bytes:PNG.length,sha256:BINARY_QA_SHA256,website_changed:false,
+    [binaryResourceLink]:{type:'resource_link',uri:href,name:'hmp-proef.png',mimeType:'image/png',size:PNG.length}};
+  },
+  serve(req,res){
+   if(req.url!==LINK_PROBE_PATH||req.method!=='GET')return false;
+   res.writeHead(200,{...HEADERS,'Content-Type':'image/png','Content-Length':PNG.length,'Content-Disposition':'attachment; filename="hmp-proef.png"'});
+   res.end(PNG);
+   return true;
+  },
+ };
+}
