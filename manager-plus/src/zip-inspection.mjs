@@ -91,7 +91,7 @@ const crcTable=Array.from({length:256},(_,value)=>{
 export function validZipTextMember(member){
  return typeof member==='string'&&SAFE_MEMBER.test(member)&&!/^(con|prn|aux|nul|com[0-9]|lpt[0-9])\./i.test(member);
 }
-export async function inspectExtractedZipText(data,member){
+export async function extractVerifiedZipText(data,member){
  need(validZipTextMember(member),'ZIP_TEXT_MEMBER_NOT_ALLOWED');
  need(Buffer.isBuffer(data)&&data.length>=22&&data.length<=ZIP_TEXT_ARCHIVE_LIMIT&&hasZipSignature(data),'ZIP_INPUT_SIZE_INVALID');
  let zip;
@@ -116,7 +116,11 @@ export async function inspectExtractedZipText(data,member){
   need(n===e.uncompressedSize&&((crc^0xffffffff)>>>0)===e.crc32,'ZIP_TEXT_CRC_OR_SIZE_MISMATCH');
   const output=Buffer.concat(parts);
   try{new TextDecoder('utf-8',{fatal:true}).decode(output);}catch{throw new GateError('ZIP_TEXT_ENTRY_NOT_UTF8');}
-  return {status:'ZIP_TEXT_ENTRY_VERIFIED_IN_MEMORY',member,archive_sha256:sha(data),entry_size_bytes:n,
-   entry_sha256:sha(output),extraction_performed:true,website_changed:false};
+  return {contents:output,receipt:{status:'ZIP_TEXT_ENTRY_VERIFIED_IN_MEMORY',member,archive_sha256:sha(data),entry_size_bytes:n,
+   entry_sha256:sha(output),extraction_performed:true,website_changed:false}};
  }catch(e){throw e instanceof GateError?e:new GateError('ZIP_TEXT_EXTRACTION_FAILED');}finally{zip?.close();}
+}
+
+export async function inspectExtractedZipText(data,member){
+ return (await extractVerifiedZipText(data,member)).receipt;
 }
