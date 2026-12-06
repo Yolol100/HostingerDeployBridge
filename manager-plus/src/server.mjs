@@ -46,6 +46,8 @@ function tool(name,title,description,inputSchema,write=false,destructive=false,e
 const SCOPED_MOVE_TOOLS=['prepare_staging_move','apply_staging_move','restore_staging_move'];
 const EXTENSION_COMMENT_TOOLS=['prepare_staging_extension_comment','apply_staging_extension_comment','restore_staging_extension_comment'];
 export const EXTENSION_BASELINE_TOOL='inspect_staging_extension_file';
+const SERVER_CACHE_TEST_SITE='test.concept-webactueel-8.com';
+const STAGING_SERVER_CACHE_TOOL='clear_concept8_staging_server_cache';
 const STAGING_CDN_TOOL='clear_concept4_staging_cdn';
 const ZIP_TEXT_TOOL='inspect_zip_text_entry', ZIP_STAGE_TOOL='prepare_concept4_staging_zip_css';
 export const ZIP_CANARY_TOOL='extract_synthetic_zip';
@@ -84,6 +86,7 @@ export const TOOLS=[
  tool('run_sftp_move_canary','Test staging file rename and move','Only the fixed synthetic fixture on the one explicitly configured staging site. Rename, move, reverse and remove it; never call without approval of the exact staging plan.',object({site,approval_sha256:str}),true,true),
  tool('inspect_site_cache','Inspect cache layers without changing them','Detect active WordPress caching plugins, supported page builders and exact Hostinger server/CDN states. Return a read-only order of operations; nothing is cleared.',object({site})),
  tool('clear_staging_cache','Clear verified staging cache','Apply only the cache operation configured for the explicitly confirmed staging site. Elementor-only scope regenerates generated CSS; it does not clear WP Rocket or the CDN.',object({site,confirm_site:site}),true,true),
+ tool(STAGING_SERVER_CACHE_TOOL,'Purge Concept 8 staging server cache','Only the confirmed Concept 8 test subdomain; refuses unless Hostinger independently verifies active server cache and inactive CDN.',object({site,confirm_site:site}),true,true),
  tool(STAGING_CDN_TOOL,'Purge Concept 4 staging CDN only','One exact Concept 4 staging CDN purge after explicit approval of test.concept-webactueel-4.com. Never clears the principal site, server cache or WordPress plugin.',object({site,confirm_site:site}),true,true),
  tool('clear_site_cdn','Purge one approved Hostinger CDN','After the user explicitly approves the exact domain, purge only its Hostinger CDN. Supports individually enabled primary sites. Does not clear WordPress plugin or origin caches.',object({site,confirm_site:site}),true,true)
 ];
@@ -94,8 +97,8 @@ export function staticCardTool(toolDescriptor){
   _meta:{...toolDescriptor._meta,...cardMeta(STATIC_PROBE_URI)}};
 }
 
-export function handler({provider,storage,policies,sftp,sftpStage,extensionComments,stagingMoves,concept4CdnProvider,cdnTargets=new Map(),cdnProvider,wpCacheTargets=new Map(),binaryDownloadProbe,syntheticLinkProbe,privateSyntheticProbe,authenticatedSave,authenticatedSaveTool=SAVE_PROBE_NAME,zipCanaryEnabled=false,zipTextEnabled=false,zipStageEnabled=false}){
- let concept4CdnAttempted=false;
+export function handler({provider,storage,policies,sftp,sftpStage,extensionComments,stagingMoves,concept4CdnProvider,concept8ServerCacheProvider,cdnTargets=new Map(),cdnProvider,wpCacheTargets=new Map(),binaryDownloadProbe,syntheticLinkProbe,privateSyntheticProbe,authenticatedSave,authenticatedSaveTool=SAVE_PROBE_NAME,zipCanaryEnabled=false,zipTextEnabled=false,zipStageEnabled=false}){
+ let concept4CdnAttempted=false,concept8ServerCacheAttempted=false;
  return async function call(name,args,actor){
   const desc=TOOLS.find(t=>t.name===name);need(desc,'UNKNOWN_TOOL');
   need(actor?.scopes?.has('hosting:read'),'INSUFFICIENT_SCOPE');if(!desc.annotations.readOnlyHint)need(actor.scopes.has('hosting:stage'),'INSUFFICIENT_SCOPE');
@@ -243,6 +246,15 @@ export function handler({provider,storage,policies,sftp,sftpStage,extensionComme
     need(sc.site.domain===exact&&sc.site.parent===t.parent&&sc.site.root===t.root&&sc.site.order===t.order&&sc.site.type==='wordpress','WP_CACHE_SCOPE_NOT_AUTHORIZED');
     return {site:exact,...await sftp.stagingWpCache(exact,t.mode),scope:'elementor_generated_files'};
    }
+   case STAGING_SERVER_CACHE_TOOL:{
+    obj(args,['site','confirm_site']);
+    need(args.site===SERVER_CACHE_TEST_SITE&&args.confirm_site===SERVER_CACHE_TEST_SITE,'CONFIRM_EXACT_SITE');
+    need(concept8ServerCacheProvider&&sftpStage?.enabled&&sftpStage.policies.has(SERVER_CACHE_TEST_SITE),'STAGING_SERVER_CACHE_NOT_AUTHORIZED');
+    need(!concept8ServerCacheAttempted,'STAGING_SERVER_CACHE_ALREADY_ATTEMPTED');
+    concept8ServerCacheAttempted=true;
+    const {site}=await sftpStage.scope(SERVER_CACHE_TEST_SITE);
+    return concept8ServerCacheProvider.purgeConcept8StagingServerCache(site);
+   }
    case STAGING_CDN_TOOL:{
     obj(args,['site','confirm_site']);
     need(args.site===CANARY_SITE&&args.confirm_site===CANARY_SITE,'CONFIRM_EXACT_SITE');
@@ -268,7 +280,7 @@ const MAX_BODY=256*1024;
 const HEADERS={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
 function send(res,status,value=null,extra={}){const b=value===null?null:JSON.stringify(value);res.writeHead(status,{...HEADERS,...extra,...(b===null?{}:{'Content-Type':'application/json; charset=utf-8','Content-Length':Buffer.byteLength(b)})});res.end(b??undefined);}
 async function body(req){let total=0;const chunks=[];const advertised=req.headers['content-length'];need(advertised===undefined||/^\d+$/.test(advertised)&&Number(advertised)<=MAX_BODY,'BODY_TOO_LARGE');for await(const c of req){total+=c.length;need(total<=MAX_BODY,'BODY_TOO_LARGE');chunks.push(c);}const raw=Buffer.concat(chunks);try{return {message:JSON.parse(raw),raw};}catch{throw new GateError('INVALID_JSON');}}
-export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oauthHandler,allowedOrigins=['https://chatgpt.com'],acceptedHosts=[],toolCatalog=TOOLS.filter(t=>t.name!==PROBE_NAME&&t.name!==LINK_PROBE_NAME&&t.name!==PRIVATE_PROBE_NAME&&t.name!==SAVE_PROBE_NAME&&t.name!==STAGING_SAVE_NAME&&t.name!==PACKAGE_SAVE_NAME&&t.name!==ZIP_STAGE_TOOL&&t.name!==ZIP_CANARY_TOOL&&t.name!==ZIP_TEXT_TOOL&&t.name!==EXTENSION_BASELINE_TOOL&&t.name!==STAGING_CDN_TOOL&&!EXTENSION_COMMENT_TOOLS.includes(t.name)&&!SCOPED_MOVE_TOOLS.includes(t.name)&&t.name!=='run_sftp_move_canary'),binaryDownloadProbe,syntheticLinkProbe,authenticatedSave,validateMessage,protectedMetadata=true,modernProtocol=false,diagnostic=()=>{}}){
+export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oauthHandler,allowedOrigins=['https://chatgpt.com'],acceptedHosts=[],toolCatalog=TOOLS.filter(t=>t.name!==PROBE_NAME&&t.name!==LINK_PROBE_NAME&&t.name!==PRIVATE_PROBE_NAME&&t.name!==SAVE_PROBE_NAME&&t.name!==STAGING_SAVE_NAME&&t.name!==PACKAGE_SAVE_NAME&&t.name!==ZIP_STAGE_TOOL&&t.name!==ZIP_CANARY_TOOL&&t.name!==ZIP_TEXT_TOOL&&t.name!==EXTENSION_BASELINE_TOOL&&t.name!==STAGING_CDN_TOOL&&t.name!==STAGING_SERVER_CACHE_TOOL&&!EXTENSION_COMMENT_TOOLS.includes(t.name)&&!SCOPED_MOVE_TOOLS.includes(t.name)&&t.name!=='run_sftp_move_canary'),binaryDownloadProbe,syntheticLinkProbe,authenticatedSave,validateMessage,protectedMetadata=true,modernProtocol=false,diagnostic=()=>{}}){
  const resource=new URL('/mcp',publicUrl).href,metadata=new URL('/.well-known/oauth-protected-resource/mcp',publicUrl).href;
  const host=new URL(publicUrl).host;const hosts=new Set([host,...acceptedHosts]);const origins=new Set([...allowedOrigins,new URL(publicUrl).origin]);let active=0,traceWindow=0,traceCount=0;
  const server=http.createServer({maxHeaderSize:32768,requestTimeout:30000,headersTimeout:10000},async(req,res)=>{
@@ -436,6 +448,10 @@ export function configure(env=process.env){
  const concept4CdnEnabled=stageEnabled&&hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&
   sftpStagePolicies.has(CANARY_SITE)&&canCdnBinding?.parent==='concept-webactueel-4.com'&&env.HMP_CONCEPT4_STAGING_CDN_PROBE==='true';
  const concept4CdnProvider=concept4CdnEnabled?new HostingerProvider({...providerOptions,orders:[canCdnBinding.order]}):undefined;
+ const serverCacheBinding=bindings.get(SERVER_CACHE_TEST_SITE);
+ const concept8ServerCacheEnabled=stageEnabled&&hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&
+  sftpStagePolicies.has(SERVER_CACHE_TEST_SITE)&&serverCacheBinding?.parent==='concept-webactueel-8.com'&&env.HMP_CONCEPT8_STAGING_SERVER_CACHE_PROBE==='true';
+ const concept8ServerCacheProvider=concept8ServerCacheEnabled?new HostingerProvider({...providerOptions,orders:[serverCacheBinding.order]}):undefined;
  const extensionCommentEnabled=stageEnabled&&hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&
   sftpStagePolicies.has(CANARY_SITE)&&env.HMP_STAGING_EXTENSION_COMMENT_CANARY==='true';
  const extensionPolicy=extensionCommentEnabled?stagingPolicies([{...sftpStagePolicies.get(CANARY_SITE),prefixes:Object.keys(EXTENSION_BASELINE_FILES),allowCreate:false,allowCache:false}]):undefined;
@@ -455,7 +471,7 @@ export function configure(env=process.env){
  const syntheticLinkProbe=hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&env.HMP_SYNTHETIC_PNG_LINK_PROBE==='true'?createSyntheticLinkProbe({origin:publicUrl}):undefined;
  const binaryDownloadProbe=staticCardEnabled?createStaticCardProbe():binaryProbeEnabled?createBinaryDownloadProbe({origin:publicUrl,stagingRead:binaryStage?async()=>(await sftpStage.readBinaryFixture(binaryStage,BINARY_QA_FIXTURE)).data:undefined}):undefined;
  const storage=new ScopedStorage({provider,policies,stateDir:env.HMP_PRIVATE_STATE_DIR,enabled:env.HMP_ENABLE_LOCAL_WRITES==='true'&&env.HMP_DURABLE_STATE_CONFIRMED==='true',downloadHosts});
- return {publicUrl,issuer,...authentication,binaryDownloadProbe,syntheticLinkProbe,authenticatedSave,invoke:handler({provider:readProvider,storage,policies,sftp,sftpStage,extensionComments,stagingMoves,concept4CdnProvider,cdnTargets,wpCacheTargets,cdnProvider:provider,binaryDownloadProbe,syntheticLinkProbe,privateSyntheticProbe,authenticatedSave,authenticatedSaveTool,zipCanaryEnabled,zipTextEnabled,zipStageEnabled}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{toolCatalog:TOOLS.filter(t=>(canaryEnabled||t.name!=='run_sftp_write_canary')&&(moveCanaryEnabled||t.name!=='run_sftp_move_canary')&&(stageEnabled||!t.name.startsWith('prepare_sftp_stage_'))&&(cdnTargets.size>0||t.name!=='clear_site_cdn')&&(binaryProbeEnabled||staticCardEnabled||t.name!==PROBE_NAME)&&(syntheticLinkProbe||t.name!==LINK_PROBE_NAME)&&(privateSyntheticProbe||t.name!==PRIVATE_PROBE_NAME)&&((t.name!==SAVE_PROBE_NAME&&t.name!==STAGING_SAVE_NAME&&t.name!==PACKAGE_SAVE_NAME)||(authenticatedSave&&t.name===authenticatedSaveTool))&&(zipCanaryEnabled||t.name!==ZIP_CANARY_TOOL)&&(zipTextEnabled||t.name!==ZIP_TEXT_TOOL)&&(zipStageEnabled||t.name!==ZIP_STAGE_TOOL)&&(extensionBaselineEnabled||t.name!==EXTENSION_BASELINE_TOOL)&&(extensionCommentEnabled||!EXTENSION_COMMENT_TOOLS.includes(t.name))&&(concept4CdnEnabled||t.name!==STAGING_CDN_TOOL)&&(scopedMoveEnabled||!SCOPED_MOVE_TOOLS.includes(t.name))).map(t=>staticCardEnabled&&t.name===PROBE_NAME?staticCardTool(t):packageApprovedCss&&t.name===PACKAGE_SAVE_NAME?{...t,description:'Privately download one explicitly approved, integrity-pinned core CSS file from the configured staging site. No writes.',inputSchema:object({site,path:rel})}:t)})};
+ return {publicUrl,issuer,...authentication,binaryDownloadProbe,syntheticLinkProbe,authenticatedSave,invoke:handler({provider:readProvider,storage,policies,sftp,sftpStage,extensionComments,stagingMoves,concept4CdnProvider,concept8ServerCacheProvider,cdnTargets,wpCacheTargets,cdnProvider:provider,binaryDownloadProbe,syntheticLinkProbe,privateSyntheticProbe,authenticatedSave,authenticatedSaveTool,zipCanaryEnabled,zipTextEnabled,zipStageEnabled}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{toolCatalog:TOOLS.filter(t=>(canaryEnabled||t.name!=='run_sftp_write_canary')&&(moveCanaryEnabled||t.name!=='run_sftp_move_canary')&&(stageEnabled||!t.name.startsWith('prepare_sftp_stage_'))&&(cdnTargets.size>0||t.name!=='clear_site_cdn')&&(binaryProbeEnabled||staticCardEnabled||t.name!==PROBE_NAME)&&(syntheticLinkProbe||t.name!==LINK_PROBE_NAME)&&(privateSyntheticProbe||t.name!==PRIVATE_PROBE_NAME)&&((t.name!==SAVE_PROBE_NAME&&t.name!==STAGING_SAVE_NAME&&t.name!==PACKAGE_SAVE_NAME)||(authenticatedSave&&t.name===authenticatedSaveTool))&&(zipCanaryEnabled||t.name!==ZIP_CANARY_TOOL)&&(zipTextEnabled||t.name!==ZIP_TEXT_TOOL)&&(zipStageEnabled||t.name!==ZIP_STAGE_TOOL)&&(extensionBaselineEnabled||t.name!==EXTENSION_BASELINE_TOOL)&&(extensionCommentEnabled||!EXTENSION_COMMENT_TOOLS.includes(t.name))&&(concept4CdnEnabled||t.name!==STAGING_CDN_TOOL)&&(concept8ServerCacheEnabled||t.name!==STAGING_SERVER_CACHE_TOOL)&&(scopedMoveEnabled||!SCOPED_MOVE_TOOLS.includes(t.name))).map(t=>staticCardEnabled&&t.name===PROBE_NAME?staticCardTool(t):packageApprovedCss&&t.name===PACKAGE_SAVE_NAME?{...t,description:'Privately download one explicitly approved, integrity-pinned core CSS file from the configured staging site. No writes.',inputSchema:object({site,path:rel})}:t)})};
 }
 export function startServer(env=process.env){
  let options;try{options=configure(env);}catch{ // A partially configured service exposes no tools or provider access.
