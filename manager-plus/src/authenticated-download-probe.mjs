@@ -1,3 +1,4 @@
+import {pipeline} from 'node:stream/promises';
 import {createHash,randomBytes} from 'node:crypto';
 import {createPrivateSyntheticProbe,privateProbeContent} from './binary-download-probe.mjs';
 import {need,sha} from './security.mjs';
@@ -34,11 +35,11 @@ function getCookie(req,name){
  const v=matches.length===1?matches[0].slice(name.length+1):'';
  return idPattern.test(v)?v:null;
 }
-function form(res,action,heading,label){
- return send(res,200,'<!doctype html><html lang="nl"><meta charset="utf-8"><title>'+heading+'</title><main><h1>'+heading+'</h1><p>Dit is één vast proefbestand. Er wordt niets op je website gewijzigd.</p><form method="post" action="'+action+'"><button>'+label+'</button></form></main></html>',{'Content-Type':'text/html; charset=utf-8','Referrer-Policy':'same-origin'});
+function form(res,action,heading,label,archive=false){
+ return send(res,200,'<!doctype html><html lang="nl"><meta charset="utf-8"><title>'+heading+'</title><main><h1>'+heading+'</h1><p>'+(archive?'Dit is een gecontroleerde privé-ZIP. Je website wordt niet gewijzigd.':'Dit is één vast proefbestand. Er wordt niets op je website gewijzigd.')+'</p><form method="post" action="'+action+'"><button>'+label+'</button></form></main></html>',{'Content-Type':'text/html; charset=utf-8','Referrer-Policy':'same-origin'});
 }
 
-export function createAuthenticatedDownloadProbe({owner,origin,githubClientId,resolveGithubSubject,readStagingCss,packageDownload,reuseBrowserSession=false,now=Date.now}){
+export function createAuthenticatedDownloadProbe({owner,origin,githubClientId,resolveGithubSubject,readStagingCss,packageDownload,reuseBrowserSession=false,verifiedArchive,now=Date.now}){
  need(/^[0-9]{1,20}$/.test(owner)&&new URL(origin).origin===origin&&origin.startsWith('https://')&&githubClientId,'SAVE_PROBE_CONFIG_INVALID');
  need(!(readStagingCss&&packageDownload),'SAVE_PROBE_CONFIG_INVALID');
  const fixed=createPrivateSyntheticProbe(owner);
@@ -56,6 +57,18 @@ export function createAuthenticatedDownloadProbe({owner,origin,githubClientId,re
   return cookie(sessionCookie,value,SESSION_AGE,'Strict');
  };
  const remove=(id,item)=>{if(item.state)flows.delete(item.state);intents.delete(id);};
+ const issueArchive=async(actor,receiptId)=>{
+  need(verifiedArchive&&actor?.subject===owner&&actor.scopes?.has('hosting:read'),'INSUFFICIENT_SCOPE');
+  need(typeof receiptId==='string'&&idPattern.test(receiptId),'ARCHIVE_RECEIPT_INVALID');
+  prune();need(intents.size<CAP,'SAVE_PROBE_BUSY');
+  const f=await verifiedArchive.describe(receiptId,owner);
+  need(f?.subject===owner&&Number.isSafeInteger(f.size_bytes)&&f.size_bytes>0&&f.size_bytes<=784*1024*1024&&
+   typeof f.sha256==='string'&&/^[a-f0-9]{64}$/.test(f.sha256)&&Number.isSafeInteger(f.expires_at)&&f.expires_at>now(),'ARCHIVE_RECEIPT_INVALID');
+  need(intents.size<CAP,'SAVE_PROBE_BUSY');
+  const id=random(),filename='theme-verification.zip';
+  intents.set(id,{phase:'issued',exp:Math.min(now()+TTL,f.expires_at),subject:owner,archive:receiptId,sha256:f.sha256,size:f.size_bytes,filename});
+  return {status:'PRIVATE_ARCHIVE_SAVE_READY',open_url:origin+SAVE_PREFIX+id,filename,size_bytes:f.size_bytes,sha256:f.sha256,website_changed:false};
+ };
  const prune=()=>{
   for(const [id,item] of intents)if(item.exp<=now())remove(id,item);
   for(const [id,item] of browserSessions)if(item.exp<=now()||item.uses===0)browserSessions.delete(id);
@@ -120,7 +133,7 @@ export function createAuthenticatedDownloadProbe({owner,origin,githubClientId,re
    delete item.verifier;delete item.browser;delete item.state;
    if(subject!==owner||subject!==item.subject||item.exp<=now()){remove(id,item);deny(res);return true;}
    const clearFlow=cookie(flowCookie,'',0,'Lax');
-   issueBrowserGrant(res,id,item,Infinity,reuseBrowserSession?[clearFlow,makeSession(subject)]:[clearFlow]);return true;
+   issueBrowserGrant(res,id,item,Infinity,reuseBrowserSession&&!item.archive?[clearFlow,makeSession(subject)]:[clearFlow]);return true;
   }
   // Allow only the exact path and regular ChatGPT source marker on the first GET.
   const match=/^([A-Za-z0-9_-]{43})(?:\/(login|download))?$/.exec(url.pathname.slice(SAVE_PREFIX.length));
@@ -129,14 +142,14 @@ export function createAuthenticatedDownloadProbe({owner,origin,githubClientId,re
   if(!item){deny(res);return true;}
   const getGrant=()=>{const v=getCookie(req,grantCookie);return v&&digest(v)===item.grant&&item.subject===owner;};
   if(!action&&req.method==='GET'){
-   if(item.phase==='issued')form(res,SAVE_PREFIX+id+'/login','Afgeschermde proefdownload',activeSession(req)?'Doorgaan met bestaande sessie':'Doorgaan met GitHub');
-   else if(item.phase==='ready'&&getGrant())form(res,SAVE_PREFIX+id+'/download','Ingelogd voor proefdownload','Download proefbestand');
+   if(item.phase==='issued')form(res,SAVE_PREFIX+id+'/login',item.archive?'Afgeschermde ZIP-download':'Afgeschermde proefdownload',!item.archive&&activeSession(req)?'Doorgaan met bestaande sessie':'Doorgaan met GitHub',Boolean(item.archive));
+   else if(item.phase==='ready'&&getGrant())form(res,SAVE_PREFIX+id+'/download',item.archive?'Ingelogd voor ZIP-download':'Ingelogd voor proefdownload',item.archive?'Download ZIP':'Download proefbestand',Boolean(item.archive));
    else deny(res);
    return true;
   }
   if(req.method!=='POST'||req.headers.origin!==origin||!action){deny(res);return true;}
   if(action==='login'&&item.phase==='issued'){
-   const verified=activeSession(req);
+   const verified=item.archive?null:activeSession(req);
    if(verified&&verified.subject===item.subject){
     verified.uses--;
     issueBrowserGrant(res,id,item,verified.exp);return true;
@@ -151,6 +164,19 @@ export function createAuthenticatedDownloadProbe({owner,origin,githubClientId,re
   }
   if(action==='download'&&item.phase==='ready'&&getGrant()){
    remove(id,item);
+   if(item.archive){
+    const extra={'Set-Cookie':cookie(grantCookie,'',0,'Lax')};
+    let stream;
+    try{
+     const opened=await verifiedArchive.open(item.archive,owner);
+     stream=opened?.stream;
+     need(item.exp>now()&&opened?.subject===owner&&opened.size_bytes===item.size&&opened.sha256===item.sha256&&stream?.pipe,'ARCHIVE_RECEIPT_CHANGED');
+    }catch{stream?.destroy();send(res,409,'De privé-ZIP is verlopen of gewijzigd.',extra);return true;}
+    res.writeHead(200,{...headers,...extra,'Content-Type':'application/zip','Content-Length':item.size,
+     'Content-Disposition':'attachment; filename="'+item.filename+'"'});
+    try{await pipeline(stream,res);}catch{res.destroy();}
+    return true;
+   }
    let bytes;
    if(readStagingCss||packageDownload){
     try {
@@ -165,5 +191,5 @@ export function createAuthenticatedDownloadProbe({owner,origin,githubClientId,re
   }
   deny(res);return true;
  }
- return {issue,serve};
+ return {issue,serve,...(verifiedArchive?{issueArchive}:{})};
 }

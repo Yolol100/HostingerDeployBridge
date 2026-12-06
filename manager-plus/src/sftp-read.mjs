@@ -1,3 +1,4 @@
+import {validThemeSlug,verifyThemeSnapshot} from './staging-theme-archive.mjs';
 import {createHash,timingSafeEqual} from 'node:crypto';
 import fs from 'node:fs';
 import posix from 'node:path/posix';
@@ -165,7 +166,7 @@ export function packageSaveSettings(raw,bindings,staging){
  return {targets:packageSaveTargets(raw,bindings,staging),coreButtons:false};
 }
 
-export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.Client(),canaryEnabled=false,moveCanaryEnabled=false,moveCanarySite=CANARY_SITE,extensionBaselineEnabled=false,packageDownloadTargets=new Map(),packageCoreButtons=false,packageApprovedCss,wpCacheTargets=new Map(),rocketTest7Enabled=false,rocketHomeEnabled=false}){
+export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.Client(),canaryEnabled=false,moveCanaryEnabled=false,moveCanarySite=CANARY_SITE,extensionBaselineEnabled=false,packageDownloadTargets=new Map(),packageCoreButtons=false,packageApprovedCss,wpCacheTargets=new Map(),rocketTest7Enabled=false,rocketHomeEnabled=false,themeArchiveScope}){
  let busy=false,canaryAttempted=false,moveAttempted=false,rocketTest7Attempted=false,rocketHomeInFlight=false,rocketHomeNeedsCheck=false,rocketHomeLast=0;
  async function session(site,conf,operation,deadline=DEADLINE_MS,execChannel=false,requiredType){
   const verified=await provider.resolve(site);
@@ -202,6 +203,12 @@ export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.C
  };
  return {
   configured:site=>bindings.has(site),
+  async verifyStagingThemeArchive(site,saveVerified){
+   const c=bindings.get(site),scope=themeArchiveScope;
+   need(scope?.site===site&&validThemeSlug(scope.slug)&&c?.site===site&&c.parent===scope.parent&&site==='test.'+c.parent&&
+    c.publicDigest===undefined&&c.root==='/home/'+c.account+'/domains/'+c.parent+'/public_html/test','THEME_ARCHIVE_NOT_AUTHORIZED');
+   return session(site,c,remote=>verifyThemeSnapshot(remote,c.root,{signal:AbortSignal.timeout(80000),saveVerified,site,slug:scope.slug}),85000,false,'wordpress');
+  },
   rocketHomeConfigured:identity=>rocketHomeEnabled&&!rocketHomeNeedsCheck&&Boolean(rocketBinding(identity)),
   async clearRocketHome(site){
    need(rocketHomeEnabled&&site===ROCKET_TEST7&&!rocketHomeNeedsCheck,'ROCKET_HOME_NOT_AUTHORIZED_OR_REQUIRES_CHECK');
