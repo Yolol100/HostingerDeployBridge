@@ -5,7 +5,7 @@ import ssh2 from 'ssh2';
 import {GateError,need,obj,domain,filePath,publicIPv4,sha} from './security.mjs';
 import {providerRoot} from './provider.mjs';
 import {CANARY_SITE,CANARY_APPROVAL,executeSftpCanary,MOVE_APPROVAL,executeSftpMoveCanary} from './sftp-write-canary.mjs';
-import {CORE_BUTTONS_FIXTURE,PACKAGE_SAVE_FILE,STAGING_SAVE_FILE} from './authenticated-download-probe.mjs';
+import {APPROVED_CORE_CSS_PATH,CORE_BUTTONS_FIXTURE,PACKAGE_SAVE_FILE,STAGING_SAVE_FILE} from './authenticated-download-probe.mjs';
 import {execFixedWp,wpStagingCommand,parseWpCacheReceipt} from './wp-staging-cache.mjs';
 
 export const EXTENSION_BASELINE_FILES=Object.freeze({
@@ -136,14 +136,28 @@ export function packageSaveSettings(raw,bindings,staging){
  let rows;try{rows=JSON.parse(raw);}catch{throw new GateError('PACKAGE_SAVE_CONFIG_INVALID');}
  const coreButtons=Array.isArray(rows)&&rows.length===1&&rows[0]!==null&&typeof rows[0]==='object';
  if(coreButtons){
-  const row=rows[0];need(!Array.isArray(row)&&Object.keys(row).sort().join(',')==='fixture,site'&&typeof row.site==='string'&&
+  const row=rows[0];
+  if(row.fixture==='pinned-core-css-selection'){
+   need(!Array.isArray(row)&&Object.keys(row).sort().join(',')==='files,fixture,site'&&typeof row.site==='string'&&
+    Array.isArray(row.files)&&row.files.length>=2&&row.files.length<=6,'PACKAGE_SAVE_CONFIG_INVALID');
+   const targets=packageSaveTargets(JSON.stringify([row.site]),bindings,staging),approvedCss=new Map();
+   for(const rule of row.files){
+    obj(rule,['path','sha256','size']);
+    need(typeof rule.path==='string'&&APPROVED_CORE_CSS_PATH.test(rule.path)&&!approvedCss.has(rule.path)&&
+     typeof rule.sha256==='string'&&/^[0-9a-f]{64}$/.test(rule.sha256)&&Number.isSafeInteger(rule.size)&&
+     rule.size>0&&rule.size<=32768,'PACKAGE_SAVE_CONFIG_INVALID');
+    approvedCss.set(rule.path,Object.freeze({size:rule.size,sha256:rule.sha256}));
+   }
+   return {targets,coreButtons:false,approvedCss};
+  }
+  need(!Array.isArray(row)&&Object.keys(row).sort().join(',')==='fixture,site'&&typeof row.site==='string'&&
    row.fixture===CORE_BUTTONS_FIXTURE.selector,'PACKAGE_SAVE_CONFIG_INVALID');
   return {targets:packageSaveTargets(JSON.stringify([row.site]),bindings,staging),coreButtons:true};
  }
  return {targets:packageSaveTargets(raw,bindings,staging),coreButtons:false};
 }
 
-export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.Client(),canaryEnabled=false,moveCanaryEnabled=false,extensionBaselineEnabled=false,packageDownloadTargets=new Map(),packageCoreButtons=false,wpCacheTargets=new Map()}){
+export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.Client(),canaryEnabled=false,moveCanaryEnabled=false,extensionBaselineEnabled=false,packageDownloadTargets=new Map(),packageCoreButtons=false,packageApprovedCss,wpCacheTargets=new Map()}){
  let busy=false,canaryAttempted=false,moveAttempted=false;
  async function session(site,conf,operation,deadline=DEADLINE_MS,execChannel=false,requiredType){
   const verified=await provider.resolve(site);
@@ -203,9 +217,16 @@ export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.C
    }
    return result;
   },
-  async readPackageDownloadLicense(site){
+  async readPackageDownloadLicense(site,selected){
    const conf=packageDownloadTargets.get(site);
    need(conf&&bindings.get(site)===conf,'PACKAGE_SAVE_SITE_NOT_ALLOWED');
+   const rule=packageApprovedCss?.get(selected);
+   need(packageApprovedCss?rule&&APPROVED_CORE_CSS_PATH.test(selected)&&packageDownloadTargets.size===1:selected===undefined,'PACKAGE_SAVE_FILE_NOT_ALLOWED');
+   if(rule)return session(site,conf,async sftp=>{
+    const f=await readExact(sftp,conf.root,selected,true);
+    need(f.size_bytes===rule.size&&f.sha256===rule.sha256,'PACKAGE_SAVE_CORE_FIXTURE_UNVERIFIED');
+    return f;
+   },DEADLINE_MS,false,'other');
    if(!packageCoreButtons)return session(site,conf,sftp=>readExact(sftp,conf.root,PACKAGE_SAVE_FILE,true),DEADLINE_MS,false,'wordpress');
    need(packageDownloadTargets.size===1,'PACKAGE_SAVE_CONFIG_INVALID');
    return session(site,conf,async sftp=>{
