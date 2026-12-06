@@ -7,6 +7,10 @@ import {providerRoot} from './provider.mjs';
 import {CANARY_SITE,CANARY_APPROVAL,executeSftpCanary,MOVE_APPROVAL,executeSftpMoveCanary} from './sftp-write-canary.mjs';
 import {execFixedWp,wpStagingCommand,parseWpCacheReceipt} from './wp-staging-cache.mjs';
 
+export const EXTENSION_BASELINE_FILES=Object.freeze({
+ 'wp-content/themes/twentytwentyfive/style.css':'theme_css',
+ 'wp-content/plugins/plugin-check/readme.txt':'plugin_readme'
+});
 const SIZE_LIMIT=64*1024, DEADLINE_MS=8000;
 const base64=(s,n)=>typeof s==='string'&&s.length<=n&&Buffer.from(s,'base64').toString('base64')===s&&s.length>0;
 const keyHash=raw=>createHash('sha256').update(raw).digest();
@@ -107,7 +111,7 @@ function call(sftp,method,...args){
 }
 const one=async(...args)=>(await call(...args))[0];
 
-export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.Client(),canaryEnabled=false,moveCanaryEnabled=false,wpCacheTargets=new Map()}){
+export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.Client(),canaryEnabled=false,moveCanaryEnabled=false,extensionBaselineEnabled=false,wpCacheTargets=new Map()}){
  let busy=false,canaryAttempted=false,moveAttempted=false;
  async function session(site,conf,operation,deadline=DEADLINE_MS,execChannel=false){
   const verified=await provider.resolve(site);
@@ -167,6 +171,16 @@ export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.C
    }
    return result;
   },
+  async inspectExtensionBaseline(site,file){
+   need(extensionBaselineEnabled&&site===CANARY_SITE,'EXTENSION_BASELINE_NOT_ENABLED');
+   need(typeof file==='string'&&Object.hasOwn(EXTENSION_BASELINE_FILES,file),'EXTENSION_BASELINE_PATH_NOT_ALLOWED');
+   const conf=bindings.get(site);
+   need(conf&&conf.parent==='concept-webactueel-4.com'&&conf.publicDigest===undefined&&
+    conf.root===providerRoot('/home/'+conf.account+'/domains/'+conf.parent+'/public_html/test'),'CANARY_STAGING_ONLY');
+   const x=await session(site,conf,sftp=>readExact(sftp,conf.root,file,true));
+   return {status:'STAGING_EXTENSION_BASELINE_VERIFIED',site,path:file,kind:EXTENSION_BASELINE_FILES[file],
+    size_bytes:x.size_bytes,sha256:x.sha256,mode:x.mode,ownership_verified:true,exact_bytes_verified:true,website_changed:false};
+  },
   async runMoveCanary(site,approval){
    need(moveCanaryEnabled&&site===CANARY_SITE&&approval===MOVE_APPROVAL,'MOVE_CANARY_APPROVAL_REQUIRED');
    const conf=bindings.get(site);
@@ -199,12 +213,18 @@ async function assertPath(sftp,root,file){
  need(await one(sftp,'realpath',cursor)===cursor,'SFTP_UNSAFE_PATH');
  return cursor;
 }
-async function readExact(sftp,root,file){
+async function readExact(sftp,root,file,strictMetadata=false){
  const remote=await assertPath(sftp,root,file);
+ const rootAttrs=strictMetadata?await one(sftp,'lstat',root):null;
+ const first=strictMetadata?await one(sftp,'lstat',remote):null;
+ const sameSafe=(a,b)=>a.isFile()&&a.uid===b.uid&&a.gid===b.gid&&a.mode===b.mode&&a.size===b.size&&a.mtime===b.mtime;
+ if(strictMetadata)need(rootAttrs?.isDirectory()&&Number.isSafeInteger(rootAttrs.uid)&&first?.isFile()&&
+  first.uid===rootAttrs.uid&&Number.isSafeInteger(first.gid)&&[0o600,0o644].includes(first.mode&0o7777)&&Number.isSafeInteger(first.mtime),'EXTENSION_BASELINE_FILE_METADATA_UNVERIFIED');
  const handle=await one(sftp,'open',remote,'r');
  try{
   const before=await one(sftp,'fstat',handle);
   need(before.isFile()&&Number.isSafeInteger(before.size)&&before.size>=0&&before.size<=SIZE_LIMIT,'SFTP_FILE_TOO_LARGE_OR_NOT_REGULAR');
+  if(strictMetadata)need(sameSafe(before,first),'SFTP_READ_CHANGED');
   const bytes=Buffer.alloc(before.size);
   for(let offset=0;offset<bytes.length;){
    const want=Math.min(16384,bytes.length-offset);
@@ -215,7 +235,8 @@ async function readExact(sftp,root,file){
   const after=await one(sftp,'fstat',handle), current=await one(sftp,'lstat',remote);
   await assertPath(sftp,root,file);
   need([after,current].every(a=>a.isFile()&&a.size===before.size&&a.mtime===before.mtime),'SFTP_READ_CHANGED');
+  if(strictMetadata)need(sameSafe(after,first)&&sameSafe(current,first),'SFTP_READ_CHANGED');
   let content;try{content=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);}catch{throw new GateError('SFTP_FILE_NOT_UTF8');}
-  return {path:file,content,size_bytes:bytes.length,sha256:sha(bytes),source:'sftp_exact_read_only'};
+  return {path:file,content,size_bytes:bytes.length,sha256:sha(bytes),source:'sftp_exact_read_only',...(strictMetadata?{mode:(first.mode&0o7777).toString(8).padStart(4,'0')}:{})};
  }finally{await one(sftp,'close',handle);}
 }
