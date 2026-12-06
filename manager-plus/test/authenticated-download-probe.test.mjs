@@ -1,3 +1,4 @@
+import {Readable} from 'node:stream';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -10,9 +11,9 @@ const origin='https://save.example.test', owner='1234', host=new URL(origin).hos
 const actor={subject:owner,scopes:new Set(['hosting:read'])};
 const expected='206836e72fd44a33398ee4f75588c3d58f0c190f05a4f1335f436cfa8f134ae2';
 const digest=s=>createHash('sha256').update(s).digest('base64url');
-async function setup(t,{subject=owner,enabled=true,readStagingCss,packageDownload,reuseBrowserSession=false}={}){
+async function setup(t,{subject=owner,enabled=true,readStagingCss,packageDownload,reuseBrowserSession=false,verifiedArchive}={}){
  let clock=0,exchanges=0,lastVerifier;
- const probe=createAuthenticatedDownloadProbe({owner,origin,githubClientId:'test-client',readStagingCss,packageDownload,reuseBrowserSession,now:()=>clock,
+ const probe=createAuthenticatedDownloadProbe({owner,origin,githubClientId:'test-client',readStagingCss,packageDownload,reuseBrowserSession,verifiedArchive,now:()=>clock,
   resolveGithubSubject:async(code,verifier)=>{exchanges++;lastVerifier=verifier;assert.equal(code,'mock-code');return subject;}});
  const name=packageDownload?PACKAGE_SAVE_NAME:readStagingCss?STAGING_SAVE_NAME:SAVE_PROBE_NAME;
  const tool={name,description:'test',inputSchema:{type:'object',properties:{}}};
@@ -292,4 +293,46 @@ test('session is opt-in, forged/expired cookies cannot skip GitHub and an expire
  s.advance(1_001);
  assert.equal((await s.request(next+'/download','POST',{Origin:origin,Cookie:g})).status,403);
  assert.match((await s.request((await create())+'/login','POST',h)).headers.location,/^https:\/\/github\.com\//);
+});
+
+test('private ZIP stream requires the same owner and grants only one download',async t=>{
+ const bytes=Buffer.from('504b0506000000000000000000000000000000000000','hex');
+ const sha256=createHash('sha256').update(bytes).digest('hex');
+ const receipt='A'.repeat(43),metadata={subject:owner,sha256,size_bytes:bytes.length,expires_at:60000};
+ let opens=0;
+ const s=await setup(t,{verifiedArchive:{
+  describe:async (id,subject)=>{assert.equal(id,receipt);assert.equal(subject,owner);return metadata;},
+  open:async(id,subject)=>{assert.equal(id,receipt);assert.equal(subject,owner);opens++;return {...metadata,stream:Readable.from([bytes])};}
+ }});
+ await assert.rejects(s.probe.issueArchive({subject:'9999',scopes:actor.scopes},receipt),/INSUFFICIENT_SCOPE/);
+ const p=await s.probe.issueArchive(actor,receipt);
+ assert.equal(p.status,'PRIVATE_ARCHIVE_SAVE_READY');
+ assert.equal(p.sha256,sha256);
+ assert.ok(!JSON.stringify(p).includes(receipt));
+ const path=new URL(p.open_url).pathname;
+ assert.equal((await s.request(path+'/download','POST',{Origin:origin})).status,403);assert.equal(opens,0);
+ const l=await s.login(path), verified=await s.request(l.cb,'GET',{Cookie:l.flow});
+ const grant=verified.headers['set-cookie'][1].split(';')[0];
+ const responses=await Promise.all([1,2].map(()=>s.request(path+'/download','POST',{Origin:origin,Cookie:grant})));
+ assert.deepEqual(responses.map(r=>r.status).sort(),[200,403]);
+ const ok=responses.find(r=>r.status===200);
+ assert.equal(ok.headers['content-type'],'application/zip');
+ assert.match(ok.headers['cache-control'],/no-store/);
+ assert.equal(ok.headers['content-disposition'],'attachment; filename="theme-verification.zip"');
+ assert.deepEqual(ok.body,bytes);assert.equal(opens,1);
+});
+test('archive expiry and mismatch are denied without serving bytes',async t=>{
+ const id='B'.repeat(43);
+ const d={subject:owner,sha256:'a'.repeat(64),size_bytes:22,expires_at:30_000};
+ const s=await setup(t,{verifiedArchive:{
+  describe:async()=>d,
+  open:async()=>({...d,sha256:'b'.repeat(64),stream:Readable.from([Buffer.alloc(22)])})
+ }});
+ const p=await s.probe.issueArchive(actor,id),path=new URL(p.open_url).pathname;
+ const l=await s.login(path),verified=await s.request(l.cb,'GET',{Cookie:l.flow});
+ const grant=verified.headers['set-cookie'][1].split(';')[0];
+ const r=await s.request(path+'/download','POST',{Origin:origin,Cookie:grant});
+ assert.equal(r.status,409);assert.doesNotMatch(r.headers['content-type'],/zip/);
+ s.advance(30_001);
+ await assert.rejects(s.probe.issueArchive(actor,id),/ARCHIVE_RECEIPT_INVALID/);
 });
