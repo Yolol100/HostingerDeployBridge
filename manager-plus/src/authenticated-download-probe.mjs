@@ -25,7 +25,7 @@ function getCookie(req,name){
  return idPattern.test(v)?v:null;
 }
 function form(res,action,heading,label){
- return send(res,200,'<!doctype html><html lang="nl"><meta charset="utf-8"><title>'+heading+'</title><main><h1>'+heading+'</h1><p>Dit is één vast proefbestand. Er wordt niets op je website gewijzigd.</p><form method="post" action="'+action+'"><button>'+label+'</button></form></main></html>',{'Content-Type':'text/html; charset=utf-8'});
+ return send(res,200,'<!doctype html><html lang="nl"><meta charset="utf-8"><title>'+heading+'</title><main><h1>'+heading+'</h1><p>Dit is één vast proefbestand. Er wordt niets op je website gewijzigd.</p><form method="post" action="'+action+'"><button>'+label+'</button></form></main></html>',{'Content-Type':'text/html; charset=utf-8','Referrer-Policy':'same-origin'});
 }
 
 export function createAuthenticatedDownloadProbe({owner,origin,githubClientId,resolveGithubSubject,now=Date.now}){
