@@ -12,7 +12,7 @@ import {createSftpReader,sftpConfig,packageSaveSettings,EXTENSION_BASELINE_FILES
 import {SftpStageStorage,ExtensionCommentStorage,StagingMoveStorage,NATIVE_QA_FIXTURE} from './sftp-stage-storage.mjs';
 import {BINARY_QA_FIXTURE} from './sftp-stage-storage.mjs';
 import {createBinaryDownloadProbe,createStaticCardProbe,STATIC_PROBE_URI,PROBE_NAME,PROBE_URI,PROBE_URI_LEGACY,PROBE_ORIGIN,widgetMeta,LINK_PROBE_NAME,binaryResourceLink,createSyntheticLinkProbe,PRIVATE_PROBE_NAME,privateProbeContent,createPrivateSyntheticProbe} from './binary-download-probe.mjs';
-import {CANARY_APPROVAL,CANARY_SITE,CANARY_PLAN,MOVE_APPROVAL} from './sftp-write-canary.mjs';
+import {CANARY_APPROVAL,CANARY_SITE,CANARY_PLAN,approvedMoveCanary} from './sftp-write-canary.mjs';
 
 export const VERSION='0.3.25';
 const VERSIONS=['2025-03-26','2025-06-18','2025-11-25'];
@@ -81,7 +81,7 @@ export const TOOLS=[
  tool('rollback_file_plan','Restore approved staging file','Restore the exact verified original or remove only the file created by this plan, if current bytes and identity still match. Ask for approval.',approval,true,true),
  tool('file_plan_status','Read private plan status','Verify ownership and report whether an exact plan is prepared, applied, rolled back or requires recovery.',approval),
  tool('run_sftp_write_canary','Run one approved staging file fixture','Only test.concept-webactueel-4.com/hmp-qa-sftp-proef/bewijs.txt. Creates, replaces, restores and removes its own fixture. Never call without exact user approval.',object({site,approval_sha256:str}),true,true),
- tool('run_sftp_move_canary','Test staging file rename and move','Only the fixed synthetic fixture on test.concept-webactueel-4.com. Rename, move, reverse and remove it; never call without approval of the exact staging plan.',object({site,approval_sha256:str}),true,true),
+ tool('run_sftp_move_canary','Test staging file rename and move','Only the fixed synthetic fixture on the one explicitly configured staging site. Rename, move, reverse and remove it; never call without approval of the exact staging plan.',object({site,approval_sha256:str}),true,true),
  tool('inspect_site_cache','Inspect cache layers without changing them','Detect active WordPress caching plugins, supported page builders and exact Hostinger server/CDN states. Return a read-only order of operations; nothing is cleared.',object({site})),
  tool('clear_staging_cache','Clear verified staging cache','Apply only the cache operation configured for the explicitly confirmed staging site. Elementor-only scope regenerates generated CSS; it does not clear WP Rocket or the CDN.',object({site,confirm_site:site}),true,true),
  tool(STAGING_CDN_TOOL,'Purge Concept 4 staging CDN only','One exact Concept 4 staging CDN purge after explicit approval of test.concept-webactueel-4.com. Never clears the principal site, server cache or WordPress plugin.',object({site,confirm_site:site}),true,true),
@@ -160,7 +160,7 @@ export function handler({provider,storage,policies,sftp,sftpStage,extensionComme
    case EXTENSION_COMMENT_TOOLS[2]:need(extensionComments,'EXTENSION_COMMENT_NOT_ENABLED');return extensionComments.restoreComment(actor.subject,args);
    case EXTENSION_BASELINE_TOOL:obj(args,['site','path']);need(sftp,'EXTENSION_BASELINE_NOT_ENABLED');return sftp.inspectExtensionBaseline(args.site,args.path);
    case 'run_sftp_write_canary':obj(args,['site','approval_sha256']);need(sftp,'CANARY_APPROVAL_REQUIRED');return sftp.runCanary(args.site,args.approval_sha256);
-   case 'run_sftp_move_canary':obj(args,['site','approval_sha256']);need(sftp&&args.site===CANARY_SITE&&args.approval_sha256===MOVE_APPROVAL,'MOVE_CANARY_APPROVAL_REQUIRED');return sftp.runMoveCanary(args.site,args.approval_sha256);
+   case 'run_sftp_move_canary':obj(args,['site','approval_sha256']);need(sftp&&approvedMoveCanary(args.site,args.approval_sha256),'MOVE_CANARY_APPROVAL_REQUIRED');return sftp.runMoveCanary(args.site,args.approval_sha256);
    case PACKAGE_SAVE_NAME:obj(args,['site'],['path']);need(authenticatedSave&&name===authenticatedSaveTool,'SAVE_PROBE_NOT_ENABLED');return authenticatedSave.issue(actor,domain(args.site),args.path);
    case STAGING_SAVE_NAME:
    case SAVE_PROBE_NAME:obj(args,[]);need(authenticatedSave&&name===authenticatedSaveTool,'SAVE_PROBE_NOT_ENABLED');return authenticatedSave.issue(actor);
@@ -391,7 +391,8 @@ export function configure(env=process.env){
  const policies=stagingPolicies(envJSON(env,'HMP_STAGING_POLICIES',[]));if(bridge)need(policies.size===0,'CENTRAL_MODE_NO_STAGING_POLICIES');const downloadHosts=envJSON(env,'HMP_FILE_DOWNLOAD_HOSTS',[]);need(Array.isArray(downloadHosts)&&downloadHosts.length<=30&&downloadHosts.every(h=>typeof h==='string'&&domain(h)===h),'INVALID_DOWNLOAD_HOSTS');
  const bindings=sftpConfig(env);need(!bindings.size||hostingerOAuth,'SFTP_OWNER_OAUTH_REQUIRED');
  const canaryEnabled=hostingerOAuth&&bindings.has(CANARY_SITE)&&env.HMP_SFTP_WRITE_CANARY_APPROVAL===CANARY_APPROVAL;
- const moveCanaryEnabled=hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&bindings.has(CANARY_SITE)&&env.HMP_SFTP_MOVE_CANARY_APPROVAL===MOVE_APPROVAL;
+ const moveCanarySite=env.HMP_SFTP_MOVE_CANARY_SITE??CANARY_SITE;
+ const moveCanaryEnabled=hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&bindings.has(moveCanarySite)&&Boolean(approvedMoveCanary(moveCanarySite,env.HMP_SFTP_MOVE_CANARY_APPROVAL));
  const extensionBaselineEnabled=hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&bindings.has(CANARY_SITE)&&env.HMP_STAGING_EXTENSION_BASELINE==='true';
  const sftpStagePolicies=stagingPolicies(envJSON(env,'HMP_SFTP_LIFECYCLE_POLICIES',[]));
  const stageEnabled=hostingerOAuth&&bindings.size>0&&env.HMP_SFTP_LIFECYCLE_DURABLE_CONFIRMED==='true'&&sftpStagePolicies.size>0;
@@ -415,7 +416,7 @@ export function configure(env=process.env){
  if(packageModeRequested&&hostingerOAuth&&privateOwner&&publicUrl===PROBE_ORIGIN){
   try{const {targets,coreButtons,approvedCss}=packageSaveSettings(env.HMP_AUTHENTICATED_PACKAGE_SAVE_SITES,bindings,sftpStagePolicies);packageDownloadTargets=targets;packageCoreButtons=coreButtons;packageApprovedCss=approvedCss;}catch(error){if(!(error instanceof GateError))throw error;}
  }
- const sftp=bindings.size?createSftpReader({bindings,packageDownloadTargets,packageCoreButtons,packageApprovedCss,provider:readProvider,canaryEnabled,moveCanaryEnabled,extensionBaselineEnabled,wpCacheTargets}):undefined;
+ const sftp=bindings.size?createSftpReader({bindings,packageDownloadTargets,packageCoreButtons,packageApprovedCss,provider:readProvider,canaryEnabled,moveCanaryEnabled,moveCanarySite,extensionBaselineEnabled,wpCacheTargets}):undefined;
  const zipCanaryEnabled=env.HMP_ZIP_EXTRACTION_CANARY==='true';
  if(zipCanaryEnabled)need(hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&downloadHosts.length>0,'ZIP_CANARY_NOT_AUTHORIZED');
  const zipTextEnabled=hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&downloadHosts.length>0&&env.HMP_ZIP_TEXT_ENTRY_PREVIEW==='true';

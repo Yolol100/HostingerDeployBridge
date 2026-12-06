@@ -89,11 +89,18 @@ export const MOVE_PLAN=Object.freeze({
 });
 export const MOVE_APPROVAL=sha(JSON.stringify(MOVE_PLAN));
 
-export async function executeSftpMoveCanary(s,root,approval){
- need(approval===MOVE_APPROVAL,'MOVE_CANARY_APPROVAL_REQUIRED');
+export const MOVE_CONCEPT7_SITE='test.concept-webactueel-7.com';
+const MOVE_CONCEPT7_PLAN=Object.freeze({...MOVE_PLAN,site:MOVE_CONCEPT7_SITE});
+export function approvedMoveCanary(site,approval){
+ const plan=site===CANARY_SITE?MOVE_PLAN:site===MOVE_CONCEPT7_SITE?MOVE_CONCEPT7_PLAN:null;
+ return plan&&approval===sha(JSON.stringify(plan))?plan:null;
+}
+export async function executeSftpMoveCanary(s,root,approval,site=CANARY_SITE){
+ const plan=approvedMoveCanary(site,approval);
+ need(plan,'MOVE_CANARY_APPROVAL_REQUIRED');
  need(await call(s,'realpath',root)===root,'CANARY_ROOT_MISMATCH');
- const dir=root+'/'+MOVE_PLAN.directory,sub=dir+'/folder';
- const source=dir+'/'+MOVE_PLAN.source,renamed=dir+'/'+MOVE_PLAN.renamed,moved=dir+'/'+MOVE_PLAN.moved;
+ const dir=root+'/'+plan.directory,sub=dir+'/folder';
+ const source=dir+'/'+plan.source,renamed=dir+'/'+plan.renamed,moved=dir+'/'+plan.moved;
  need(await absent(s,dir),'CANARY_FIXTURE_ALREADY_EXISTS');
  let created=false;
  const move=async(from,to)=>{
@@ -116,7 +123,7 @@ export async function executeSftpMoveCanary(s,root,approval){
   need(await absent(s,renamed)&&await absent(s,moved),'MOVE_CANARY_ROLLBACK_UNVERIFIED');
   await call(s,'unlink',source);need(await absent(s,source),'CANARY_DELETE_NOT_VERIFIED');
   await call(s,'rmdir',sub);await call(s,'rmdir',dir);need(await absent(s,dir),'CANARY_CLEANUP_NOT_VERIFIED');
-  return {status:'SFTP_MOVE_CANARY_PASS',...MOVE_PLAN,renamed_verified:true,moved_verified:true,rollback_verified:true,cleanup_verified:true};
+  return {status:'SFTP_MOVE_CANARY_PASS',...plan,renamed_verified:true,moved_verified:true,rollback_verified:true,cleanup_verified:true};
  }catch(e){
   if(created)throw new GateError('MOVE_CANARY_STOPPED_CHECK_OWN_FIXTURE');
   throw e instanceof GateError?e:new GateError('CANARY_SFTP_UNAVAILABLE');

@@ -4,8 +4,9 @@ import {request} from 'node:http';
 import {mkdtemp,rm,readdir,readFile,writeFile,mkdir,lstat,realpath,open,link,unlink,rmdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {MOVE_PLAN,MOVE_APPROVAL,executeSftpMoveCanary} from '../src/sftp-write-canary.mjs';
+import {MOVE_PLAN,MOVE_APPROVAL,MOVE_CONCEPT7_SITE,executeSftpMoveCanary} from '../src/sftp-write-canary.mjs';
 import {createSftpReader} from '../src/sftp-read.mjs';
+import {sha} from '../src/security.mjs';
 import {handler,createServer} from '../src/server.mjs';
 
 function adapt(fn){
@@ -101,5 +102,28 @@ test('move gate refuses provider identity drift before any SSH connection',async
  const make=(bound,live)=>createSftpReader({bindings:new Map([[site,bound]]),provider:{resolve:async()=>live},moveCanaryEnabled:true,clientFactory:()=>{dials++;throw Error('must not connect');}});
  await assert.rejects(make(conf,{...conf,domain:site,root:root+'2'}).runMoveCanary(site,MOVE_APPROVAL),{code:'SFTP_SCOPE_MISMATCH'});
  await assert.rejects(make({...conf,root:root+'2'},conf).runMoveCanary(site,MOVE_APPROVAL),{code:'CANARY_STAGING_ONLY'});
+ assert.equal(dials,0);
+});
+
+
+test('Concept 7 fixed fixture requires its own site-specific approval and cleans up',async t=>{
+ const {root,fs,seen}=await fixture(t);
+ const site=MOVE_CONCEPT7_SITE,digest=sha(JSON.stringify({...MOVE_PLAN,site}));
+ await assert.rejects(executeSftpMoveCanary(fs,root,MOVE_APPROVAL,site),{code:'MOVE_CANARY_APPROVAL_REQUIRED'});
+ await assert.rejects(executeSftpMoveCanary(fs,root,digest,'concept-webactueel-7.com'),{code:'MOVE_CANARY_APPROVAL_REQUIRED'});
+ assert.deepEqual(seen,[]);
+ const r=await executeSftpMoveCanary(fs,root,digest,site);
+ assert.equal(r.site,site);assert.equal(r.sha256,MOVE_PLAN.sha256);
+ assert.ok(r.renamed_verified&&r.moved_verified&&r.rollback_verified&&r.cleanup_verified);
+ assert.deepEqual(await readdir(root),[]);
+});
+test('a second-site approval cannot select a different configured site or changed root',async()=>{
+ const site=MOVE_CONCEPT7_SITE,parent='concept-webactueel-7.com',account='u123';
+ const root='/home/'+account+'/domains/'+parent+'/public_html/test',conf={parent,account,root,order:12};
+ const hash=sha(JSON.stringify({...MOVE_PLAN,site}));
+ let dials=0;
+ const reader=createSftpReader({bindings:new Map([[site,conf]]),provider:{resolve:async()=>({...conf,domain:site,order:13})},moveCanaryEnabled:true,moveCanarySite:site,clientFactory:()=>{dials++;throw Error('must not connect');}});
+ await assert.rejects(reader.runMoveCanary(MOVE_PLAN.site,MOVE_APPROVAL),{code:'MOVE_CANARY_APPROVAL_REQUIRED'});
+ await assert.rejects(reader.runMoveCanary(site,hash),{code:'SFTP_SCOPE_MISMATCH'});
  assert.equal(dials,0);
 });
