@@ -14,7 +14,7 @@ import {BINARY_QA_FIXTURE} from './sftp-stage-storage.mjs';
 import {createBinaryDownloadProbe,createStaticCardProbe,STATIC_PROBE_URI,PROBE_NAME,PROBE_URI,PROBE_URI_LEGACY,PROBE_ORIGIN,widgetMeta,LINK_PROBE_NAME,binaryResourceLink,createSyntheticLinkProbe,PRIVATE_PROBE_NAME,privateProbeContent,createPrivateSyntheticProbe} from './binary-download-probe.mjs';
 import {CANARY_APPROVAL,CANARY_SITE,CANARY_PLAN,approvedMoveCanary} from './sftp-write-canary.mjs';
 
-export const VERSION='0.3.25';
+export const VERSION='0.3.26';
 const VERSIONS=['2025-03-26','2025-06-18','2025-11-25'];
 const MODERN_VERSION='2026-07-28';
 const MCP_META='io.modelcontextprotocol/';
@@ -51,6 +51,8 @@ const ROCKET_TEST7_TOOL='clear_test7_wp_rocket_home';
 const ROCKET_TEST7_SITE='test7.concept-webactueel-7.com';
 const STAGING_SERVER_CACHE_TOOL='clear_concept8_staging_server_cache';
 const STAGING_CDN_TOOL='clear_concept4_staging_cdn';
+const LAYER_TOOL='clear_site_cache_layer';
+const LAYERS=['elementor_css','hostinger_cdn_only'];
 const ZIP_TEXT_TOOL='inspect_zip_text_entry', ZIP_STAGE_TOOL='prepare_concept4_staging_zip_css';
 export const ZIP_CANARY_TOOL='extract_synthetic_zip';
 export const TOOLS=[
@@ -66,8 +68,8 @@ export const TOOLS=[
  {...tool(STAGING_SAVE_NAME,'Prepare signed-in Concept 4 stylesheet download','Read only the fixed Concept 4 staging Twenty Twenty-Five style.css and prepare a one-time owner-verified browser download. No website writes.',object({})),annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:false,openWorldHint:true}},
  {...tool(SAVE_PROBE_NAME,'Prepare signed-in test download','Prepare a one-time test for one fixed synthetic file. Open the resulting login page and verify the same GitHub owner. No website files.',object({})),annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:false,openWorldHint:true}},
  tool(PRIVATE_PROBE_NAME,'Receive a private synthetic proof file','Returns one fixed synthetic binary file in the authenticated tool response. No link, site path or website files.',object({})),
- tool(SCOPED_MOVE_TOOLS[0],'Prepare a Concept 4 staging file move','Only existing UTF-8 TXT or CSS files in the managed staging test directory and pre-existing private subdirectories. Plan only; use explicit approval for the exact source and destination.',object({...movePaths,expected_sha256:str}),true),
- tool(SCOPED_MOVE_TOOLS[1],'Apply exact approved staging file move','Apply only the approved move plan on Concept 4, without replacing an existing destination.',moveApproval,true,true),
+ tool(SCOPED_MOVE_TOOLS[0],'Prepare a staging file rename or move','Only existing UTF-8 TXT or CSS files in the managed staging test directory and pre-existing private subdirectories. Plan only; use explicit approval for the exact source and destination.',object({...movePaths,expected_sha256:str}),true),
+ tool(SCOPED_MOVE_TOOLS[1],'Apply exact approved staging file move','Apply only the approved move plan on the exact configured staging site, without replacing an existing destination.',moveApproval,true,true),
  tool(SCOPED_MOVE_TOOLS[2],'Restore a moved staging file','Return the moved file to its exact original path after explicit approval, only if the expected file still matches and original path is empty.',moveApproval,true,true),
  tool(EXTENSION_COMMENT_TOOLS[0],'Prepare fixed staging comment','Concept 4 only. Prepare the one approved marker on one inactive fixed extension file; privately saves the original. No website write yet.',object({site,path:rel,expected_sha256:str}),true),
  tool(EXTENSION_COMMENT_TOOLS[1],'Apply approved fixed staging comment','Apply one exact approved fixed comment plan on Concept 4 staging. Immediately use the matching restore operation; never retry on uncertain outcome.',approval,true,true),
@@ -87,6 +89,7 @@ export const TOOLS=[
  tool('run_sftp_write_canary','Run one approved staging file fixture','Only test.concept-webactueel-4.com/hmp-qa-sftp-proef/bewijs.txt. Creates, replaces, restores and removes its own fixture. Never call without exact user approval.',object({site,approval_sha256:str}),true,true),
  tool('run_sftp_move_canary','Test staging file rename and move','Only the fixed synthetic fixture on the one explicitly configured staging site. Rename, move, reverse and remove it; never call without approval of the exact staging plan.',object({site,approval_sha256:str}),true,true),
  tool('inspect_site_cache','Inspect cache layers without changing them','Detect active WordPress caching plugins, supported page builders and exact Hostinger server/CDN states. Return a read-only order of operations; nothing is cleared.',object({site})),
+ tool(LAYER_TOOL,'Clear one supported cache layer','After the user approves the exact site and layer, clear that layer only. Use the available steps from inspect_site_cache. No other layer is cleared; do not retry an uncertain result.',object({site,confirm_site:site,layer:{type:'string',enum:LAYERS},confirm_layer:{type:'string',enum:LAYERS}}),true,true),
  tool('clear_staging_cache','Clear verified staging cache','Apply only the cache operation configured for the explicitly confirmed staging site. Elementor-only scope regenerates generated CSS; it does not clear WP Rocket or the CDN.',object({site,confirm_site:site}),true,true),
  tool(ROCKET_TEST7_TOOL,'Clear only the test7 WP Rocket homepage cache files','Requires exact approval for the test7 homepage. Only removes the two generated HTTPS homepage cache files; no recursive delete, plugin hooks, or Hostinger CDN operation.',object({site,confirm_site:site}),true,true),
  tool(STAGING_SERVER_CACHE_TOOL,'Purge Concept 8 staging server cache','Only the confirmed Concept 8 test subdomain; refuses unless Hostinger independently verifies active server cache and inactive CDN.',object({site,confirm_site:site}),true,true),
@@ -100,8 +103,23 @@ export function staticCardTool(toolDescriptor){
   _meta:{...toolDescriptor._meta,...cardMeta(STATIC_PROBE_URI)}};
 }
 
-export function handler({provider,storage,policies,sftp,sftpStage,extensionComments,stagingMoves,concept4CdnProvider,concept8ServerCacheProvider,cdnTargets=new Map(),cdnProvider,wpCacheTargets=new Map(),binaryDownloadProbe,syntheticLinkProbe,privateSyntheticProbe,authenticatedSave,authenticatedSaveTool=SAVE_PROBE_NAME,zipCanaryEnabled=false,zipTextEnabled=false,zipStageEnabled=false}){
+export function handler({provider,storage,policies,sftp,sftpStage,extensionComments,stagingMoves,concept4CdnProvider,concept8ServerCacheProvider,layerStagingCdnProvider,cacheLayerEnabled=false,cdnTargets=new Map(),cdnProvider,wpCacheTargets=new Map(),binaryDownloadProbe,syntheticLinkProbe,privateSyntheticProbe,authenticatedSave,authenticatedSaveTool=SAVE_PROBE_NAME,zipCanaryEnabled=false,zipTextEnabled=false,zipStageEnabled=false}){
  let concept4CdnAttempted=false,concept8ServerCacheAttempted=false;
+ const layerInFlight=new Set();
+ const elementorTarget=r=>{
+  const target=wpCacheTargets.get(r.domain),policy=sftpStage?.policies?.get(r.domain);
+  return target?.mode==='elementor_css'&&sftp?.configured(r.domain)&&sftpStage?.enabled&&r.type==='wordpress'&&
+    r.domain!==r.parent&&r.parent===target.parent&&r.root===target.root&&r.order===target.order&&
+    policy?.parent===r.parent&&policy?.root===r.root;
+ };
+ const primaryCdnTarget=r=>r.domain===r.parent&&r.relativeRoot===''&&Number.isSafeInteger(r.order)&&
+   cdnTargets.get(r.domain)===r.order&&cdnProvider?.orders?.includes(r.order);
+ const stagingCdnTarget=r=>{
+  const p=sftpStage?.policies?.get(r.domain);
+  return r.domain===CANARY_SITE&&sftpStage?.enabled&&p?.site===r.domain&&p.parent===r.parent&&p.root===r.root&&
+    layerStagingCdnProvider?.orders?.length===1&&layerStagingCdnProvider.orders[0]===r.order;
+ };
+
  return async function call(name,args,actor){
   const desc=TOOLS.find(t=>t.name===name);need(desc,'UNKNOWN_TOOL');
   need(actor?.scopes?.has('hosting:read'),'INSUFFICIENT_SCOPE');if(!desc.annotations.readOnlyHint)need(actor.scopes.has('hosting:stage'),'INSUFFICIENT_SCOPE');
@@ -226,18 +244,33 @@ export function handler({provider,storage,policies,sftp,sftpStage,extensionComme
     const stage=actor.scopes.has('hosting:stage');
     const exactHostingTarget=r.domain===r.parent&&r.relativeRoot==='';
     const available=[];
-    if(stage&&exactHostingTarget&&Number.isSafeInteger(r.order)&&cdnTargets.get(r.domain)===r.order&&cdnProvider?.orders?.includes(r.order)){
-     available.push('hostinger_cdn_only');
-    }
-    const target=wpCacheTargets.get(r.domain), policy=sftpStage?.policies?.get(r.domain);
-    if(stage&&target?.mode==='elementor_css'&&sftp?.configured(r.domain)&&sftpStage?.enabled&&r.type==='wordpress'&&
-       r.domain!==r.parent&&r.parent===target.parent&&r.root===target.root&&r.order===target.order&&
-       policy?.parent===r.parent&&policy?.root===r.root){
-     available.push('elementor_css');
-    }
-    // A combined Hostinger operation is not exposed through this planner as an
-    // exact-site action until its independent server/CDN target has been proven.
-    return {site:r.domain,...cache,plan:cacheSequence(r.domain,cache,{stage,exactHostingTarget,available})};
+    if(stage&&(primaryCdnTarget(r)||stagingCdnTarget(r)))available.push('hostinger_cdn_only');
+    if(stage&&elementorTarget(r))available.push('elementor_css');
+    return {site:r.domain,...cache,plan:cacheSequence(r.domain,cache,{stage,exactHostingTarget,available,
+     separateCdn:cacheLayerEnabled})};
+   }
+   case LAYER_TOOL:{
+    obj(args,['site','confirm_site','layer','confirm_layer']);
+    const exact=domain(args.site),layer=args.layer;
+    need(cacheLayerEnabled&&exact===domain(args.confirm_site)&&LAYERS.includes(layer)&&layer===args.confirm_layer,'EXACT_CACHE_LAYER_APPROVAL_REQUIRED');
+    const key=exact+':'+layer;
+    need(!layerInFlight.has(key),'CACHE_LAYER_OPERATION_IN_PROGRESS');
+    layerInFlight.add(key);
+    try{
+     const r=await provider.resolve(exact);
+     need(r.domain===exact,'CACHE_LAYER_NOT_AUTHORIZED');
+     const cdn=layer==='hostinger_cdn_only';
+     need(cdn?(stagingCdnTarget(r)||primaryCdnTarget(r)):elementorTarget(r),'CACHE_LAYER_NOT_AUTHORIZED');
+     const state=await provider.inspectCache(r);
+     if(cdn){
+      need(state.cdn_cache==='active','CACHE_LAYER_NOT_VERIFIED_ACTIVE');
+      return stagingCdnTarget(r)?await layerStagingCdnProvider.purgeConcept4StagingCdn(r):await cdnProvider.purgeCdn(r);
+     }
+     need(state.page_builders.some(x=>x.id==='elementor'),'CACHE_LAYER_NOT_VERIFIED_ACTIVE');
+     const sc=await sftpStage.scope(exact);
+     need(sc.site.domain===r.domain&&sc.site.account===r.account&&sc.site.order===r.order&&sc.site.parent===r.parent&&sc.site.root===r.root,'CACHE_LAYER_MAPPING_CHANGED');
+     return {site:exact,...await sftp.stagingWpCache(exact,'elementor_css'),scope:'elementor_generated_files'};
+    }finally{layerInFlight.delete(key);}
    }
    case 'clear_staging_cache':{
     obj(args,['site','confirm_site']);
@@ -288,7 +321,7 @@ const MAX_BODY=256*1024;
 const HEADERS={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
 function send(res,status,value=null,extra={}){const b=value===null?null:JSON.stringify(value);res.writeHead(status,{...HEADERS,...extra,...(b===null?{}:{'Content-Type':'application/json; charset=utf-8','Content-Length':Buffer.byteLength(b)})});res.end(b??undefined);}
 async function body(req){let total=0;const chunks=[];const advertised=req.headers['content-length'];need(advertised===undefined||/^\d+$/.test(advertised)&&Number(advertised)<=MAX_BODY,'BODY_TOO_LARGE');for await(const c of req){total+=c.length;need(total<=MAX_BODY,'BODY_TOO_LARGE');chunks.push(c);}const raw=Buffer.concat(chunks);try{return {message:JSON.parse(raw),raw};}catch{throw new GateError('INVALID_JSON');}}
-export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oauthHandler,allowedOrigins=['https://chatgpt.com'],acceptedHosts=[],toolCatalog=TOOLS.filter(t=>t.name!==PROBE_NAME&&t.name!==LINK_PROBE_NAME&&t.name!==PRIVATE_PROBE_NAME&&t.name!==SAVE_PROBE_NAME&&t.name!==STAGING_SAVE_NAME&&t.name!==PACKAGE_SAVE_NAME&&t.name!==ZIP_STAGE_TOOL&&t.name!==ZIP_CANARY_TOOL&&t.name!==ZIP_TEXT_TOOL&&t.name!==EXTENSION_BASELINE_TOOL&&t.name!==STAGING_CDN_TOOL&&t.name!==STAGING_SERVER_CACHE_TOOL&&t.name!==ROCKET_TEST7_TOOL&&!EXTENSION_COMMENT_TOOLS.includes(t.name)&&!SCOPED_MOVE_TOOLS.includes(t.name)&&t.name!=='run_sftp_move_canary'),binaryDownloadProbe,syntheticLinkProbe,authenticatedSave,validateMessage,protectedMetadata=true,modernProtocol=false,diagnostic=()=>{}}){
+export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oauthHandler,allowedOrigins=['https://chatgpt.com'],acceptedHosts=[],toolCatalog=TOOLS.filter(t=>t.name!==PROBE_NAME&&t.name!==LINK_PROBE_NAME&&t.name!==PRIVATE_PROBE_NAME&&t.name!==SAVE_PROBE_NAME&&t.name!==STAGING_SAVE_NAME&&t.name!==PACKAGE_SAVE_NAME&&t.name!==ZIP_STAGE_TOOL&&t.name!==ZIP_CANARY_TOOL&&t.name!==ZIP_TEXT_TOOL&&t.name!==EXTENSION_BASELINE_TOOL&&t.name!==STAGING_CDN_TOOL&&t.name!==STAGING_SERVER_CACHE_TOOL&&t.name!==ROCKET_TEST7_TOOL&&t.name!==LAYER_TOOL&&!EXTENSION_COMMENT_TOOLS.includes(t.name)&&!SCOPED_MOVE_TOOLS.includes(t.name)&&t.name!=='run_sftp_move_canary'),binaryDownloadProbe,syntheticLinkProbe,authenticatedSave,validateMessage,protectedMetadata=true,modernProtocol=false,diagnostic=()=>{}}){
  const resource=new URL('/mcp',publicUrl).href,metadata=new URL('/.well-known/oauth-protected-resource/mcp',publicUrl).href;
  const host=new URL(publicUrl).host;const hosts=new Set([host,...acceptedHosts]);const origins=new Set([...allowedOrigins,new URL(publicUrl).origin]);let active=0,traceWindow=0,traceCount=0;
  const server=http.createServer({maxHeaderSize:32768,requestTimeout:30000,headersTimeout:10000},async(req,res)=>{
@@ -450,14 +483,28 @@ export function configure(env=process.env){
  if(binaryProbeEnabled||staticCardEnabled)need(hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN,'BINARY_PROBE_OWNER_OR_ORIGIN_NOT_AUTHORIZED');
  if(binaryStage!==undefined)need(binaryProbeEnabled&&binaryStage==='test.webactueel.nl'&&fixtureOnlySites.has(binaryStage),'BINARY_PROBE_STAGE_NOT_AUTHORIZED');
  const sftpStage=stageEnabled?new SftpStageStorage({transport:sftp,provider:readProvider,policies:sftpStagePolicies,stateDir:env.HMP_SFTP_LIFECYCLE_STATE_DIR,enabled:true,downloadHosts,fixtureOnlySites,binaryFixtureSites:new Set(binaryStage?[binaryStage]:[])}):undefined;
- const scopedMoveEnabled=stageEnabled&&hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&
-  sftpStagePolicies.has(CANARY_SITE)&&env.HMP_CONCEPT4_SCOPED_STAGE_MOVE==='true';
- const stagingMoves=scopedMoveEnabled?new StagingMoveStorage({transport:sftp,provider:readProvider,policies:new Map([[CANARY_SITE,sftpStagePolicies.get(CANARY_SITE)]]),
+ const scopedMoveEligible=stageEnabled&&hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN;
+ const moveSites=envJSON(env,'HMP_SCOPED_STAGING_MOVE_SITES',[]);
+ need(Array.isArray(moveSites)&&moveSites.length<=32&&new Set(moveSites).size===moveSites.length&&(!moveSites.length||scopedMoveEligible),'INVALID_SCOPED_MOVE_TARGETS');
+ const movePolicies=new Map();
+ for(const name of moveSites){
+  const site=domain(name),p=sftpStagePolicies.get(site),binding=bindings.get(site);
+  need(p?.site===site&&p.allowCreate&&p.prefixes.includes('hmp-file-lifecycle')&&binding?.root===p.root&&binding.parent===p.parent&&
+    !fixtureOnlySites.has(site),'INVALID_SCOPED_MOVE_TARGETS');
+  movePolicies.set(site,p);
+ }
+ const legacyMove=sftpStagePolicies.get(CANARY_SITE);
+ if(scopedMoveEligible&&legacyMove&&env.HMP_CONCEPT4_SCOPED_STAGE_MOVE==='true')movePolicies.set(CANARY_SITE,legacyMove);
+ const scopedMoveEnabled=movePolicies.size>0;
+ const stagingMoves=scopedMoveEnabled?new StagingMoveStorage({transport:sftp,provider:readProvider,policies:movePolicies,
   stateDir:env.HMP_SFTP_LIFECYCLE_STATE_DIR,enabled:true}):undefined;
  const canCdnBinding=bindings.get(CANARY_SITE);
  const concept4CdnEnabled=stageEnabled&&hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&
   sftpStagePolicies.has(CANARY_SITE)&&canCdnBinding?.parent==='concept-webactueel-4.com'&&env.HMP_CONCEPT4_STAGING_CDN_PROBE==='true';
  const concept4CdnProvider=concept4CdnEnabled?new HostingerProvider({...providerOptions,orders:[canCdnBinding.order]}):undefined;
+ const cacheLayerEnabled=hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&env.HMP_CACHE_LAYER_ACTIONS==='true';
+ const layerStagingCdnProvider=cacheLayerEnabled&&stageEnabled&&sftpStagePolicies.has(CANARY_SITE)&&canCdnBinding?.parent==='concept-webactueel-4.com'
+   ?new HostingerProvider({...providerOptions,orders:[canCdnBinding.order]}):undefined;
  const serverCacheBinding=bindings.get(SERVER_CACHE_TEST_SITE);
  const concept8ServerCacheEnabled=stageEnabled&&hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&
   sftpStagePolicies.has(SERVER_CACHE_TEST_SITE)&&serverCacheBinding?.parent==='concept-webactueel-8.com'&&env.HMP_CONCEPT8_STAGING_SERVER_CACHE_PROBE==='true';
@@ -481,7 +528,7 @@ export function configure(env=process.env){
  const syntheticLinkProbe=hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&env.HMP_SYNTHETIC_PNG_LINK_PROBE==='true'?createSyntheticLinkProbe({origin:publicUrl}):undefined;
  const binaryDownloadProbe=staticCardEnabled?createStaticCardProbe():binaryProbeEnabled?createBinaryDownloadProbe({origin:publicUrl,stagingRead:binaryStage?async()=>(await sftpStage.readBinaryFixture(binaryStage,BINARY_QA_FIXTURE)).data:undefined}):undefined;
  const storage=new ScopedStorage({provider,policies,stateDir:env.HMP_PRIVATE_STATE_DIR,enabled:env.HMP_ENABLE_LOCAL_WRITES==='true'&&env.HMP_DURABLE_STATE_CONFIRMED==='true',downloadHosts});
- return {publicUrl,issuer,...authentication,binaryDownloadProbe,syntheticLinkProbe,authenticatedSave,invoke:handler({provider:readProvider,storage,policies,sftp,sftpStage,extensionComments,stagingMoves,concept4CdnProvider,concept8ServerCacheProvider,cdnTargets,wpCacheTargets,cdnProvider:provider,binaryDownloadProbe,syntheticLinkProbe,privateSyntheticProbe,authenticatedSave,authenticatedSaveTool,zipCanaryEnabled,zipTextEnabled,zipStageEnabled}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{toolCatalog:TOOLS.filter(t=>(canaryEnabled||t.name!=='run_sftp_write_canary')&&(moveCanaryEnabled||t.name!=='run_sftp_move_canary')&&(stageEnabled||!t.name.startsWith('prepare_sftp_stage_'))&&(cdnTargets.size>0||t.name!=='clear_site_cdn')&&(binaryProbeEnabled||staticCardEnabled||t.name!==PROBE_NAME)&&(syntheticLinkProbe||t.name!==LINK_PROBE_NAME)&&(privateSyntheticProbe||t.name!==PRIVATE_PROBE_NAME)&&((t.name!==SAVE_PROBE_NAME&&t.name!==STAGING_SAVE_NAME&&t.name!==PACKAGE_SAVE_NAME)||(authenticatedSave&&t.name===authenticatedSaveTool))&&(zipCanaryEnabled||t.name!==ZIP_CANARY_TOOL)&&(zipTextEnabled||t.name!==ZIP_TEXT_TOOL)&&(zipStageEnabled||t.name!==ZIP_STAGE_TOOL)&&(extensionBaselineEnabled||t.name!==EXTENSION_BASELINE_TOOL)&&(extensionCommentEnabled||!EXTENSION_COMMENT_TOOLS.includes(t.name))&&(concept4CdnEnabled||t.name!==STAGING_CDN_TOOL)&&(concept8ServerCacheEnabled||t.name!==STAGING_SERVER_CACHE_TOOL)&&(rocketTest7Enabled||t.name!==ROCKET_TEST7_TOOL)&&(scopedMoveEnabled||!SCOPED_MOVE_TOOLS.includes(t.name))).map(t=>staticCardEnabled&&t.name===PROBE_NAME?staticCardTool(t):packageApprovedCss&&t.name===PACKAGE_SAVE_NAME?{...t,description:'Privately download one explicitly approved, integrity-pinned core CSS file from the configured staging site. No writes.',inputSchema:object({site,path:rel})}:t)})};
+ return {publicUrl,issuer,...authentication,binaryDownloadProbe,syntheticLinkProbe,authenticatedSave,invoke:handler({provider:readProvider,storage,policies,sftp,sftpStage,extensionComments,stagingMoves,concept4CdnProvider,concept8ServerCacheProvider,layerStagingCdnProvider,cacheLayerEnabled,cdnTargets,wpCacheTargets,cdnProvider:provider,binaryDownloadProbe,syntheticLinkProbe,privateSyntheticProbe,authenticatedSave,authenticatedSaveTool,zipCanaryEnabled,zipTextEnabled,zipStageEnabled}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{toolCatalog:TOOLS.filter(t=>(canaryEnabled||t.name!=='run_sftp_write_canary')&&(moveCanaryEnabled||t.name!=='run_sftp_move_canary')&&(stageEnabled||!t.name.startsWith('prepare_sftp_stage_'))&&(cdnTargets.size>0||t.name!=='clear_site_cdn')&&(binaryProbeEnabled||staticCardEnabled||t.name!==PROBE_NAME)&&(syntheticLinkProbe||t.name!==LINK_PROBE_NAME)&&(privateSyntheticProbe||t.name!==PRIVATE_PROBE_NAME)&&((t.name!==SAVE_PROBE_NAME&&t.name!==STAGING_SAVE_NAME&&t.name!==PACKAGE_SAVE_NAME)||(authenticatedSave&&t.name===authenticatedSaveTool))&&(zipCanaryEnabled||t.name!==ZIP_CANARY_TOOL)&&(zipTextEnabled||t.name!==ZIP_TEXT_TOOL)&&(zipStageEnabled||t.name!==ZIP_STAGE_TOOL)&&(extensionBaselineEnabled||t.name!==EXTENSION_BASELINE_TOOL)&&(extensionCommentEnabled||!EXTENSION_COMMENT_TOOLS.includes(t.name))&&(concept4CdnEnabled||t.name!==STAGING_CDN_TOOL)&&(concept8ServerCacheEnabled||t.name!==STAGING_SERVER_CACHE_TOOL)&&(rocketTest7Enabled||t.name!==ROCKET_TEST7_TOOL)&&(cacheLayerEnabled||t.name!==LAYER_TOOL)&&(scopedMoveEnabled||!SCOPED_MOVE_TOOLS.includes(t.name))).map(t=>staticCardEnabled&&t.name===PROBE_NAME?staticCardTool(t):packageApprovedCss&&t.name===PACKAGE_SAVE_NAME?{...t,description:'Privately download one explicitly approved, integrity-pinned core CSS file from the configured staging site. No writes.',inputSchema:object({site,path:rel})}:t)})};
 }
 export function startServer(env=process.env){
  let options;try{options=configure(env);}catch{ // A partially configured service exposes no tools or provider access.
