@@ -8,6 +8,8 @@ import {CANARY_SITE,CANARY_APPROVAL,executeSftpCanary,approvedMoveCanary,execute
 import {APPROVED_CORE_CSS_PATH,CORE_BUTTONS_FIXTURE,PACKAGE_SAVE_FILE,STAGING_SAVE_FILE} from './authenticated-download-probe.mjs';
 import {execFixedWp,wpStagingCommand,parseWpCacheReceipt} from './wp-staging-cache.mjs';
 
+import {ROCKET_TEST7,ROCKET_TEST7_PARENT,purgeTest7RocketHomeFiles} from './wp-rocket-home-files.mjs';
+
 export const EXTENSION_BASELINE_FILES=Object.freeze({
  'wp-content/themes/twentytwentyfive/style.css':'theme_css',
  'wp-content/plugins/plugin-check/readme.txt':'plugin_readme'
@@ -163,8 +165,8 @@ export function packageSaveSettings(raw,bindings,staging){
  return {targets:packageSaveTargets(raw,bindings,staging),coreButtons:false};
 }
 
-export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.Client(),canaryEnabled=false,moveCanaryEnabled=false,moveCanarySite=CANARY_SITE,extensionBaselineEnabled=false,packageDownloadTargets=new Map(),packageCoreButtons=false,packageApprovedCss,wpCacheTargets=new Map()}){
- let busy=false,canaryAttempted=false,moveAttempted=false;
+export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.Client(),canaryEnabled=false,moveCanaryEnabled=false,moveCanarySite=CANARY_SITE,extensionBaselineEnabled=false,packageDownloadTargets=new Map(),packageCoreButtons=false,packageApprovedCss,wpCacheTargets=new Map(),rocketTest7Enabled=false}){
+ let busy=false,canaryAttempted=false,moveAttempted=false,rocketTest7Attempted=false;
  async function session(site,conf,operation,deadline=DEADLINE_MS,execChannel=false,requiredType){
   const verified=await provider.resolve(site);
   need(verified?.domain===site&&verified.parent===conf.parent&&verified.order===conf.order&&verified.account===conf.account&&verified.root===conf.root&&(!requiredType||verified.type===requiredType),'SFTP_SCOPE_MISMATCH');
@@ -197,6 +199,24 @@ export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.C
    const conf=bindings.get(site);
    need(conf&&conf.parent!==site&&conf.publicDigest===undefined,'STAGING_SFTP_ONLY');
    return session(site,conf,sftp=>operation(sftp,conf.root),17000);
+  },
+  async purgeTest7RocketHome(site){
+   need(rocketTest7Enabled&&site===ROCKET_TEST7&&!rocketTest7Attempted,'ROCKET_TEST7_NOT_AUTHORIZED_OR_ALREADY_ATTEMPTED');
+   const old=bindings.get('test.'+ROCKET_TEST7_PARENT);
+   need(old?.parent===ROCKET_TEST7_PARENT&&old.publicDigest===undefined&&old.root==='/home/'+old.account+'/domains/'+old.parent+'/public_html/test','ROCKET_TEST7_PACKAGE_NOT_BOUND');
+   const conf={...old,root:old.root+'7'};
+   const identity=await provider.resolve(site);
+   need(identity?.domain===site&&identity.parent===old.parent&&identity.order===old.order&&identity.account===old.account&&identity.root===conf.root&&identity.relativeRoot==='test7'&&identity.type==='wordpress','SFTP_SCOPE_MISMATCH');
+   const active=await provider.inspectCache(identity);
+   need(active.cache_plugins?.some(x=>x.id==='wp-rocket'&&x.status==='active'),'ROCKET_TEST7_NOT_ACTIVE');
+   need(!rocketTest7Attempted,'ROCKET_TEST7_NOT_AUTHORIZED_OR_ALREADY_ATTEMPTED');
+   rocketTest7Attempted=true;
+   try{return await session(site,conf,s=>purgeTest7RocketHomeFiles(s,conf.root),17000,false,'wordpress');}
+   catch(e){
+    if(['SFTP_CONNECTION_CLOSED','SFTP_CONNECTION_FAILED','SFTP_TIMEOUT'].includes(e?.code))
+     throw new GateError('ROCKET_HOME_CHECK_RESULT_DO_NOT_RETRY');
+    throw e;
+   }
   },
   async stagingWpCache(site,phase){
    const conf=bindings.get(site),target=wpCacheTargets.get(site);
