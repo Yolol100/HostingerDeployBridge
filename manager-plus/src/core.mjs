@@ -1,4 +1,4 @@
-import {hasZipSignature, inspectZipDirectory, extractZipCanary, ZIP_CANARY_BYTES, inspectExtractedZipText, ZIP_TEXT_ARCHIVE_LIMIT, validZipTextMember} from './zip-inspection.mjs';
+import {hasZipSignature, inspectZipDirectory, extractZipCanary, ZIP_CANARY_BYTES, extractVerifiedZipText, ZIP_TEXT_ARCHIVE_LIMIT, validZipTextMember} from './zip-inspection.mjs';
 import fs from 'node:fs/promises';
 import {constants as FC} from 'node:fs';
 import path from 'node:path';
@@ -108,13 +108,14 @@ export class ScopedStorage {
     const data=await this.download(file.download_url,{hosts:this.downloadHosts,limit:ZIP_CANARY_BYTES,statuses:[200]});
     return extractZipCanary(data);
   }
-  async inspectAttachedZipMember(file,member){
+  async extractAttachedZipMember(file,member){
     need(validZipTextMember(member),'ZIP_TEXT_MEMBER_NOT_ALLOWED');
     obj(file,['download_url','file_id'],['mime_type','file_name']);
     need(validAttachmentRef(file.file_id),'INVALID_FILE_REFERENCE');
     need(this.downloadHosts.length>0,'FILE_DOWNLOAD_ORIGINS_NOT_CONFIGURED');
-    return inspectExtractedZipText(await this.download(file.download_url,{hosts:this.downloadHosts,limit:ZIP_TEXT_ARCHIVE_LIMIT,statuses:[200]}),member);
+    return extractVerifiedZipText(await this.download(file.download_url,{hosts:this.downloadHosts,limit:ZIP_TEXT_ARCHIVE_LIMIT,statuses:[200]}),member);
   }
+  async inspectAttachedZipMember(file,member){return (await this.extractAttachedZipMember(file,member)).receipt;}
   async prepareAttachment(subject,args){
     obj(args,['site','path','operation','file']);const file=obj(args.file,['download_url','file_id'],['mime_type','file_name']);
     need(validAttachmentRef(file.file_id),'INVALID_FILE_REFERENCE');
@@ -203,16 +204,18 @@ export class ScopedStorage {
       return {id,dir};
     }finally{await fs.rmdir(lock);await syncDir(root);}
   }
-  async prepare(subject,site,rel,operation,data,expected=null){
+  async prepare(subject,site,rel,operation,data,expected=null,{requireExistingDirectory=false,sourceArchiveSha256=null}={}){
     need(typeof subject==='string'&&subject.length>0&&Buffer.isBuffer(data)&&data.length<=LIMIT&&this.allowedOperations().includes(operation),'INVALID_PLAN_PAYLOAD');
     const sc=await this.scope(site,rel), state=await this.privateState(),old=await this.snapshot(sc,rel);
     await this.validatePreparation(sc,state,old);
+    if(requireExistingDirectory)need(operation==='create'&&old.parent&&!old.parent.absent,'STAGING_DIRECTORY_MUST_EXIST');
+    if(sourceArchiveSha256!==null)need(requireExistingDirectory&&typeof sourceArchiveSha256==='string'&&HASH.test(sourceArchiveSha256),'INVALID_ZIP_SOURCE_DIGEST');
     if(operation==='replace'||operation==='delete')need(old.data!==null,'REPLACE_REQUIRES_EXISTING_FILE');
     else need(sc.policy.allowCreate&&old.data===null,'CREATE_NOT_ALLOWED_OR_FILE_EXISTS');
     if(expected!==null)need(old.meta?.sha256===expected,'BASELINE_DIGEST_MISMATCH');
     const after=operation==='delete'?null:sha(data);need(operation==='delete'||old.meta?.sha256!==after,'NO_CHANGE');
     const {id,dir}=await this.reservePlanDirectory(state);
-    const plan={schema:1,id,subject:sha(subject),site,path:rel,operation,target:sc.identity,before:old.meta,after:operation==='delete'?null:{sha256:after,size:data.length,...this.plannedPlacement(old)},created_at:this.now(),expires_at:this.now()+3600000};
+    const plan={schema:1,id,subject:sha(subject),site,path:rel,operation,target:sc.identity,before:old.meta,after:operation==='delete'?null:{sha256:after,size:data.length,...this.plannedPlacement(old)},created_at:this.now(),expires_at:this.now()+3600000,...(requireExistingDirectory?{require_existing_directory:true}:{}),...(sourceArchiveSha256?{source_archive_sha256:sourceArchiveSha256}:{})};
     if(after!==null)await writePrivate(path.join(dir,'new.bin'),data);if(old.data!==null)await writePrivate(path.join(dir,'old.bin'),old.data);
     const raw=bytes(plan);await writePrivate(path.join(dir,'plan.json'),raw);await writePrivate(path.join(dir,'state.json'),bytes({status:'prepared'}));await syncDir(dir);await syncDir(this.stateDir);
     if(after!==null)need(sha(await readPrivate(path.join(dir,'new.bin')))===after,'PAYLOAD_VERIFY_FAILED');
@@ -266,8 +269,9 @@ export class ScopedStorage {
       const state=await this.getState(dir);need(state.status==='prepared'&&this.now()<=plan.expires_at,'PLAN_NOT_PREPARED_OR_EXPIRED');
       const live=await this.scope(plan.site,plan.path);need(live.identity===sc.identity,'TARGET_CHANGED_AFTER_PLAN');
       const current=await this.snapshot(sc,plan.path);need(same(current.meta,plan.before),'BASELINE_CHANGED_AFTER_PLAN');
+      if(plan.require_existing_directory===true)need(plan.operation==='create'&&current.parent&&!current.parent.absent,'STAGING_DIRECTORY_MUST_EXIST');
       await this.setState(dir,{status:'applying'});
-      try{const applied=plan.operation==='delete'?(await this.erase(sc,plan.path,plan.before),null):await this.put(sc,plan.path,next,plan.before,plan.after);await this.setState(dir,{status:'applied',applied});return {status:plan.operation==='delete'?'DELETED_BACKUP_RETAINED_VERIFIED':'APPLIED_BYTES_AND_MODE_VERIFIED',site:plan.site,path:plan.path,sha256:applied?.sha256??null,plan_id:plan.id};}
+      try{const applied=plan.operation==='delete'?(await this.erase(sc,plan.path,plan.before),null):await this.put(sc,plan.path,next,plan.before,plan.after,{requireExistingDirectory:plan.require_existing_directory===true});await this.setState(dir,{status:'applied',applied});return {status:plan.operation==='delete'?'DELETED_BACKUP_RETAINED_VERIFIED':'APPLIED_BYTES_AND_MODE_VERIFIED',site:plan.site,path:plan.path,sha256:applied?.sha256??null,plan_id:plan.id};}
       catch{preserve();await this.setState(dir,{status:'recovery_required'}).catch(()=>{});throw new GateError('RECOVERY_REQUIRED_DO_NOT_RETRY');}
     });
   }

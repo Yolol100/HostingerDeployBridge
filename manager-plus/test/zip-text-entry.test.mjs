@@ -33,3 +33,32 @@ test('default-off and native attachment allowlist with no website arguments',asy
  assert.equal(reads,0);
  assert.equal((await call(name,args,actor)).website_changed,false);assert.equal(reads,1);
 });
+
+test('ZIP staging accepts only exact site, member and two hashes, and prepares a private create plan without output bytes',async()=>{
+ const zip=Buffer.from('UEsDBBQAAAAAAAAAhl1chFvkHgAAAB4AAAAJAAAAcHJvYmUuY3NzLyogSE1QIFpJUCBzdGFnaW5nIGZpeHR1cmUgKi8KUEsBAhQDFAAAAAAAAACGXVyEW+QeAAAAHgAAAAkAAAAAAAAAAAAAAIABAAAAAHByb2JlLmNzc1BLBQYAAAAAAQABADcAAABFAAAAAAA=','base64'),bytes=Buffer.from('/* HMP ZIP staging fixture */\n');
+ let prepared=0,read=0;
+ const site='test.concept-webactueel-4.com',path='hmp-file-lifecycle/probe.css';
+ const storage=new ScopedStorage({downloadHosts:['fixtures.test'],download:async()=>{read++;return zip;}});
+ const sftpStage={target:()=>true,scope:async()=>({site:{relativeRoot:'test',parent:'concept-webactueel-4.com'}}),prepare:async(...args)=>{
+  prepared++;
+  assert.deepEqual(args,['owner',site,path,'create',bytes,null,{requireExistingDirectory:true,sourceArchiveSha256:sha(zip)}]);
+  return {status:'PLAN_PREPARED_NO_WEBSITE_WRITE',after_sha256:sha(bytes)};
+ }};
+ const name='prepare_concept4_staging_zip_css';
+ const args={site,path,file:{file_id:'fixture',download_url:'https://fixtures.test/zip'},archive_sha256:sha(zip),entry_sha256:sha(bytes)};
+ const writer={subject:'owner',scopes:new Set(['hosting:read','hosting:stage'])};
+ const readOnly={subject:'owner',scopes:new Set(['hosting:read'])};
+ await assert.rejects(handler({storage,sftpStage})(name,args,writer),{code:'ZIP_STAGING_NOT_ENABLED'});
+ const call=handler({storage,sftpStage,zipStageEnabled:true});
+ await assert.rejects(call(name,args,readOnly),{code:'INSUFFICIENT_SCOPE'});
+ await assert.rejects(call(name,{...args,site:'concept-webactueel-4.com'},writer),{code:'ZIP_STAGING_TARGET_NOT_AUTHORIZED'});
+ await assert.rejects(call(name,{...args,path:'hmp-file-lifecycle/other.css'},writer),{code:'ZIP_STAGING_TARGET_NOT_AUTHORIZED'});
+ await assert.rejects(call(name,{...args,operation:'replace'},writer),{code:'INVALID_ARGUMENTS'});
+ assert.equal(read,0);
+ await assert.rejects(call(name,{...args,archive_sha256:'0'.repeat(64)},writer),{code:'ZIP_STAGING_DIGEST_MISMATCH'});
+ await assert.rejects(call(name,{...args,entry_sha256:'0'.repeat(64)},writer),{code:'ZIP_STAGING_DIGEST_MISMATCH'});
+ assert.equal(prepared,0);
+ const out=await call(name,args,writer);
+ assert.deepEqual(out,{status:'PLAN_PREPARED_NO_WEBSITE_WRITE',after_sha256:sha(bytes),member:'probe.css',archive_sha256:sha(zip),website_changed:false});
+ assert.equal(prepared,1);
+});
