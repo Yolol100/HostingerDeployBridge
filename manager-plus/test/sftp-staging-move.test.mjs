@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {lstat,mkdtemp,readFile,readdir,rm} from 'node:fs/promises';
+import {lstat,mkdir,mkdtemp,readFile,readdir,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {StagingMoveStorage} from '../src/sftp-stage-storage.mjs';
@@ -90,4 +90,44 @@ test('expired approval is refused even when the exact paths and digest are uncha
  f.advance(3600001);
  await assert.rejects(f.storage.turnMove(owner,accept(p),false),{code:'MOVE_PLAN_INVALID_STATE'});
  assert.equal(f.mutations.length,0);
+});
+
+test('a full shared journal reclaims a completed create for a move and preserves active recovery records',async t=>{
+ const f=await fixture(t);
+ const at=id=>join(f.stateDir,id);
+ const archive=id=>join(f.stateDir,'archive-rolled-back',id);
+ const ids=Array.from({length:32},(_,i)=>'ba5e0000-0000-0000-0000-'+String(i).padStart(12,'0'));
+ const receipt=async(id,status,digest=sha(source))=>{
+  const dir=at(id);await mkdir(dir,{mode:0o700});
+  const p={schema:1,id,site,path:folder+'/probe.css',subject:sha(owner),target:sha('synthetic mapping'),
+    operation:'create',before:null,after:{sha256:digest,size:source.length},created_at:1,expires_at:3600001};
+  const raw=Buffer.from(JSON.stringify(p));
+  await writeFile(join(dir,'plan.json'),raw,{mode:0o600});
+  await writeFile(join(dir,'state.json'),JSON.stringify({status}),{mode:0o600});
+  await writeFile(join(dir,'new.bin'),source,{mode:0o600});
+  return raw;
+ };
+ const completed=await receipt(ids[0],'rolled_back');
+ await receipt(ids[1],'applied');await receipt(ids[2],'recovery_required');await receipt(ids[3],'prepared');
+ await receipt(ids[4],'rolled_back','0'.repeat(64));
+ for(const id of ids.slice(5))await mkdir(at(id),{mode:0o700});
+ const p=await f.storage.prepareMove(owner,args);
+ assert.equal(p.status,'MOVE_PLAN_PREPARED_NO_WEBSITE_WRITE');
+ assert.equal(f.mutations.length,0);
+ assert.deepEqual(await readFile(join(archive(ids[0]),'plan.json')),completed);
+ assert.deepEqual(await readFile(join(archive(ids[0]),'new.bin')),source);
+ for(const id of ids.slice(1))assert.ok((await lstat(at(id))).isDirectory());
+ assert.deepEqual(await readdir(join(f.stateDir,'archive-rolled-back')),[ids[0]]);
+ assert.equal((await f.storage.turnMove(owner,accept(p),false)).status,'STAGING_MOVE_VERIFIED');
+ assert.equal((await f.storage.turnMove(owner,accept(p),true)).status,'STAGING_MOVE_RESTORED');
+ const originalMove=await readFile(join(at(p.plan_id),'plan.json'));
+ const second=await f.storage.prepareMove(owner,args);
+ assert.equal(second.status,'MOVE_PLAN_PREPARED_NO_WEBSITE_WRITE');
+ assert.deepEqual(await readFile(join(archive(p.plan_id),'plan.json')),originalMove);
+ assert.deepEqual(await readFile(join(archive(p.plan_id),'old.bin')),source);
+ await assert.rejects(f.storage.turnMove(owner,accept(p),false),{code:'MOVE_PLAN_INVALID_STATE'});
+ await assert.rejects(f.storage.turnMove(owner,accept(p),true),{code:'MOVE_PLAN_INVALID_STATE'});
+ assert.equal(f.mutations.length,2);
+ assert.deepEqual(f.fs.get(root+'/'+from).bytes,source);
+ assert.equal(f.fs.has(root+'/'+to),false);
 });
