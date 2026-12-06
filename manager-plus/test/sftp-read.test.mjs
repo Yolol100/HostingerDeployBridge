@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {createHash} from 'node:crypto';
 import ssh2 from 'ssh2';
-import {createSftpReader,sftpConfig} from '../src/sftp-read.mjs';
+import {createSftpReader,packageSaveTargets,sftpConfig} from '../src/sftp-read.mjs';
 
 const site='test.example.com',parent='example.com',account='u123',order=123;
 const root='/home/u123/domains/example.com/public_html/test';
@@ -194,4 +194,17 @@ test('secondary staging identity inherits enrolled package credentials only and 
  const missingAccount=createSftpReader({bindings,provider:{resolve:async()=>({...copy,domain:extra.site,account:'u999'})},clientFactory:()=>assert.fail('must not open SSH')});
  await assert.rejects(missingAccount.read(extra.site,'license.txt'),{code:'SFTP_SCOPE_MISMATCH'});
  await assert.rejects(missingAccount.read(extra.site,'notes.txt'),{code:'SFTP_TEST_FILE_NOT_ALLOWED'});
+});
+
+
+test('package download configuration permits one exact aligned staging root per distinct package',()=>{
+ const a='test.one.example',b='test.two.example';
+ const binding=(site,parent,order)=>({site,parent,order,account:'u11',root:'/home/u11/domains/'+parent+'/public_html/test'});
+ const aa=binding(a,'one.example',11), bb=binding(b,'two.example',22);
+ const bindings=new Map([[a,aa],[b,bb]]), staging=new Map([[a,{...aa}],[b,{...bb}]]);
+ assert.deepEqual([...packageSaveTargets(JSON.stringify([a,b]),bindings,staging).keys()],[a,b]);
+ for(const raw of ['oops',JSON.stringify([a,a]),JSON.stringify(['one.example']),JSON.stringify(['test.outside.example'])])
+  assert.throws(()=>packageSaveTargets(raw,bindings,staging),/PACKAGE_SAVE_CONFIG_INVALID/);
+ assert.throws(()=>packageSaveTargets(JSON.stringify([a,b]),new Map([[a,aa],[b,{...bb,order:11}]]),staging),/PACKAGE_SAVE_CONFIG_INVALID/);
+ assert.throws(()=>packageSaveTargets(JSON.stringify([a]),bindings,new Map([[a,{...aa,root:aa.root+'/changed'}]])),/PACKAGE_SAVE_CONFIG_INVALID/);
 });
