@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
 import {handler} from '../src/server.mjs';
 import {ROCKET_TEST7,purgeTest7RocketHomeFiles} from '../src/wp-rocket-home-files.mjs';
 const root='/home/u123/domains/concept-webactueel-7.com/public_html/test7';
@@ -53,4 +54,23 @@ test('the cache-only binding does not add generic file access and requires provi
  await assert.rejects(reader.purgeTest7RocketHome(ROCKET_TEST7),{code:'ROCKET_TEST7_NOT_ACTIVE'});
  await assert.rejects(make({...id,root:root+'2'}).purgeTest7RocketHome(ROCKET_TEST7),{code:'SFTP_SCOPE_MISMATCH'});
  assert.equal(dials,0);
+});
+
+test('lost SSH acknowledgement after unlink needs reconciliation and cannot replay',async()=>{
+ const {createSftpReader}=await import('../src/sftp-read.mjs');
+ const old='test.concept-webactueel-7.com', parentDomain='concept-webactueel-7.com', account='u123',order=11;
+ const conf={parent:parentDomain,order,account,root:root.slice(0,-1)};
+ const identity={domain:ROCKET_TEST7,parent:parentDomain,root,order,account,relativeRoot:'test7',type:'wordpress'};
+ const {s,db}=fixture();
+ let attempts=0;
+ const reader=createSftpReader({bindings:new Map([[old,conf]]),rocketTest7Enabled:true,
+  provider:{resolve:async()=>identity,inspectCache:async()=>({cache_plugins:[{id:'wp-rocket',status:'active'}]})},clientFactory(){
+   const ssh=new EventEmitter();
+   ssh.connect=()=>queueMicrotask(()=>ssh.emit('ready'));ssh.destroy=()=>{};
+   ssh.sftp=cb=>cb(null,{...s,unlink(p){attempts++;db.delete(p);ssh.emit('close');}});
+   return ssh;
+ }});
+ await assert.rejects(reader.purgeTest7RocketHome(ROCKET_TEST7),{code:'ROCKET_HOME_CHECK_RESULT_DO_NOT_RETRY'});
+ await assert.rejects(reader.purgeTest7RocketHome(ROCKET_TEST7),{code:'ROCKET_TEST7_NOT_AUTHORIZED_OR_ALREADY_ATTEMPTED'});
+ assert.equal(attempts,1);assert.ok(!db.has(html)&&db.has(gzip)&&db.has(other));
 });

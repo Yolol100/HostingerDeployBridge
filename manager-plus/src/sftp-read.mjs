@@ -211,7 +211,12 @@ export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.C
    need(active.cache_plugins?.some(x=>x.id==='wp-rocket'&&x.status==='active'),'ROCKET_TEST7_NOT_ACTIVE');
    need(!rocketTest7Attempted,'ROCKET_TEST7_NOT_AUTHORIZED_OR_ALREADY_ATTEMPTED');
    rocketTest7Attempted=true;
-   return session(site,conf,s=>purgeTest7RocketHomeFiles(s,conf.root),17000,false,'wordpress');
+   try{return await session(site,conf,s=>purgeTest7RocketHomeFiles(s,conf.root),17000,false,'wordpress');}
+   catch(e){
+    if(['SFTP_CONNECTION_CLOSED','SFTP_CONNECTION_FAILED','SFTP_TIMEOUT'].includes(e?.code))
+     throw new GateError('ROCKET_HOME_CHECK_RESULT_DO_NOT_RETRY');
+    throw e;
+   }
   },
   async stagingWpCache(site,phase){
    const conf=bindings.get(site),target=wpCacheTargets.get(site);
