@@ -71,18 +71,23 @@ export function createBinaryDownloadProbe({origin, now=Date.now, stagingRead}){
 // staging files, user data or client-provided path. Only this public fixture.
 export const LINK_PROBE_NAME='download_synthetic_png_link';
 export const LINK_PROBE_PATH='/_hmp/synthetic-fixture/v1/hmp-proef.png';
+export const LINK_PROBE_RAW_PATH='/_hmp/synthetic-fixture/v1/download/hmp-proef.png';
+const CHATGPT_LINK_QUERY='?utm_source=chatgpt.com';
 export const binaryResourceLink=Symbol('reviewed synthetic MCP resource link');
 export function createSyntheticLinkProbe({origin}){
- const href=origin+LINK_PROBE_PATH;
+ const href=origin+LINK_PROBE_RAW_PATH;
  return {
   issue(){
    return {status:'SYNTHETIC_DOWNLOAD_LINK_READY',href,filename:'hmp-proef.png',
     size_bytes:PNG.length,sha256:BINARY_QA_SHA256,website_changed:false,
-    [binaryResourceLink]:{type:'resource_link',uri:href,name:'hmp-proef.png',mimeType:'image/png',size:PNG.length}};
+    [binaryResourceLink]:{type:'resource_link',uri:href,name:'hmp-proef.png',mimeType:'application/octet-stream',size:PNG.length}};
   },
   serve(req,res){
-   if(req.url!==LINK_PROBE_PATH||req.method!=='GET')return false;
-   res.writeHead(200,{...HEADERS,'Content-Type':'image/png','Content-Length':PNG.length,'Content-Disposition':'attachment; filename="hmp-proef.png"'});
+   // ChatGPT adds this exact marker to displayed links. Reject everything
+   // else; the marker never selects a file, changes headers or grants access.
+   const raw=req.url===LINK_PROBE_RAW_PATH||req.url===LINK_PROBE_RAW_PATH+CHATGPT_LINK_QUERY;
+   if(req.method!=='GET'||!raw&&req.url!==LINK_PROBE_PATH)return false;
+   res.writeHead(200,{...HEADERS,'Content-Type':raw?'application/octet-stream':'image/png','Content-Length':PNG.length,'Content-Disposition':'attachment; filename="hmp-proef.png"'});
    res.end(PNG);
    return true;
   },
