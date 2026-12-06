@@ -45,9 +45,10 @@ test('one original file requires same-owner browser sign-in and cannot be replay
  assert.match(p.open_url,/^https:\/\/save\.example\.test\/oauth\/hmp-private-save\/[A-Za-z0-9_-]{43}$/);
  const path=new URL(p.open_url).pathname;
  const starting=await s.request(path+'?utm_source=chatgpt.com');
- assert.match(starting.body.toString(),/Doorgaan met GitHub/);assert.match(starting.headers['cache-control'],/no-store/);
+ assert.match(starting.body.toString(),/Doorgaan met GitHub/);assert.match(starting.headers['cache-control'],/no-store/);assert.equal(starting.headers['referrer-policy'],'same-origin');
  assert.equal((await s.request(path+'/download','POST',{Origin:origin})).status,403);
  assert.equal((await s.request(path+'/login','POST',{Origin:'https://chatgpt.com'})).status,403);
+ assert.equal((await s.request(path+'/login','POST',{Origin:'null'})).status,403);
  const login=await s.login(path);
  assert.equal((await s.request(login.cb)).status,403);assert.equal(s.exchanges(),0);
  const verified=await s.request(login.cb,'GET',{Cookie:login.flow});
@@ -57,7 +58,8 @@ test('one original file requires same-owner browser sign-in and cannot be replay
  assert.equal(s.exchanges(),1);
  const grant=verified.headers['set-cookie'][1].split(';')[0];
  assert.equal((await s.request(path)).status,403);
- assert.equal((await s.request(path,'GET',{Cookie:grant})).status,200);
+ const form=await s.request(path,'GET',{Cookie:grant});assert.equal(form.status,200);assert.equal(form.headers['referrer-policy'],'same-origin');
+ assert.equal((await s.request(path+'/download','POST',{Origin:'null',Cookie:grant})).status,403);
  assert.equal((await s.request(path+'/download','GET',{Cookie:grant})).status,403);
  assert.equal((await s.request(path+'/download','POST',{Origin:origin})).status,403);
  const downloads=await Promise.all([0,1].map(()=>s.request(path+'/download','POST',{Origin:origin,Cookie:grant})));
@@ -66,6 +68,7 @@ test('one original file requires same-owner browser sign-in and cannot be replay
  assert.equal(ok.body.length,72);assert.equal(createHash('sha256').update(ok.body).digest('hex'),expected);
  assert.equal(ok.headers['content-disposition'],'attachment; filename="download-proof.bin"');
  assert.equal(ok.headers['content-type'],'application/octet-stream');
+ assert.equal(ok.headers['referrer-policy'],'no-referrer');
 });
 test('different owner, expired and misbound browser requests fail closed',async t=>{
  const s=await setup(t,{subject:'8901'}), path=new URL((await s.plan()).open_url).pathname;
