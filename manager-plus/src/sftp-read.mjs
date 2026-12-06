@@ -5,7 +5,7 @@ import ssh2 from 'ssh2';
 import {GateError,need,obj,domain,filePath,publicIPv4,sha} from './security.mjs';
 import {providerRoot} from './provider.mjs';
 import {CANARY_SITE,CANARY_APPROVAL,executeSftpCanary,MOVE_APPROVAL,executeSftpMoveCanary} from './sftp-write-canary.mjs';
-import {STAGING_SAVE_FILE} from './authenticated-download-probe.mjs';
+import {PACKAGE_SAVE_FILE,STAGING_SAVE_FILE} from './authenticated-download-probe.mjs';
 import {execFixedWp,wpStagingCommand,parseWpCacheReceipt} from './wp-staging-cache.mjs';
 
 export const EXTENSION_BASELINE_FILES=Object.freeze({
@@ -112,11 +112,30 @@ function call(sftp,method,...args){
 }
 const one=async(...args)=>(await call(...args))[0];
 
-export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.Client(),canaryEnabled=false,moveCanaryEnabled=false,extensionBaselineEnabled=false,wpCacheTargets=new Map()}){
+// The rollout is read-only and rejects duplicate hosting packages, nested or
+// production roots, and sites outside the existing approved staging mapping.
+export function packageSaveTargets(raw,bindings,staging){
+ if(raw===undefined||raw==='')return new Map();
+ need(typeof raw==='string'&&raw.length<=2048,'PACKAGE_SAVE_CONFIG_INVALID');
+ let rows;try{rows=JSON.parse(raw);}catch{throw new GateError('PACKAGE_SAVE_CONFIG_INVALID');}
+ need(Array.isArray(rows)&&rows.length>0&&rows.length<=7,'PACKAGE_SAVE_CONFIG_INVALID');
+ const targets=new Map(),orders=new Set();
+ for(const name of rows){
+  const site=domain(name),b=bindings.get(site),p=staging.get(site);
+  need(b&&p&&b.site===site&&p.site===site&&site!==b.parent&&site.endsWith('.'+b.parent)&&
+   b.publicDigest===undefined&&p.parent===b.parent&&p.root===b.root&&
+   b.root===providerRoot('/home/'+b.account+'/domains/'+b.parent+'/public_html/'+site.split('.')[0])&&
+   !orders.has(b.order)&&!targets.has(site),'PACKAGE_SAVE_CONFIG_INVALID');
+  orders.add(b.order);targets.set(site,b);
+ }
+ return targets;
+}
+
+export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.Client(),canaryEnabled=false,moveCanaryEnabled=false,extensionBaselineEnabled=false,packageDownloadTargets=new Map(),wpCacheTargets=new Map()}){
  let busy=false,canaryAttempted=false,moveAttempted=false;
- async function session(site,conf,operation,deadline=DEADLINE_MS,execChannel=false){
+ async function session(site,conf,operation,deadline=DEADLINE_MS,execChannel=false,requiredType){
   const verified=await provider.resolve(site);
-  need(verified?.domain===site&&verified.parent===conf.parent&&verified.order===conf.order&&verified.account===conf.account&&verified.root===conf.root,'SFTP_SCOPE_MISMATCH');
+  need(verified?.domain===site&&verified.parent===conf.parent&&verified.order===conf.order&&verified.account===conf.account&&verified.root===conf.root&&(!requiredType||verified.type===requiredType),'SFTP_SCOPE_MISMATCH');
   need(!busy,'SFTP_BUSY');busy=true;
   let client,timer,ended=false;
   try{
@@ -171,6 +190,11 @@ export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.C
     return {path:result.path,size_bytes:result.size_bytes,sha256:result.sha256,source:'sftp_public_probe_read_only'};
    }
    return result;
+  },
+  async readPackageDownloadLicense(site){
+   const conf=packageDownloadTargets.get(site);
+   need(conf&&bindings.get(site)===conf,'PACKAGE_SAVE_SITE_NOT_ALLOWED');
+   return session(site,conf,sftp=>readExact(sftp,conf.root,PACKAGE_SAVE_FILE,true),DEADLINE_MS,false,'wordpress');
   },
   async readConcept4DownloadCss(){
    const conf=bindings.get(CANARY_SITE);
