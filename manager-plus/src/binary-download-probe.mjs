@@ -93,3 +93,20 @@ export function createSyntheticLinkProbe({origin}){
   },
  };
 }
+
+// Diagnostic only: the fixed public-safe fixture is transferred inside the
+// authenticated MCP result. Its opaque URI is metadata, not an HTTP route.
+export const PRIVATE_PROBE_NAME='download_private_synthetic_blob';
+export const PRIVATE_PROBE_URI='urn:hmp:synthetic:download-proof.bin';
+export const privateProbeContent=Symbol('authenticated synthetic embedded blob');
+export function createPrivateSyntheticProbe(owner){
+ need(typeof owner==='string'&&owner.length>0,'PRIVATE_PROBE_OWNER_REQUIRED');
+ return actor=>{
+  need(actor?.subject===owner&&actor.scopes?.has('hosting:read'),'INSUFFICIENT_SCOPE');
+  need(PNG.length===72&&sha(PNG)===BINARY_QA_SHA256,'BINARY_PROBE_BYTES_UNVERIFIED');
+  return {status:'PRIVATE_SYNTHETIC_BLOB_RETURNED',filename:'download-proof.bin',size_bytes:PNG.length,sha256:BINARY_QA_SHA256,
+   website_changed:false,[privateProbeContent]:{type:'resource',resource:{
+    uri:PRIVATE_PROBE_URI,mimeType:'application/octet-stream',blob:PNG.toString('base64')
+   }}};
+ };
+}
