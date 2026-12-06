@@ -7,6 +7,10 @@ export const STAGING_SAVE_NAME='prepare_authenticated_concept4_css_save';
 export const STAGING_SAVE_FILE='wp-content/themes/twentytwentyfive/style.css';
 export const PACKAGE_SAVE_NAME='prepare_authenticated_staging_package_save';
 export const PACKAGE_SAVE_FILE='license.txt';
+// WordPress upstream 6.8/6.9 stock artifact; a different byte is never exposed.
+export const CORE_BUTTONS_FIXTURE=Object.freeze({selector:'wp-core-buttons-6x',
+ path:'wp-includes/css/buttons.min.css',filename:'buttons.min.css',size:6061,
+ sha256:'d5a5fea14a12ec9ee91f044a7ff810602662c97d3fad8728497ea4e8c5aef0eb'});
 export const SAVE_PREFIX='/oauth/hmp-private-save/';
 export const SAVE_STATE_PREFIX='hmpdl_';
 const CALLBACK='/oauth/github/callback';
@@ -41,14 +45,18 @@ export function createAuthenticatedDownloadProbe({owner,origin,githubClientId,re
  const prune=()=>{for(const [id,item] of intents)if(item.exp<=now())remove(id,item);};
  const deny=res=>send(res,403,'Geen toegang tot dit proefbestand.');
  const issue=(actor,site)=>readStagingCss||packageDownload?issueStaging(actor,site):record(actor,fixed(actor));
+ const configuredCore=packageDownload?.coreButtons===true;
+ need(!configuredCore||packageDownload.targets.size===1,'SAVE_PROBE_CONFIG_INVALID');
+ const filename=configuredCore?CORE_BUTTONS_FIXTURE.filename:packageDownload?PACKAGE_SAVE_FILE:readStagingCss?'style.css':'download-proof.bin';
  const readChecked=async(site)=>{
-  const path=packageDownload?PACKAGE_SAVE_FILE:STAGING_SAVE_FILE;
+  const path=configuredCore?CORE_BUTTONS_FIXTURE.path:packageDownload?PACKAGE_SAVE_FILE:STAGING_SAVE_FILE;
   const file=packageDownload?await packageDownload.read(site):await readStagingCss();
   need(file?.path===path&&typeof file.content==='string'&&
    Number.isSafeInteger(file.size_bytes)&&file.size_bytes>0&&file.size_bytes<=(packageDownload?32768:16384),'STAGING_SAVE_FILE_UNVERIFIED');
   const bytes=Buffer.from(file.content,'utf8');
   need(bytes.length===file.size_bytes&&sha(bytes)===file.sha256,'STAGING_SAVE_FILE_UNVERIFIED');
-  return {bytes,sha256:file.sha256,size_bytes:file.size_bytes,filename:packageDownload?PACKAGE_SAVE_FILE:'style.css'};
+  if(configuredCore)need(bytes.length===CORE_BUTTONS_FIXTURE.size&&file.sha256===CORE_BUTTONS_FIXTURE.sha256,'PACKAGE_SAVE_CORE_FIXTURE_UNVERIFIED');
+  return {bytes,sha256:file.sha256,size_bytes:file.size_bytes,filename};
  };
  const issueStaging=async(actor,site)=>{
   need(actor?.subject===owner&&actor.scopes?.has('hosting:read'),'INSUFFICIENT_SCOPE');
@@ -120,7 +128,6 @@ export function createAuthenticatedDownloadProbe({owner,origin,githubClientId,re
      bytes=file.bytes;
     } catch {send(res,409,'Opnieuw voorbereiden: het testbestand kon niet ongewijzigd worden bevestigd.',{'Set-Cookie':cookie(grantCookie,'',0,'Lax')});return true;}
    } else bytes=Buffer.from(fixed({subject:owner,scopes:new Set(['hosting:read'])})[privateProbeContent].resource.blob,'base64');
-   const filename=packageDownload?PACKAGE_SAVE_FILE:readStagingCss?'style.css':'download-proof.bin';
    send(res,200,bytes,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="'+filename+'"',
     'Set-Cookie':cookie(grantCookie,'',0,'Lax')});
    return true;

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {createHash} from 'node:crypto';
 import ssh2 from 'ssh2';
-import {createSftpReader,packageSaveTargets,sftpConfig} from '../src/sftp-read.mjs';
+import {createSftpReader,packageSaveSettings,packageSaveTargets,sftpConfig} from '../src/sftp-read.mjs';
 
 const site='test.example.com',parent='example.com',account='u123',order=123;
 const root='/home/u123/domains/example.com/public_html/test';
@@ -15,7 +15,7 @@ const env=(rows=[config])=>({HMP_SFTP_TEST_BINDINGS:JSON.stringify(rows),HMP_SFT
 const identity={domain:site,parent,account,order,root};
 const original=Buffer.from('\uFEFFtest\r\nline 2\r\n');
 const stat=(size=original.length,mtime=10)=>({size,mtime,isFile:()=>true,isDirectory:()=>false});
-function build({verified=identity,serverKey=hostKey,fs={},contents=original}={}){
+function build({verified=identity,serverKey=hostKey,fs={},contents=original,packageCoreButtons=false,packageDownloadTargets}={}){
  const calls=[];
  const sftp={
   realpath:(p,cb)=>cb(null,p),
@@ -30,7 +30,8 @@ function build({verified=identity,serverKey=hostKey,fs={},contents=original}={})
  c.connect=o=>{calls.push(['connect',o.host,o.port,o.username]);assert.equal(o.password,undefined);if(o.hostVerifier(serverKey))c.emit('ready');else c.emit('error',new Error('host mismatch'));};
  c.sftp=cb=>cb(null,sftp);
  c.destroy=()=>calls.push(['destroy']);
- return {calls,reader:createSftpReader({bindings:sftpConfig(env()),provider:{resolve:async()=>verified},clientFactory:()=>c})};
+ const bindings=sftpConfig(env());
+ return {calls,reader:createSftpReader({bindings,packageCoreButtons,packageDownloadTargets:packageDownloadTargets?.(bindings),provider:{resolve:async()=>verified},clientFactory:()=>c})};
 }
 test('positive: exact UTF-8 content and SHA-256, read only, pinned host',async()=>{
  const {reader,calls}=build();
@@ -207,4 +208,31 @@ test('package download configuration permits one exact aligned staging root per 
   assert.throws(()=>packageSaveTargets(raw,bindings,staging),/PACKAGE_SAVE_CONFIG_INVALID/);
  assert.throws(()=>packageSaveTargets(JSON.stringify([a,b]),new Map([[a,aa],[b,{...bb,order:11}]]),staging),/PACKAGE_SAVE_CONFIG_INVALID/);
  assert.throws(()=>packageSaveTargets(JSON.stringify([a]),bindings,new Map([[a,{...aa,root:aa.root+'/changed'}]])),/PACKAGE_SAVE_CONFIG_INVALID/);
+});
+
+
+test('core buttons fixture config is opt-in, exactly one approved staging site, no custom path or digest',()=>{
+ const bindings=new Map([[site,config]]), staging=new Map([[site,{...config}]]);
+ assert.equal(packageSaveSettings(JSON.stringify([site]),bindings,staging).coreButtons,false);
+ const row={site,fixture:'wp-core-buttons-6x'};
+ assert.deepEqual(packageSaveSettings(JSON.stringify([row]),bindings,staging),{targets:bindings,coreButtons:true});
+ for(const value of [[row,row],[row,site],[{...row,path:'wp-config.php'}],[{...row,sha256:'other'}],[{...row,site:parent}],[{...row,fixture:'other'}]])
+  assert.throws(()=>packageSaveSettings(JSON.stringify(value),bindings,staging));
+});
+test('core fixture does not access SFTP when an exact account, order, root, or type differs',async()=>{
+ for(const wrong of [{domain:parent},{parent:'wrong.example.com'},{account:'u999'},{order:999},{root:root+'/wrong'},{type:'node'}]){
+  const x=build({verified:{...identity,type:'other',...wrong},packageCoreButtons:true,packageDownloadTargets:b=>b});
+  await assert.rejects(x.reader.readPackageDownloadLicense(site),{code:'SFTP_SCOPE_MISMATCH'});
+  assert.equal(x.calls.length,0);
+ }
+});
+test('separately approved core route still rejects a public site and undigested content',async()=>{
+ const fake=Buffer.alloc(6061,65), attrs={...stat(fake.length),uid:1,gid:1,mode:0o644};
+ const dir={isDirectory:()=>true,isFile:()=>false,uid:1};
+ const x=build({contents:fake,verified:{...identity,type:'other'},packageCoreButtons:true,packageDownloadTargets:b=>b,
+  fs:{lstat:(path,cb)=>cb(null,path.endsWith('/buttons.min.css')?attrs:dir),fstat:(h,cb)=>cb(null,attrs)}});
+ await assert.rejects(x.reader.readPackageDownloadLicense(parent),{code:'PACKAGE_SAVE_SITE_NOT_ALLOWED'});
+ assert.equal(x.calls.length,0);
+ await assert.rejects(x.reader.readPackageDownloadLicense(site),{code:'PACKAGE_SAVE_CORE_FIXTURE_UNVERIFIED'});
+ assert.deepEqual(x.calls.filter(c=>c[0]==='open'),[['open',root+'/wp-includes/css/buttons.min.css','r']]);
 });
