@@ -38,7 +38,7 @@ async function fixture(t,{missingExtension=false,mode=0o700,initialDirectory=tru
  const policies=stagingPolicies([{site:domain,parent:main,root,prefixes:['hmp-file-lifecycle'],allowCreate:true,allowCache:false}]);
  const storage=new SftpStageStorage({provider,policies,stateDir,enabled:true,fixtureOnlySites:new Set(fixtureOnly?[domain]:[]),binaryFixtureSites:new Set(binaryFixture?[domain]:[]),transport:{withStagingSession:async(name,fn)=>{assert.equal(name,domain);return fn(ss,root);}},downloadHosts:['mock.example.test'],download:async()=>first});
  const args=plan=>({plan_id:plan.plan_id,approval_sha256:plan.approval_sha256,site:domain,path:rel});
- return {files,trace,storage,args,stateDir};
+ return {files,trace,storage,args,stateDir,setDirectory:value=>{hasDirectory=value;}};
 }
 
 test('staging lifecycle: attachment create, exact download, edit, restore, delete, restore without overwriting other files',async t=>{
@@ -281,4 +281,25 @@ test('only approved apply initializes a missing private folder for an exact stag
  const old=await fixture(t,{initialDirectory:false});
  await assert.rejects(old.storage.prepare(who,site,rel,'create',first),{code:'SFTP_STAGE_DIRECTORY_UNVERIFIED'});
  assert.deepEqual(old.trace,[]);
+});
+
+test('strict create plans cannot initialize a missing private directory, including when it vanishes after preparation',async t=>{
+ const f=await fixture(t,{initialDirectory:false,fixtureOnly:true}),u=f.storage;
+ const prepare=()=>u.prepare(who,site,rel,'create',first,null,{requireExistingDirectory:true});
+ await assert.rejects(prepare(),{code:'STAGING_DIRECTORY_MUST_EXIST'});
+ assert.deepEqual(await fs.readdir(f.stateDir),[]);
+ f.setDirectory(true);
+ const p=await prepare();
+ const raw=JSON.parse(await fs.readFile(path.join(f.stateDir,p.plan_id,'plan.json')));
+ assert.equal(raw.require_existing_directory,true);
+ f.setDirectory(false);
+ await assert.rejects(u.apply(who,f.args(p)),{code:'STAGING_DIRECTORY_MUST_EXIST'});
+ assert.equal((await u.status(who,f.args(p))).status,'prepared');
+ assert.equal(f.files.size,0);
+ assert.ok(!f.trace.includes('mkdir'));
+ f.setDirectory(true);
+ assert.equal((await u.apply(who,f.args(p))).sha256,sha(first));
+ assert.equal((await u.rollback(who,f.args(p))).status,'ROLLED_BACK_VERIFIED');
+ assert.equal(f.files.size,0);
+ assert.ok(!f.trace.includes('mkdir'));
 });
