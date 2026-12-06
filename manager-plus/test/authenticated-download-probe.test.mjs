@@ -3,18 +3,18 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import {createHash} from 'node:crypto';
 import {createServer,handler} from '../src/server.mjs';
-import {createAuthenticatedDownloadProbe,SAVE_PROBE_NAME,STAGING_SAVE_NAME,STAGING_SAVE_FILE,SAVE_PREFIX} from '../src/authenticated-download-probe.mjs';
+import {createAuthenticatedDownloadProbe,SAVE_PROBE_NAME,STAGING_SAVE_NAME,STAGING_SAVE_FILE,PACKAGE_SAVE_NAME,PACKAGE_SAVE_FILE,SAVE_PREFIX} from '../src/authenticated-download-probe.mjs';
 import {createDownloadGithubSubjectResolver} from '../src/oauth-issuer.mjs';
 
 const origin='https://save.example.test', owner='1234', host=new URL(origin).host;
 const actor={subject:owner,scopes:new Set(['hosting:read'])};
 const expected='206836e72fd44a33398ee4f75588c3d58f0c190f05a4f1335f436cfa8f134ae2';
 const digest=s=>createHash('sha256').update(s).digest('base64url');
-async function setup(t,{subject=owner,enabled=true,readStagingCss}={}){
+async function setup(t,{subject=owner,enabled=true,readStagingCss,packageDownload}={}){
  let clock=0,exchanges=0,lastVerifier;
- const probe=createAuthenticatedDownloadProbe({owner,origin,githubClientId:'test-client',readStagingCss,now:()=>clock,
+ const probe=createAuthenticatedDownloadProbe({owner,origin,githubClientId:'test-client',readStagingCss,packageDownload,now:()=>clock,
   resolveGithubSubject:async(code,verifier)=>{exchanges++;lastVerifier=verifier;assert.equal(code,'mock-code');return subject;}});
- const name=readStagingCss?STAGING_SAVE_NAME:SAVE_PROBE_NAME;
+ const name=packageDownload?PACKAGE_SAVE_NAME:readStagingCss?STAGING_SAVE_NAME:SAVE_PROBE_NAME;
  const tool={name,description:'test',inputSchema:{type:'object',properties:{}}};
  const server=createServer({publicUrl:origin,issuer:origin,toolCatalog:enabled?[tool]:[],
   authenticate:async auth=>{if(auth!=='Bearer test')throw Error('auth');return actor;},
@@ -28,7 +28,7 @@ async function setup(t,{subject=owner,enabled=true,readStagingCss}={}){
  });
  const mcp=(auth,method='tools/call',params={name,arguments:{}})=>request('/mcp','POST',{
   Accept:'application/json, text/event-stream','Content-Type':'application/json',...(auth?{Authorization:auth}:{})},JSON.stringify({jsonrpc:'2.0',id:1,method,params}));
- const plan=async()=>{const r=await mcp('Bearer test');assert.equal(r.status,200);return JSON.parse(r.body).result.structuredContent;};
+ const plan=async(site)=>{const r=await mcp('Bearer test','tools/call',{name,arguments:site?{site}:{}});assert.equal(r.status,200);return JSON.parse(r.body).result.structuredContent;};
  const login=async path=>{
   const r=await request(path+'/login','POST',{Origin:origin});assert.equal(r.status,303);
   const u=new URL(r.headers.location);assert.equal(u.origin,'https://github.com');
@@ -144,4 +144,32 @@ test('staging save rejects wrong paths, mismatched receipts and changes after is
  assert.equal(failed.status,409);
  assert.equal(failed.headers['content-disposition'],undefined);
  assert.equal((await s.request(path+'/download','POST',{Origin:origin,Cookie:grant})).status,403);
+});
+
+
+test('staging package intents bind two separate sites and do not disclose file bytes in the tool result',async t=>{
+ const a='test.first.example', b='test.second.example', reads=[];
+ const s=await setup(t,{packageDownload:{targets:new Map([[a,{}],[b,{}]]),read:async site=>{
+  reads.push(site);return cssReceipt(site===a?'first example license':'second example license',PACKAGE_SAVE_FILE);
+ }}});
+ await assert.rejects(s.probe.issue(actor,'first.example'),/PACKAGE_SAVE_SITE_NOT_ALLOWED/);
+ await assert.rejects(s.probe.issue({subject:owner,scopes:new Set()},a),/INSUFFICIENT_SCOPE/);
+ const r=await s.mcp('Bearer test','tools/call',{name:PACKAGE_SAVE_NAME,arguments:{site:a,path:'wp-config.php'}});
+ assert.equal(JSON.parse(r.body).result.isError,true);
+ assert.deepEqual(reads,[]);
+ const first=await s.plan(a), second=await s.plan(b);
+ assert.equal(first.status,'AUTHENTICATED_STAGING_PACKAGE_SAVE_READY');
+ assert.equal(second.site,b);assert.equal(second.filename,PACKAGE_SAVE_FILE);
+ assert.equal(Object.hasOwn(second,'content'),false);
+ const start=async plan=>{
+  const p=new URL(plan.open_url).pathname,l=await s.login(p);
+  const v=await s.request(l.cb,'GET',{Cookie:l.flow});assert.equal(v.status,303);
+  return {p,grant:v.headers['set-cookie'][1].split(';')[0]};
+ };
+ const x=await start(first), y=await start(second);
+ assert.equal((await s.request(x.p+'/download','POST',{Origin:origin,Cookie:y.grant})).status,403);
+ const saved=await s.request(y.p+'/download','POST',{Origin:origin,Cookie:y.grant});
+ assert.equal(saved.status,200);assert.equal(saved.body.toString(),'second example license');
+ assert.equal(saved.headers['content-disposition'],'attachment; filename="license.txt"');
+ assert.deepEqual(reads,[a,b,b]);
 });
