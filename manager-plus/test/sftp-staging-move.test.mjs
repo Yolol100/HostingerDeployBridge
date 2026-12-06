@@ -18,7 +18,7 @@ const accept=p=>({site,from_path:p.from_path,to_path:p.to_path,plan_id:p.plan_id
 async function fixture(t,{subdir=true,failAfterRename=false}={}){
  const stateDir=await mkdtemp(join(tmpdir(),'hmp-move-journal-'));
  t.after(()=>rm(stateDir,{recursive:true,force:true}));
- const fs=new Map();
+ let clock=17;const fs=new Map();
  const dir=(path,mode=0o700)=>fs.set(path,{mode,isDir:true,uid:41,gid:42,mtime:7});
  dir(root,0o755);dir(root+'/'+folder);if(subdir)dir(root+'/'+folder+'/move-review');
  const file=(path,bytes)=>fs.set(root+'/'+path,{mode:0o600,isDir:false,uid:41,gid:42,mtime:8,bytes});
@@ -33,9 +33,9 @@ async function fixture(t,{subdir=true,failAfterRename=false}={}){
   read:wrap((p,b,off,n,pos)=>get(p).bytes.copy(b,off,pos,pos+n)),close:wrap(()=>{}),
   rename:wrap((a,b)=>{if(fs.has(b))throw new Error('no overwrite');const x=get(a);mutations.push([a,b]);fs.set(b,x);fs.delete(a);if(failAfterRename)throw Error('ack lost');})
  };
- const storage=new StagingMoveStorage({transport:{withStagingSession:async(s,fn)=>{assert.equal(s,site);return fn(wire,root);}},provider:{resolve:async()=>identity},enabled:true,stateDir,
+ const storage=new StagingMoveStorage({transport:{withStagingSession:async(s,fn)=>{assert.equal(s,site);return fn(wire,root);}},provider:{resolve:async()=>identity},enabled:true,stateDir,now:()=>clock,
    policies:stagingPolicies([{site,parent,root,prefixes:[folder],allowCreate:false,allowCache:false}])});
- return {storage,stateDir,fs,file,mutations};
+ return {storage,stateDir,fs,file,mutations,advance:n=>clock+=n};
 }
 test('approved stages may move within the managed tree then restore unchanged complete bytes and modes',async t=>{
  const f=await fixture(t);
@@ -83,4 +83,11 @@ test('ambiguous rename outcome retains private original and disables further wri
  assert.deepEqual(JSON.parse(await readFile(join(f.stateDir,p.plan_id,'state.json'),'utf8')),{status:'recovery_required'});
  await assert.rejects(f.storage.turnMove(owner,accept(p),true),{code:'SITE_RELEASE_LOCKED_RECONCILE_WITH_OPERATOR'});
  assert.equal(f.mutations.length,1);
+});
+
+test('expired approval is refused even when the exact paths and digest are unchanged',async t=>{
+ const f=await fixture(t);const p=await f.storage.prepareMove(owner,args);
+ f.advance(3600001);
+ await assert.rejects(f.storage.turnMove(owner,accept(p),false),{code:'MOVE_PLAN_INVALID_STATE'});
+ assert.equal(f.mutations.length,0);
 });

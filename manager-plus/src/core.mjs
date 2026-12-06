@@ -1,4 +1,4 @@
-import {hasZipSignature, inspectZipDirectory, extractZipCanary, ZIP_CANARY_BYTES} from './zip-inspection.mjs';
+import {hasZipSignature, inspectZipDirectory, extractZipCanary, ZIP_CANARY_BYTES, inspectExtractedZipText, ZIP_TEXT_ARCHIVE_LIMIT, validZipTextMember} from './zip-inspection.mjs';
 import fs from 'node:fs/promises';
 import {constants as FC} from 'node:fs';
 import path from 'node:path';
@@ -107,6 +107,13 @@ export class ScopedStorage {
     need(this.downloadHosts.length>0,'FILE_DOWNLOAD_ORIGINS_NOT_CONFIGURED');
     const data=await this.download(file.download_url,{hosts:this.downloadHosts,limit:ZIP_CANARY_BYTES,statuses:[200]});
     return extractZipCanary(data);
+  }
+  async inspectAttachedZipMember(file,member){
+    need(validZipTextMember(member),'ZIP_TEXT_MEMBER_NOT_ALLOWED');
+    obj(file,['download_url','file_id'],['mime_type','file_name']);
+    need(validAttachmentRef(file.file_id),'INVALID_FILE_REFERENCE');
+    need(this.downloadHosts.length>0,'FILE_DOWNLOAD_ORIGINS_NOT_CONFIGURED');
+    return inspectExtractedZipText(await this.download(file.download_url,{hosts:this.downloadHosts,limit:ZIP_TEXT_ARCHIVE_LIMIT,statuses:[200]}),member);
   }
   async prepareAttachment(subject,args){
     obj(args,['site','path','operation','file']);const file=obj(args.file,['download_url','file_id'],['mime_type','file_name']);
