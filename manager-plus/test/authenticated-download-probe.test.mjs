@@ -1,0 +1,105 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import {createHash} from 'node:crypto';
+import {createServer,handler} from '../src/server.mjs';
+import {createAuthenticatedDownloadProbe,SAVE_PROBE_NAME,SAVE_PREFIX} from '../src/authenticated-download-probe.mjs';
+import {createDownloadGithubSubjectResolver} from '../src/oauth-issuer.mjs';
+
+const origin='https://save.example.test', owner='1234', host=new URL(origin).host;
+const actor={subject:owner,scopes:new Set(['hosting:read'])};
+const expected='206836e72fd44a33398ee4f75588c3d58f0c190f05a4f1335f436cfa8f134ae2';
+const digest=s=>createHash('sha256').update(s).digest('base64url');
+async function setup(t,{subject=owner,enabled=true}={}){
+ let clock=0,exchanges=0,lastVerifier;
+ const probe=createAuthenticatedDownloadProbe({owner,origin,githubClientId:'test-client',now:()=>clock,
+  resolveGithubSubject:async(code,verifier)=>{exchanges++;lastVerifier=verifier;assert.equal(code,'mock-code');return subject;}});
+ const tool={name:SAVE_PROBE_NAME,description:'test',inputSchema:{type:'object',properties:{}}};
+ const server=createServer({publicUrl:origin,issuer:origin,toolCatalog:enabled?[tool]:[],
+  authenticate:async auth=>{if(auth!=='Bearer test')throw Error('auth');return actor;},
+  invoke:handler({authenticatedSave:enabled?probe:undefined}),authenticatedSave:enabled?probe:undefined,
+  oauthHandler:(_req,res)=>res.writeHead(404,{'X-OAuth-Fallback':'yes'}).end()});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>server.close());
+ const request=(path,method='GET',extra={},body)=>new Promise((resolve,reject)=>{
+  const req=http.request({host:'127.0.0.1',port:server.address().port,path,method,headers:{Host:host,...extra}},res=>{
+   const chunks=[];res.on('data',x=>chunks.push(x));res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,body:Buffer.concat(chunks)}));});
+  req.on('error',reject);req.end(body);
+ });
+ const mcp=(auth,method='tools/call',params={name:SAVE_PROBE_NAME,arguments:{}})=>request('/mcp','POST',{
+  Accept:'application/json, text/event-stream','Content-Type':'application/json',...(auth?{Authorization:auth}:{})},JSON.stringify({jsonrpc:'2.0',id:1,method,params}));
+ const plan=async()=>{const r=await mcp('Bearer test');assert.equal(r.status,200);return JSON.parse(r.body).result.structuredContent;};
+ const login=async path=>{
+  const r=await request(path+'/login','POST',{Origin:origin});assert.equal(r.status,303);
+  const u=new URL(r.headers.location);assert.equal(u.origin,'https://github.com');
+  assert.equal(u.searchParams.get('scope'),'read:user');
+  assert.equal(u.searchParams.get('code_challenge_method'),'S256');
+  assert.equal(u.searchParams.get('redirect_uri'),origin+'/oauth/github/callback');
+  assert.match(r.headers['set-cookie'][0],/Secure; HttpOnly; SameSite=Lax/);
+  return {u,flow:r.headers['set-cookie'][0].split(';')[0],cb:'/oauth/github/callback?code=mock-code&state='+u.searchParams.get('state')};
+ };
+ return {probe,request,mcp,plan,login,advance:m=>{clock+=m;},exchanges:()=>exchanges,verifier:()=>lastVerifier};
+}
+test('one original file requires same-owner browser sign-in and cannot be replayed',async t=>{
+ const s=await setup(t);assert.equal((await s.mcp()).status,401);
+ const p=await s.plan();assert.equal(p.status,'AUTHENTICATED_SYNTHETIC_SAVE_READY');assert.equal(p.sha256,expected);
+ assert.match(p.open_url,/^https:\/\/save\.example\.test\/oauth\/hmp-private-save\/[A-Za-z0-9_-]{43}$/);
+ const path=new URL(p.open_url).pathname;
+ const starting=await s.request(path+'?utm_source=chatgpt.com');
+ assert.match(starting.body.toString(),/Doorgaan met GitHub/);assert.match(starting.headers['cache-control'],/no-store/);assert.equal(starting.headers['referrer-policy'],'same-origin');
+ assert.equal((await s.request(path+'/download','POST',{Origin:origin})).status,403);
+ assert.equal((await s.request(path+'/login','POST',{Origin:'https://chatgpt.com'})).status,403);
+ assert.equal((await s.request(path+'/login','POST',{Origin:'null'})).status,403);
+ const login=await s.login(path);
+ assert.equal((await s.request(login.cb)).status,403);assert.equal(s.exchanges(),0);
+ const verified=await s.request(login.cb,'GET',{Cookie:login.flow});
+ assert.equal(verified.status,303);assert.equal(verified.headers.location,path);
+ assert.equal(digest(s.verifier()),login.u.searchParams.get('code_challenge'));
+ assert.equal((await s.request(login.cb,'GET',{Cookie:login.flow})).status,403);
+ assert.equal(s.exchanges(),1);
+ const grant=verified.headers['set-cookie'][1].split(';')[0];
+ assert.equal((await s.request(path)).status,403);
+ const form=await s.request(path,'GET',{Cookie:grant});assert.equal(form.status,200);assert.equal(form.headers['referrer-policy'],'same-origin');
+ assert.equal((await s.request(path+'/download','POST',{Origin:'null',Cookie:grant})).status,403);
+ assert.equal((await s.request(path+'/download','GET',{Cookie:grant})).status,403);
+ assert.equal((await s.request(path+'/download','POST',{Origin:origin})).status,403);
+ const downloads=await Promise.all([0,1].map(()=>s.request(path+'/download','POST',{Origin:origin,Cookie:grant})));
+ const [ok]=downloads.filter(d=>d.status===200);
+ assert.deepEqual(downloads.map(d=>d.status).sort(),[200,403]);
+ assert.equal(ok.body.length,72);assert.equal(createHash('sha256').update(ok.body).digest('hex'),expected);
+ assert.equal(ok.headers['content-disposition'],'attachment; filename="download-proof.bin"');
+ assert.equal(ok.headers['content-type'],'application/octet-stream');
+ assert.equal(ok.headers['referrer-policy'],'no-referrer');
+});
+test('different owner, expired and misbound browser requests fail closed',async t=>{
+ const s=await setup(t,{subject:'8901'}), path=new URL((await s.plan()).open_url).pathname;
+ const l=await s.login(path);
+ const next=new URL((await s.plan()).open_url).pathname, l2=await s.login(next);
+ assert.equal((await s.request(l.cb,'GET',{Cookie:l2.flow})).status,403);assert.equal(s.exchanges(),0);
+ assert.equal((await s.request(l.cb,'GET',{Cookie:l.flow})).status,403);assert.equal(s.exchanges(),1);
+ s.advance(300001);
+ assert.equal((await s.request(l2.cb,'GET',{Cookie:l2.flow})).status,403);assert.equal(s.exchanges(),1);
+ assert.equal((await s.request(next)).status,403);
+ assert.throws(()=>s.probe.issue({subject:'8901',scopes:actor.scopes}),/INSUFFICIENT_SCOPE/);
+ assert.throws(()=>s.probe.issue({subject:owner,scopes:new Set()}),/INSUFFICIENT_SCOPE/);
+});
+test('route disabled and ordinary GitHub callback still goes to existing issuer',async t=>{
+ const s=await setup(t,{enabled:false});
+ const r=await s.mcp('Bearer test','tools/list',{});assert.deepEqual(JSON.parse(r.body).result.tools,[]);
+ assert.equal((await s.request(SAVE_PREFIX+'a'.repeat(43))).status,404);
+ assert.equal((await s.request('/oauth/github/callback?state=hmpdl_'+ 'a'.repeat(43))).headers['x-oauth-fallback'],undefined);
+ assert.equal((await s.request('/oauth/github/callback?state='+ 'a'.repeat(43))).headers['x-oauth-fallback'],'yes');
+});
+test('GitHub resolver uses exact endpoints, verifier and matching numeric account',async ()=>{
+ const calls=[];
+ const resolve=createDownloadGithubSubjectResolver({clientId:'local-id',clientSecret:'local-secret',
+  githubCallback:origin+'/oauth/github/callback',allowedGithubIds:new Set([owner])},async (url,opts)=>{
+  calls.push({url,opts});
+  return {ok:true,json:async()=>url.endsWith('/user')?{id:Number(owner)}:{access_token:'test-token'}};
+ });
+ assert.equal(await resolve('mock-code','mock-verifier'),owner);
+ assert.deepEqual(calls.map(x=>x.url),['https://github.com/login/oauth/access_token','https://api.github.com/user']);
+ assert.ok(calls.every(x=>x.opts.redirect==='error'));
+ assert.equal(JSON.parse(calls[0].opts.body).code_verifier,'mock-verifier');
+ assert.equal(JSON.parse(calls[0].opts.body).redirect_uri,origin+'/oauth/github/callback');
+ assert.equal(calls[1].opts.headers.Authorization,'Bearer test-token');
+});

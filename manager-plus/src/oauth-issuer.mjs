@@ -71,6 +71,17 @@ async function githubFetch(url,options,fetchFn){
  return response;
 }
 
+export function createDownloadGithubSubjectResolver({clientId,clientSecret,githubCallback,allowedGithubIds},fetchFn=fetch){
+ return async(code,verifier)=>{
+  const tokenRes=await githubFetch(GITHUB_TOKEN,{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json'},
+   body:JSON.stringify({client_id:clientId,client_secret:clientSecret,code,code_verifier:verifier,redirect_uri:githubCallback})},fetchFn);
+  const token=await tokenRes.json();if(typeof token.access_token!=='string'||!token.access_token||token.access_token.length>4096)return null;
+  const userRes=await githubFetch(GITHUB_USER,{headers:{Accept:'application/vnd.github+json',Authorization:`Bearer ${token.access_token}`,'X-GitHub-Api-Version':'2022-11-28','User-Agent':'Hostinger-Manager-Plus'}},fetchFn);
+  const user=await userRes.json();const id=String(user.id);
+  return Number.isSafeInteger(user.id)&&allowedGithubIds.has(id)?id:null;
+ };
+}
+
 export async function createOAuthIssuer({env=process.env,publicUrl,providerFactory,poolFactory=createPool,fetchFn=fetch,diagnostic=message=>console.warn(message)}={}){
  const config=oauthConfig(env,publicUrl);
  const pool=poolFactory(env);await initializeOAuthStorage(pool);
