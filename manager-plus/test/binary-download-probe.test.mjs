@@ -1,26 +1,28 @@
 import {registerAppTool} from '@modelcontextprotocol/ext-apps/server';
-import {ReadResourceResultSchema,ListResourcesResultSchema,TextResourceContentsSchema} from '@modelcontextprotocol/core';
+import {ReadResourceResultSchema,ListResourcesResultSchema,TextResourceContentsSchema,ResourceLinkSchema} from '@modelcontextprotocol/core';
 import {request} from 'node:http';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mountProbe} from '../widget/binary-probe-view.mjs';
 import {createServer,handler,staticCardTool,TOOLS} from '../src/server.mjs';
-import {createBinaryDownloadProbe,createStaticCardProbe,STATIC_PROBE_URI,PROBE_NAME,PROBE_URI,PROBE_URI_LEGACY,widgetMeta} from '../src/binary-download-probe.mjs';
+import {createBinaryDownloadProbe,createStaticCardProbe,STATIC_PROBE_URI,PROBE_NAME,PROBE_URI,PROBE_URI_LEGACY,widgetMeta,LINK_PROBE_NAME,LINK_PROBE_PATH,createSyntheticLinkProbe} from '../src/binary-download-probe.mjs';
 import {BINARY_QA_SHA256} from '../src/sftp-stage-storage.mjs';
 import {sha} from '../src/security.mjs';
 
-async function fixture(t,{probe=true,staticOnly=false}={}){
+async function fixture(t,{probe=true,staticOnly=false,linkOnly=false}={}){
  let now=Date.now();
  const local='http://127.0.0.1';
  let port, url;const diagnostics=[];
  const tickets=createBinaryDownloadProbe({origin:'https://hmp.example.test',now:()=>now});
  const active=probe?(staticOnly?createStaticCardProbe():tickets):undefined;
- const server=createServer({publicUrl:local,issuer:local,
+ const syntheticLinkProbe=linkOnly?createSyntheticLinkProbe({origin:'https://hmp.example.test'}):undefined;
+ const server=createServer({publicUrl:local,issuer:local,syntheticLinkProbe,
   authenticate:async bearer=>{
    if(bearer!=='Bearer fixture-owner')throw Error('unauthorized');
    return {subject:'owner',scopes:new Set(['hosting:read'])};
   },
-  invoke:handler({policies:new Map(),binaryDownloadProbe:active}),
+  invoke:handler({policies:new Map(),binaryDownloadProbe:active,syntheticLinkProbe}),
+  ...(linkOnly?{toolCatalog:TOOLS.filter(t=>t.name===LINK_PROBE_NAME)}:{}),
   ...(probe?{binaryDownloadProbe:active,toolCatalog:staticOnly?TOOLS.map(x=>x.name===PROBE_NAME?staticCardTool(x):x):TOOLS}:{}),acceptedHosts:['127.0.0.1'],modernProtocol:true,diagnostic:x=>diagnostics.push(x)
  });
  await new Promise((res,rej)=>{server.listen(0,'127.0.0.1',res);server.once('error',rej)});
@@ -44,7 +46,7 @@ async function fixture(t,{probe=true,staticOnly=false}={}){
  },body:JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/call',params:{
   name:PROBE_NAME,arguments:{source:'self_test'},_meta:{'io.modelcontextprotocol/protocolVersion':'2026-07-28','io.modelcontextprotocol/clientCapabilities':{}}
  }})});
- const http=(href,method='GET')=>send(new URL(href).pathname,{method,headers:{host:'127.0.0.1'}});
+ const http=(href,method='GET')=>send(new URL(href).pathname+new URL(href).search,{method,headers:{host:'127.0.0.1'}});
  const make=()=>call('tools/call',{name:PROBE_NAME,arguments:{source:'self_test'}}).then(r=>r.json());
  return {call,http,make,modern,diagnostics,advance:n=>{now+=n}};
 }
@@ -210,4 +212,30 @@ test('both UI tool descriptors match the resource markers emitted by the officia
   assert.deepEqual(tool._meta,emitted._meta);
   assert.equal(tool._meta['ui/resourceUri'],uri);
  }
+});
+
+test('widgetless MCP resource link serves one exact immutable public PNG and no website files',async t=>{
+ const off=await fixture(t,{probe:false});
+ const on=await fixture(t,{probe:false,linkOnly:true});
+ const request={name:LINK_PROBE_NAME,arguments:{}};
+ const localHref='https://hmp.example.test'+LINK_PROBE_PATH;
+ assert.equal((await off.http(localHref)).status,404);
+ assert.ok(!(await (await off.call('tools/list')).json()).result.tools.some(x=>x.name===LINK_PROBE_NAME));
+ assert.equal((await on.call('tools/call',request,false)).status,401);
+ const bad=await (await on.call('tools/call',{...request,arguments:{site:'test.example.com'}})).json();
+ assert.equal(bad.result.structuredContent.reason,'INVALID_ARGUMENTS');
+ const reply=(await (await on.call('tools/call',request)).json()).result;
+ assert.equal(reply.structuredContent.href,localHref);
+ assert.equal(reply.structuredContent.website_changed,false);
+ assert.equal(reply._meta,undefined);
+ assert.deepEqual(ResourceLinkSchema.parse(reply.content[1]),{type:'resource_link',uri:localHref,name:'hmp-proef.png',mimeType:'image/png',size:72});
+ for(const forbidden of [localHref+'?x=1',localHref+'/other.txt','https://hmp.example.test/_hmp/synthetic-fixture/v1/other.png']){
+  assert.equal((await on.http(forbidden)).status,404);
+ }
+ assert.equal((await on.http(localHref,'POST')).status,404);
+ const file=await on.http(localHref);
+ assert.equal(file.status,200);
+ assert.equal(file.headers.get('content-disposition'),'attachment; filename="hmp-proef.png"');
+ assert.equal(file.headers.get('cache-control'),'private, no-store');
+ assert.equal(sha(Buffer.from(await file.arrayBuffer())),BINARY_QA_SHA256);
 });
