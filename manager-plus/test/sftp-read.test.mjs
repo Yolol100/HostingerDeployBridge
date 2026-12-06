@@ -242,8 +242,24 @@ test('choice mode rejects non-core paths, duplicates, unbounded sizes and additi
  const binding=new Map([[site,config]]), staging=new Map([[site,{...config}]]);
  const files=['wp-includes/css/buttons.min.css','wp-admin/css/l10n.min.css'].map((path,i)=>({path,size:20+i,sha256:'a'.repeat(64)}));
  const row={site,fixture:'pinned-core-css-selection',files};
- assert.equal(packageSaveSettings(JSON.stringify([row]),binding,staging).approvedCss.size,2);
+ assert.equal(packageSaveSettings(JSON.stringify([row]),binding,staging).approvedCss.get(site).files.size,2);
  for(const replacement of [{path:'wp-config.php'},{path:'wp-includes/css/../test.min.css'},{path:files[0].path},{path:'wp-admin/css/l10n.min.css\n'},{size:32769},{sha256:'bad'},{dest:'elsewhere'}])
   assert.throws(()=>packageSaveSettings(JSON.stringify([{...row,files:[files[0],{...files[1],...replacement}]}]),binding,staging));
  assert.throws(()=>packageSaveSettings(JSON.stringify([row,site]),binding,staging));
+});
+
+
+test('each selectable site must pin its own type, unique package, paths and integrity',()=>{
+ const b='stage.another.example', mapped={...config,site:b,parent:'another.example',order:338,root:'/home/u123/domains/another.example/public_html/stage'};
+ const bindings=new Map([[site,config],[b,mapped]]), staging=new Map([[site,{...config}],[b,{...mapped}]]);
+ const paths=['wp-includes/css/buttons.min.css','wp-admin/css/l10n.min.css'];
+ const row=(site,type,sha)=>({site,fixture:'pinned-core-css-selection',type,files:paths.map(path=>({path,sha256:sha.repeat(64),size:100}))});
+ const first=row(site,'wordpress','a'),second=row(b,'other','b');
+ const r=packageSaveSettings(JSON.stringify([first,second]),bindings,staging);
+ assert.equal(r.approvedCss.get(site).type,'wordpress');
+ assert.equal(r.approvedCss.get(b).files.get(paths[0]).sha256,'b'.repeat(64));
+ for(const wrong of [{...second,type:null},{...second,type:'node'},{...second,type:undefined},{...second,site}]){
+  assert.throws(()=>packageSaveSettings(JSON.stringify([first,wrong]),bindings,staging));
+ }
+ assert.throws(()=>packageSaveSettings(JSON.stringify([first,second]),new Map([[site,config],[b,{...mapped,order:config.order}]]),staging));
 });

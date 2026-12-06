@@ -132,24 +132,30 @@ export function packageSaveTargets(raw,bindings,staging){
 }
 
 export function packageSaveSettings(raw,bindings,staging){
- need(typeof raw==='string'&&raw.length<=2048,'PACKAGE_SAVE_CONFIG_INVALID');
+ need(typeof raw==='string'&&raw.length<=8192,'PACKAGE_SAVE_CONFIG_INVALID');
  let rows;try{rows=JSON.parse(raw);}catch{throw new GateError('PACKAGE_SAVE_CONFIG_INVALID');}
- const coreButtons=Array.isArray(rows)&&rows.length===1&&rows[0]!==null&&typeof rows[0]==='object';
- if(coreButtons){
-  const row=rows[0];
-  if(row.fixture==='pinned-core-css-selection'){
-   need(!Array.isArray(row)&&Object.keys(row).sort().join(',')==='files,fixture,site'&&typeof row.site==='string'&&
-    Array.isArray(row.files)&&row.files.length>=2&&row.files.length<=6,'PACKAGE_SAVE_CONFIG_INVALID');
-   const targets=packageSaveTargets(JSON.stringify([row.site]),bindings,staging),approvedCss=new Map();
+ const isSelection=row=>row!==null&&typeof row==='object'&&!Array.isArray(row)&&row.fixture==='pinned-core-css-selection';
+ if(Array.isArray(rows)&&rows.length>0&&rows.length<=7&&rows.every(isSelection)){
+  const targets=packageSaveTargets(JSON.stringify(rows.map(row=>row.site)),bindings,staging),approvedCss=new Map();
+  for(const row of rows){
+   obj(row,['files','fixture','site'],['type']);
+   const type=row.type===undefined&&rows.length===1?'other':row.type;
+   need(['other','wordpress'].includes(type)&&Array.isArray(row.files)&&row.files.length>=2&&row.files.length<=6,'PACKAGE_SAVE_CONFIG_INVALID');
+   const files=new Map();
    for(const rule of row.files){
     obj(rule,['path','sha256','size']);
-    need(typeof rule.path==='string'&&APPROVED_CORE_CSS_PATH.test(rule.path)&&!approvedCss.has(rule.path)&&
-     typeof rule.sha256==='string'&&/^[0-9a-f]{64}$/.test(rule.sha256)&&Number.isSafeInteger(rule.size)&&
+    need(typeof rule.path==='string'&&APPROVED_CORE_CSS_PATH.test(rule.path)&&!files.has(rule.path)&&
+     typeof rule.sha256==='string'&&rule.sha256.length===64&&/^[0-9a-f]{64}$/.test(rule.sha256)&&Number.isSafeInteger(rule.size)&&
      rule.size>0&&rule.size<=32768,'PACKAGE_SAVE_CONFIG_INVALID');
-    approvedCss.set(rule.path,Object.freeze({size:rule.size,sha256:rule.sha256}));
+    files.set(rule.path,Object.freeze({size:rule.size,sha256:rule.sha256}));
    }
-   return {targets,coreButtons:false,approvedCss};
+   approvedCss.set(row.site,Object.freeze({type,files}));
   }
+  return {targets,coreButtons:false,approvedCss};
+ }
+ const fixed=Array.isArray(rows)&&rows.length===1&&rows[0]!==null&&typeof rows[0]==='object';
+ if(fixed){
+  const row=rows[0];
   need(!Array.isArray(row)&&Object.keys(row).sort().join(',')==='fixture,site'&&typeof row.site==='string'&&
    row.fixture===CORE_BUTTONS_FIXTURE.selector,'PACKAGE_SAVE_CONFIG_INVALID');
   return {targets:packageSaveTargets(JSON.stringify([row.site]),bindings,staging),coreButtons:true};
@@ -220,13 +226,13 @@ export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.C
   async readPackageDownloadLicense(site,selected){
    const conf=packageDownloadTargets.get(site);
    need(conf&&bindings.get(site)===conf,'PACKAGE_SAVE_SITE_NOT_ALLOWED');
-   const rule=packageApprovedCss?.get(selected);
-   need(packageApprovedCss?rule&&APPROVED_CORE_CSS_PATH.test(selected)&&packageDownloadTargets.size===1:selected===undefined,'PACKAGE_SAVE_FILE_NOT_ALLOWED');
+   const css=packageApprovedCss?.get(site),rule=css?.files.get(selected);
+   need(packageApprovedCss?rule&&typeof selected==='string'&&APPROVED_CORE_CSS_PATH.test(selected)&&['other','wordpress'].includes(css.type):selected===undefined,'PACKAGE_SAVE_FILE_NOT_ALLOWED');
    if(rule)return session(site,conf,async sftp=>{
     const f=await readExact(sftp,conf.root,selected,true);
     need(f.size_bytes===rule.size&&f.sha256===rule.sha256,'PACKAGE_SAVE_CORE_FIXTURE_UNVERIFIED');
     return f;
-   },DEADLINE_MS,false,'other');
+   },DEADLINE_MS,false,css.type);
    if(!packageCoreButtons)return session(site,conf,sftp=>readExact(sftp,conf.root,PACKAGE_SAVE_FILE,true),DEADLINE_MS,false,'wordpress');
    need(packageDownloadTargets.size===1,'PACKAGE_SAVE_CONFIG_INVALID');
    return session(site,conf,async sftp=>{

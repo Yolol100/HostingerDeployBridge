@@ -49,10 +49,10 @@ export function createAuthenticatedDownloadProbe({owner,origin,githubClientId,re
  const configuredCore=packageDownload?.coreButtons===true;
  const approvedCss=packageDownload?.approvedCss;
  need(!configuredCore||packageDownload.targets.size===1&&!approvedCss,'SAVE_PROBE_CONFIG_INVALID');
- need(!approvedCss||approvedCss.size>0&&packageDownload.targets.size===1,'SAVE_PROBE_CONFIG_INVALID');
+ need(!approvedCss||approvedCss.size>0&&approvedCss.size===packageDownload.targets.size&&[...approvedCss.keys()].every(site=>packageDownload.targets.has(site)),'SAVE_PROBE_CONFIG_INVALID');
  const filename=configuredCore?CORE_BUTTONS_FIXTURE.filename:packageDownload?PACKAGE_SAVE_FILE:readStagingCss?'style.css':'download-proof.bin';
  const readChecked=async(site,selected)=>{
-  const pin=approvedCss?.get(selected);
+  const pin=approvedCss?.get(site)?.files.get(selected);
   need(approvedCss?pin&&typeof selected==='string'&&APPROVED_CORE_CSS_PATH.test(selected):selected===undefined,'PACKAGE_SAVE_FILE_NOT_ALLOWED');
   const path=pin?selected:configuredCore?CORE_BUTTONS_FIXTURE.path:packageDownload?PACKAGE_SAVE_FILE:STAGING_SAVE_FILE;
   const file=packageDownload?await packageDownload.read(site,selected):await readStagingCss();
