@@ -236,3 +236,14 @@ test('separately approved core route still rejects a public site and undigested 
  await assert.rejects(x.reader.readPackageDownloadLicense(site),{code:'PACKAGE_SAVE_CORE_FIXTURE_UNVERIFIED'});
  assert.deepEqual(x.calls.filter(c=>c[0]==='open'),[['open',root+'/wp-includes/css/buttons.min.css','r']]);
 });
+
+
+test('choice mode rejects non-core paths, duplicates, unbounded sizes and additional options',()=>{
+ const binding=new Map([[site,config]]), staging=new Map([[site,{...config}]]);
+ const files=['wp-includes/css/buttons.min.css','wp-admin/css/l10n.min.css'].map((path,i)=>({path,size:20+i,sha256:'a'.repeat(64)}));
+ const row={site,fixture:'pinned-core-css-selection',files};
+ assert.equal(packageSaveSettings(JSON.stringify([row]),binding,staging).approvedCss.size,2);
+ for(const replacement of [{path:'wp-config.php'},{path:'wp-includes/css/../test.min.css'},{path:files[0].path},{path:'wp-admin/css/l10n.min.css\n'},{size:32769},{sha256:'bad'},{dest:'elsewhere'}])
+  assert.throws(()=>packageSaveSettings(JSON.stringify([{...row,files:[files[0],{...files[1],...replacement}]}]),binding,staging));
+ assert.throws(()=>packageSaveSettings(JSON.stringify([row,site]),binding,staging));
+});

@@ -184,3 +184,40 @@ test('configured core fixture rejects otherwise self-consistent but unpinned byt
  await assert.rejects(s.probe.issue(actor,a),/STAGING_SAVE_FILE_UNVERIFIED/);
  await assert.rejects(s.probe.issue(actor,'another.example'),/PACKAGE_SAVE_SITE_NOT_ALLOWED/);
 });
+
+
+test('owner can select two different pinned files, without exposing bytes or changing path at download',async t=>{
+ const site='test.example.com', a='wp-includes/css/buttons.min.css', b='wp-admin/css/l10n.min.css';
+ const reads=[], contents=new Map([[a,'/* buttons */'],[b,'/* l10n */']]);
+ const pins=new Map([...contents].map(([path,body])=>[path,{size:Buffer.byteLength(body),sha256:digest(body)}]));
+ for(const [path,body] of contents)pins.get(path).sha256=createHash('sha256').update(body).digest('hex');
+ const s=await setup(t,{packageDownload:{targets:new Map([[site,{}]]),approvedCss:pins,
+  read:async(k,path)=>{reads.push([k,path]);return cssReceipt(contents.get(path),path);}}});
+ for(const path of [undefined,'wp-config.php','wp-includes/css/../buttons.min.css',a+'\n']){
+  await assert.rejects(s.probe.issue(actor,site,path),/PACKAGE_SAVE_FILE_NOT_ALLOWED/);
+ }
+ await assert.rejects(s.probe.issue(actor,'other.example.com',a),/PACKAGE_SAVE_SITE_NOT_ALLOWED/);
+ await assert.rejects(s.probe.issue({subject:'789',scopes:actor.scopes},site,a),/INSUFFICIENT_SCOPE/);
+ assert.equal(reads.length,0);
+ const receipts=[];
+ for(const path of [a,b]){
+  const r=await s.mcp('Bearer test','tools/call',{name:PACKAGE_SAVE_NAME,arguments:{site,path}});
+  const j=JSON.parse(r.body).result.structuredContent;
+  assert.equal(j.path,path);assert.equal(j.filename,path.split('/').at(-1));
+  assert.equal(Object.hasOwn(j,'content'),false);
+  const url=new URL(j.open_url).pathname, l=await s.login(url), v=await s.request(l.cb,'GET',{Cookie:l.flow});
+  assert.equal(v.status,303);
+  const hdr={Origin:origin,Cookie:v.headers['set-cookie'][1].split(';')[0]};
+  assert.equal((await s.request(url+'/download?path='+encodeURIComponent(path===a?b:a),'POST',hdr)).status,404);
+  receipts.push([path,url,hdr]);
+ }
+ // One browser grant for the second request cannot retrieve the first file.
+ assert.equal((await s.request(receipts[0][1]+'/download','POST',receipts[1][2])).status,403);
+ for(const [path,url,hdr] of receipts){
+  const result=await s.request(url+'/download','POST',hdr);
+  assert.equal(result.status,200);assert.equal(result.body.toString(),contents.get(path));
+  assert.equal(result.headers['content-disposition'],'attachment; filename="'+path.split('/').at(-1)+'"');
+  assert.equal((await s.request(url+'/download','POST',hdr)).status,403);
+ }
+ assert.deepEqual(reads,[[site,a],[site,b],[site,a],[site,b]]);
+});

@@ -11,6 +11,7 @@ export const PACKAGE_SAVE_FILE='license.txt';
 export const CORE_BUTTONS_FIXTURE=Object.freeze({selector:'wp-core-buttons-6x',
  path:'wp-includes/css/buttons.min.css',filename:'buttons.min.css',size:6061,
  sha256:'d5a5fea14a12ec9ee91f044a7ff810602662c97d3fad8728497ea4e8c5aef0eb'});
+export const APPROVED_CORE_CSS_PATH=/^wp-(?:includes|admin)\/css\/[a-z0-9][a-z0-9-]{0,63}\.min\.css(?![\s\S])/;
 export const SAVE_PREFIX='/oauth/hmp-private-save/';
 export const SAVE_STATE_PREFIX='hmpdl_';
 const CALLBACK='/oauth/github/callback';
@@ -44,33 +45,38 @@ export function createAuthenticatedDownloadProbe({owner,origin,githubClientId,re
  const remove=(id,item)=>{if(item.state)flows.delete(item.state);intents.delete(id);};
  const prune=()=>{for(const [id,item] of intents)if(item.exp<=now())remove(id,item);};
  const deny=res=>send(res,403,'Geen toegang tot dit proefbestand.');
- const issue=(actor,site)=>readStagingCss||packageDownload?issueStaging(actor,site):record(actor,fixed(actor));
+ const issue=(actor,site,path)=>readStagingCss||packageDownload?issueStaging(actor,site,path):record(actor,fixed(actor));
  const configuredCore=packageDownload?.coreButtons===true;
- need(!configuredCore||packageDownload.targets.size===1,'SAVE_PROBE_CONFIG_INVALID');
+ const approvedCss=packageDownload?.approvedCss;
+ need(!configuredCore||packageDownload.targets.size===1&&!approvedCss,'SAVE_PROBE_CONFIG_INVALID');
+ need(!approvedCss||approvedCss.size>0&&packageDownload.targets.size===1,'SAVE_PROBE_CONFIG_INVALID');
  const filename=configuredCore?CORE_BUTTONS_FIXTURE.filename:packageDownload?PACKAGE_SAVE_FILE:readStagingCss?'style.css':'download-proof.bin';
- const readChecked=async(site)=>{
-  const path=configuredCore?CORE_BUTTONS_FIXTURE.path:packageDownload?PACKAGE_SAVE_FILE:STAGING_SAVE_FILE;
-  const file=packageDownload?await packageDownload.read(site):await readStagingCss();
+ const readChecked=async(site,selected)=>{
+  const pin=approvedCss?.get(selected);
+  need(approvedCss?pin&&typeof selected==='string'&&APPROVED_CORE_CSS_PATH.test(selected):selected===undefined,'PACKAGE_SAVE_FILE_NOT_ALLOWED');
+  const path=pin?selected:configuredCore?CORE_BUTTONS_FIXTURE.path:packageDownload?PACKAGE_SAVE_FILE:STAGING_SAVE_FILE;
+  const file=packageDownload?await packageDownload.read(site,selected):await readStagingCss();
   need(file?.path===path&&typeof file.content==='string'&&
    Number.isSafeInteger(file.size_bytes)&&file.size_bytes>0&&file.size_bytes<=(packageDownload?32768:16384),'STAGING_SAVE_FILE_UNVERIFIED');
   const bytes=Buffer.from(file.content,'utf8');
   need(bytes.length===file.size_bytes&&sha(bytes)===file.sha256,'STAGING_SAVE_FILE_UNVERIFIED');
   if(configuredCore)need(bytes.length===CORE_BUTTONS_FIXTURE.size&&file.sha256===CORE_BUTTONS_FIXTURE.sha256,'PACKAGE_SAVE_CORE_FIXTURE_UNVERIFIED');
-  return {bytes,sha256:file.sha256,size_bytes:file.size_bytes,filename};
+  if(pin)need(bytes.length===pin.size&&file.sha256===pin.sha256,'PACKAGE_SAVE_CORE_FIXTURE_UNVERIFIED');
+  return {bytes,sha256:file.sha256,size_bytes:file.size_bytes,filename:pin?path.split('/').at(-1):filename};
  };
- const issueStaging=async(actor,site)=>{
+ const issueStaging=async(actor,site,path)=>{
   need(actor?.subject===owner&&actor.scopes?.has('hosting:read'),'INSUFFICIENT_SCOPE');
   if(packageDownload)need(packageDownload.targets.has(site),'PACKAGE_SAVE_SITE_NOT_ALLOWED');
   else need(site===undefined,'PACKAGE_SAVE_SITE_NOT_ALLOWED');
   prune();need(intents.size<CAP,'SAVE_PROBE_BUSY');
-  return record(actor,await readChecked(site),site);
+  return record(actor,await readChecked(site,path),site,path);
  };
- const record=(actor,fixture,site)=>{
+ const record=(actor,fixture,site,path)=>{
   prune();need(intents.size<CAP,'SAVE_PROBE_BUSY');
   const id=random();
-  intents.set(id,{phase:'issued',exp:now()+TTL,subject:actor.subject,sha256:fixture.sha256,size:fixture.size_bytes,site});
+  intents.set(id,{phase:'issued',exp:now()+TTL,subject:actor.subject,sha256:fixture.sha256,size:fixture.size_bytes,site,path,filename:fixture.filename??filename});
   return {status:packageDownload?'AUTHENTICATED_STAGING_PACKAGE_SAVE_READY':readStagingCss?'AUTHENTICATED_CONCEPT4_CSS_SAVE_READY':'AUTHENTICATED_SYNTHETIC_SAVE_READY',open_url:origin+SAVE_PREFIX+id,filename:fixture.filename,
-   size_bytes:fixture.size_bytes,sha256:fixture.sha256,...(packageDownload?{site}:{}),website_changed:false};
+   size_bytes:fixture.size_bytes,sha256:fixture.sha256,...(packageDownload?{site}:{}),...(path?{path}:{}),website_changed:false};
  };
  async function serve(req,res){
   const rawPath=(req.url??'').split('?')[0];
@@ -123,12 +129,12 @@ export function createAuthenticatedDownloadProbe({owner,origin,githubClientId,re
    let bytes;
    if(readStagingCss||packageDownload){
     try {
-     const file=await readChecked(item.site);
-     need(item.exp>now()&&file.sha256===item.sha256&&file.size_bytes===item.size,'STAGING_SAVE_FILE_CHANGED');
+     const file=await readChecked(item.site,item.path);
+     need(item.exp>now()&&file.sha256===item.sha256&&file.size_bytes===item.size&&file.filename===item.filename,'STAGING_SAVE_FILE_CHANGED');
      bytes=file.bytes;
     } catch {send(res,409,'Opnieuw voorbereiden: het testbestand kon niet ongewijzigd worden bevestigd.',{'Set-Cookie':cookie(grantCookie,'',0,'Lax')});return true;}
    } else bytes=Buffer.from(fixed({subject:owner,scopes:new Set(['hosting:read'])})[privateProbeContent].resource.blob,'base64');
-   send(res,200,bytes,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="'+filename+'"',
+   send(res,200,bytes,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="'+item.filename+'"',
     'Set-Cookie':cookie(grantCookie,'',0,'Lax')});
    return true;
   }
