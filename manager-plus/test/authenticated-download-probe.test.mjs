@@ -10,9 +10,9 @@ const origin='https://save.example.test', owner='1234', host=new URL(origin).hos
 const actor={subject:owner,scopes:new Set(['hosting:read'])};
 const expected='206836e72fd44a33398ee4f75588c3d58f0c190f05a4f1335f436cfa8f134ae2';
 const digest=s=>createHash('sha256').update(s).digest('base64url');
-async function setup(t,{subject=owner,enabled=true,readStagingCss,packageDownload}={}){
+async function setup(t,{subject=owner,enabled=true,readStagingCss,packageDownload,reuseBrowserSession=false}={}){
  let clock=0,exchanges=0,lastVerifier;
- const probe=createAuthenticatedDownloadProbe({owner,origin,githubClientId:'test-client',readStagingCss,packageDownload,now:()=>clock,
+ const probe=createAuthenticatedDownloadProbe({owner,origin,githubClientId:'test-client',readStagingCss,packageDownload,reuseBrowserSession,now:()=>clock,
   resolveGithubSubject:async(code,verifier)=>{exchanges++;lastVerifier=verifier;assert.equal(code,'mock-code');return subject;}});
  const name=packageDownload?PACKAGE_SAVE_NAME:readStagingCss?STAGING_SAVE_NAME:SAVE_PROBE_NAME;
  const tool={name,description:'test',inputSchema:{type:'object',properties:{}}};
@@ -243,4 +243,53 @@ test('approved path, digest and grant cannot cross staging sites',async t=>{
  assert.equal((await s.request(v+'/download','POST',headers)).status,403);
  assert.equal((await s.request(u+'/download','POST',headers)).body.toString(),text.get(a));
  assert.deepEqual(reads,[[a,same],[b,same],[a,same]]);
+});
+
+
+test('one bounded signed-in browser session does not authorize a file without its own grant',async t=>{
+ const a='test.first.example',path='wp-includes/css/buttons.min.css',receipt=cssReceipt('fixture',path);
+ const scope={targets:new Map([[a,{}]]),approvedCss:new Map([[a,{files:new Map([[path,{size:receipt.size_bytes,sha256:receipt.sha256}]])}]]),
+  read:async()=>receipt};
+ const s=await setup(t,{reuseBrowserSession:true,packageDownload:scope});
+ const create=async()=>new URL((await s.probe.issue(actor,a,path)).open_url).pathname;
+ const first=await create();
+ const l=await s.login(first), v=await s.request(l.cb,'GET',{Cookie:l.flow});
+ assert.equal(v.status,303);
+ const cookies=v.headers['set-cookie'], auth=cookies.find(x=>x.startsWith('__Host-hmp-dl-session='));
+ assert.match(auth,/Max-Age=300; Secure; HttpOnly; SameSite=Strict$/);
+ const session=auth.split(';')[0], header={Origin:origin,Cookie:session};
+ const uses=async (u)=>s.request(u+'/login','POST',header);
+ const next=await create();
+ assert.equal((await s.request(next+'/download','POST',header)).status,403);
+ assert.equal((await s.request(next+'/login','POST',{...header,Origin:'https://third-party.test'})).status,403);
+ assert.match((await s.request(next,'GET',{Cookie:session})).body.toString(),/Doorgaan met bestaande sessie/);
+ const reused=await uses(next);
+ assert.equal(reused.status,303);assert.equal(reused.headers.location,next);
+ const g=reused.headers['set-cookie'][0].split(';')[0];
+ assert.equal((await s.request(first+'/download','POST',{Origin:origin,Cookie:g})).status,403);
+ assert.equal((await s.request(next+'/download','POST',{Origin:origin,Cookie:g})).body.toString(),'fixture');
+ assert.equal((await s.request(next+'/download','POST',{Origin:origin,Cookie:g})).status,403);
+ for(let i=0;i<5;i++){let u=await create();assert.equal((await uses(u)).headers.location,u);}
+ assert.match((await uses(await create())).headers.location,/^https:\/\/github\.com\//);
+ assert.equal(s.exchanges(),1);
+});
+test('session is opt-in, forged/expired cookies cannot skip GitHub and an expired reused grant cannot download',async t=>{
+ const a='test.first.example',path='wp-includes/css/buttons.min.css',receipt=cssReceipt('fixture',path);
+ const scope={targets:new Map([[a,{}]]),approvedCss:new Map([[a,{files:new Map([[path,{size:receipt.size_bytes,sha256:receipt.sha256}]])}]]),read:async()=>receipt};
+ const x=await setup(t,{packageDownload:scope});
+ const px=new URL((await x.probe.issue(actor,a,path)).open_url).pathname;
+ const lx=await x.login(px), vx=await x.request(lx.cb,'GET',{Cookie:lx.flow});
+ assert.equal(vx.headers['set-cookie'].some(c=>c.startsWith('__Host-hmp-dl-session=')),false);
+ const s=await setup(t,{packageDownload:scope,reuseBrowserSession:true});
+ const create=async()=>new URL((await s.probe.issue(actor,a,path)).open_url).pathname;
+ const u=await create(), l=await s.login(u), v=await s.request(l.cb,'GET',{Cookie:l.flow});
+ const h={Origin:origin,Cookie:v.headers['set-cookie'].find(c=>c.startsWith('__Host-hmp-dl-session=')).split(';')[0]};
+ assert.match((await s.request((await create())+'/login','POST',{...h,Cookie:'__Host-hmp-dl-session='+'x'.repeat(43)})).headers.location,/^https:\/\/github\.com\//);
+ s.advance(299_000);
+ const next=await create(), reused=await s.request(next+'/login','POST',h);
+ assert.equal(reused.headers.location,next);
+ const g=reused.headers['set-cookie'][0].split(';')[0];
+ s.advance(1_001);
+ assert.equal((await s.request(next+'/download','POST',{Origin:origin,Cookie:g})).status,403);
+ assert.match((await s.request((await create())+'/login','POST',h)).headers.location,/^https:\/\/github\.com\//);
 });
