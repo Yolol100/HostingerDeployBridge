@@ -64,7 +64,7 @@ export function identifyCache({plugins,cacheCategory,themes,server,cdn,wordpress
  }catch{}
  return {cache_plugins:engines,page_builders:kits,plugin_inventory:pluginState,theme_inventory:builderThemes,server_cache:layer(server),cdn_cache:layer(cdn),cacheless_mode:(server?.data??server)?.is_cacheless_mode_enabled===true};
 }
-export function cacheSequence(site,state,{stage=false,exactHostingTarget=false,available=[]}={}){
+export function cacheSequence(site,state,{stage=false,exactHostingTarget=false,available=[],separateCdn=false}={}){
  domain(site);const allow=new Set(available),steps=[];
  const add=(id,eligible=true)=>steps.push({id,status:eligible&&stage&&allow.has(id)?'available_for_exact_approval':'blocked_not_verified'});
  for(const x of state.page_builders)add(x.id==='elementor'?'elementor_css':'builder_'+x.id);
@@ -76,7 +76,11 @@ export function cacheSequence(site,state,{stage=false,exactHostingTarget=false,a
   add('hostinger_server_and_optional_cdn',exactHostingTarget&&cdn!=='unknown');
  }else{
   if(server==='unknown')steps.push({id:'hostinger_server_inventory',status:'blocked_not_verified'});
-  if(cdn==='active')add('hostinger_cdn_only',exactHostingTarget);
+  if(!separateCdn&&cdn==='active')add('hostinger_cdn_only',exactHostingTarget);
+  else if(!separateCdn&&cdn==='unknown')steps.push({id:'hostinger_cdn_inventory',status:'blocked_not_verified'});
+ }
+ if(separateCdn){
+  if(cdn==='active')add('hostinger_cdn_only');
   else if(cdn==='unknown')steps.push({id:'hostinger_cdn_inventory',status:'blocked_not_verified'});
  }
  return {site,steps,executed:false,note:'Read-only plan. Unknown or unsupported layers are never cleared implicitly.'};

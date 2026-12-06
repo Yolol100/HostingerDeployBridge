@@ -245,7 +245,7 @@ export class ExtensionCommentStorage extends SftpJournalStorage {
 }
 
 
-// General file names, but only bounded text/CSS in the one approved private staging
+// General file names, but only bounded text/CSS in an explicitly approved private staging
 // fixture tree. Both paths must already have a trusted parent. No mkdir or overwrite.
 const movePath=v=>typeof v==='string'&&/^hmp-file-lifecycle\/(?:move-[a-z0-9][a-z0-9_-]{0,30}\/)?[a-z0-9][a-z0-9_-]{0,60}\.(txt|css)$/.test(v);
 const moveId=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -254,9 +254,10 @@ export class StagingMoveStorage extends SftpJournalStorage {
  constructor({transport,...options}){super(options);this.transport=transport;}
  allowedOperations(){return ['move'];}
  async pair(site,from,to){
-  need(this.enabled&&site===CANARY_SITE&&movePath(from)&&movePath(to)&&from!==to&&posix.extname(from)===posix.extname(to),'MOVE_PLAN_PATH_NOT_AUTHORIZED');
+  need(this.enabled&&this.policies.has(site)&&movePath(from)&&movePath(to)&&from!==to&&posix.extname(from)===posix.extname(to),'MOVE_PLAN_PATH_NOT_AUTHORIZED');
   const sc=await this.scope(site,from);
-  need(sc.site.relativeRoot==='test'&&sc.site.parent==='concept-webactueel-4.com','CANARY_STAGING_ONLY');
+  need(sc.site.type==='wordpress'&&sc.site.domain===site&&sc.site.parent!==site,'STAGING_MOVE_SITE_NOT_AUTHORIZED');
+  if(site===CANARY_SITE)need(sc.site.relativeRoot==='test'&&sc.site.parent==='concept-webactueel-4.com','CANARY_STAGING_ONLY');
   const dest=await this.scope(site,to);
   need(dest.identity===sc.identity,'TARGET_CHANGED_AFTER_PLAN');
   return sc;

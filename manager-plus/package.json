@@ -1,6 +1,6 @@
 {
   "name": "hostinger-manager-plus",
-  "version": "0.3.25",
+  "version": "0.3.26",
   "private": true,
   "type": "module",
   "description": "Single-account-policy remote MCP server for authorized hosting management",

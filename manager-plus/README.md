@@ -82,3 +82,22 @@ the current URI is advertised. Other URIs remain rejected. The fixed
 response from a JSON-RPC error with HTTP 200, without logging the URI or
 anything from private metadata. A server response still does not prove
 the client rendered the card or completed a download.
+
+### Scoped file moves and independent cache actions
+
+On the existing single-owner OAuth deployment, `HMP_CONCEPT4_SCOPED_STAGE_MOVE=true`
+makes normal rename/move plans available on Concept 4 staging (not just a synthetic
+test). Additional sites may be listed explicitly in `HMP_SCOPED_STAGING_MOVE_SITES`
+as a JSON array of exact staging hostnames. They must already have a matching
+SFTP binding and managed staging-write policy and cannot be fixture-only.
+Only UTF-8 TXT/CSS in the private `hmp-file-lifecycle` tree and its existing
+approved child directories is eligible. Review the exact paths and digest
+before applying a plan. No existing destination is overwritten.
+
+Set `HMP_CACHE_LAYER_ACTIONS=true` on that deployment to use
+`clear_site_cache_layer`. First inspect the current layers, then confirm the
+exact site and one available layer. This stable route handles Elementor
+generated files on the already configured site and Hostinger CDN on configured
+exact targets (including independently registered Concept 4 staging). It does
+not run a combined server/CDN purge or run WP Rocket/UltraCache by inference.
+No cache is cleared at deployment or automatically after a file change.
