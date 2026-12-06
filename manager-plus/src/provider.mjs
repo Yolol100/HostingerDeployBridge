@@ -77,6 +77,17 @@ export class HostingerProvider {
     need(r&&r.path===full&&r.from_line===0&&typeof r.content==='string'&&Buffer.byteLength(r.content)<=64*1024&&Number.isInteger(r.total_lines)&&Number.isInteger(r.size_bytes),'NO_VERIFIED_TEXT_PREVIEW');
     return {path:rel,content:r.content,total_lines:r.total_lines,size_bytes:r.size_bytes,preview_only:true,note:'Line-based provider response; not a verified binary backup.'};
   }
+  async checkInactiveExtension(site,kind){
+    need(site.domain==='test.concept-webactueel-4.com'&&site.parent==='concept-webactueel-4.com'&&site.relativeRoot==='test'&&site.type==='wordpress','CANARY_STAGING_ONLY');
+    need(['theme_css','plugin_readme'].includes(kind),'EXTENSION_COMMENT_PATH_NOT_ALLOWED');
+    const software=exactWordPressInstall(await this.call('/wordpress/installations',{username:site.account,domain:site.domain,ownership:'all'}),site.domain,site.account);
+    const theme=kind==='theme_css', expected=theme?'twentytwentyfive':'plugin-check';
+    const raw=await this.call('/accounts/'+segment(site.account)+'/wordpress/'+segment(software)+(theme?'/themes':'/plugins'));
+    const rows=Array.isArray(raw)?raw:raw?.data;
+    need(Array.isArray(rows)&&rows.length<=500,'EXTENSION_STATUS_NOT_VERIFIED');
+    const matches=rows.filter(x=>x?.name===expected);
+    need(matches.length===1&&matches[0].status==='inactive','EXTENSION_STATUS_NOT_VERIFIED');
+  }
   async inspectCache(site){
     domain(site.domain);
     need(/^[A-Za-z0-9_-]{1,128}$/.test(site.account??''),'INVALID_ACCOUNT');

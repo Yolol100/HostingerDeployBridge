@@ -1,0 +1,95 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import posix from 'node:path/posix';
+import {tmpdir} from 'node:os';
+import {ExtensionCommentStorage} from '../src/sftp-stage-storage.mjs';
+import {EXTENSION_BASELINE_FILES} from '../src/sftp-read.mjs';
+import {stagingPolicies} from '../src/core.mjs';
+import {GateError,sha} from '../src/security.mjs';
+import {HostingerProvider} from '../src/provider.mjs';
+import {handler} from '../src/server.mjs';
+
+const site='test.concept-webactueel-4.com',parent='concept-webactueel-4.com',account='u123',parentRoot='/home/u123/domains/'+parent+'/public_html',root=parentRoot+'/test';
+const files=Object.keys(EXTENSION_BASELINE_FILES),who='owner',original=Buffer.from('safe fixture text\n');
+const identity={domain:site,parent,account,root,parentRoot,relativeRoot:'test',type:'wordpress',order:10};
+
+async function fixture(t,{privateMode=0o700,mode=0o644}={}){
+ const state=await fs.mkdtemp(posix.join(tmpdir(),'hmp-ext-comment-'));
+ t.after(()=>fs.rm(state,{recursive:true,force:true}));
+ const table=new Map(),writes=[];let tick=10,active=false;
+ const dir=p=>table.set(p,{dir:true,mode:p.endsWith('/hmp-file-lifecycle')?privateMode:0o755,uid:41,gid:41,time:1});
+ dir(root);dir(root+'/hmp-file-lifecycle');
+ for(const rel of files){let current=root;for(const part of rel.split('/').slice(0,-1)){current+='/'+part;dir(current);}table.set(root+'/'+rel,{bytes:Buffer.from(original),dir:false,mode,uid:41,gid:41,time:tick++});}
+ const get=p=>{if(!table.has(p))throw Object.assign(new Error('missing'),{code:2});return table.get(p);};
+ const attrs=f=>({mode:f.mode,uid:f.uid,gid:f.gid,size:f.bytes?.length??0,mtime:f.time,isFile:()=>!f.dir,isDirectory:()=>f.dir});
+ const wrap=f=>(...a)=>{const cb=a.pop();try{cb(null,f(...a));}catch(e){cb(e);}};
+ const wire={
+  lstat:wrap(p=>attrs(get(p))),realpath:wrap(p=>{get(p);return p;}),
+  open:wrap((p,m,o)=>{
+   if(m==='wx'){assert.ok(!table.has(p));assert.ok(p.startsWith(root+'/hmp-file-lifecycle/.hmp-extension-'));table.set(p,{dir:false,mode:o.mode,bytes:Buffer.alloc(0),uid:41,gid:41,time:tick++});}
+   else assert.equal(m,'r');
+   get(p);return p;
+  }),
+  fstat:wrap(p=>attrs(get(p))),close:wrap(()=>{}),
+  fsetstat:wrap((p,a)=>{assert.equal(a.mode,0o644);get(p).mode=a.mode;}),
+  read:wrap((p,b,off,n,pos)=>get(p).bytes.copy(b,off,pos,pos+n)),
+  write:wrap((p,b,off,n,pos)=>{const x=get(p);x.bytes=Buffer.concat([x.bytes.subarray(0,pos),b.subarray(off,off+n)]);x.time=tick++;}),
+  ext_openssh_fsync:wrap(()=>{}),
+  ext_openssh_rename:wrap((a,b)=>{assert.ok(files.some(f=>root+'/'+f===b));const x=get(a);writes.push(b);table.set(b,x);table.delete(a);}),
+  unlink:wrap(p=>{assert.ok(p.includes('/.hmp-extension-'));table.delete(p);})
+ };
+ const provider={resolve:async()=>identity,checkInactiveExtension:async()=>{if(active)throw new GateError('EXTENSION_STATUS_NOT_VERIFIED');}};
+ const storage=new ExtensionCommentStorage({transport:{withStagingSession:async(s,fn)=>{assert.equal(s,site);return fn(wire,root);}},provider,enabled:true,stateDir:state,policies:stagingPolicies([{site,parent,root,prefixes:files,allowCreate:false,allowCache:false}])});
+ const prepare=path=>storage.prepareComment(who,{site,path,expected_sha256:sha(original)});
+ const approval=p=>({site,path:p.path,plan_id:p.plan_id,approval_sha256:p.approval_sha256});
+ return {storage,prepare,approval,writes,table,state,activate:()=>{active=true;}};
+}
+test('both original files retain exact bytes, mode and ownership after one fixed comment and a durable rollback',async t=>{
+ const f=await fixture(t);
+ for(const [i,path] of files.entries()){
+  const p=await f.prepare(path);
+  assert.equal(p.before_sha256,sha(original));assert.equal(f.writes.length,i*2);
+  assert.equal((await fs.readFile(posix.join(f.state,p.plan_id,'old.bin'))).equals(original),true);
+  const proof=await f.storage.applyComment(who,f.approval(p));assert.equal(proof.sha256,p.after_sha256);
+  const actual=f.table.get(root+'/'+path);
+  assert.equal(actual.bytes.toString(),original.toString()+(i===0?'/* HMP stagingproef */\n':'HMP stagingproef\n'));
+  assert.equal(actual.mode,0o644);
+  const r=await f.storage.restoreComment(who,f.approval(p));
+  assert.equal(r.restored_sha256,sha(original));assert.equal(r.owner_and_group_preserved,true);
+  const after=f.table.get(root+'/'+path);
+  assert.equal(after.bytes.equals(original),true);assert.equal(after.mode,0o644);assert.equal(after.uid,41);assert.equal(after.gid,41);
+ }
+ assert.equal(f.writes.length,4);
+ assert.equal([...f.table.keys()].some(x=>x.includes('/.hmp-extension-')),false);
+});
+test('block wrong paths, changed original, active extensions, and an unprivate scratch directory',async t=>{
+ const f=await fixture(t);
+ await assert.rejects(f.prepare('wp-content/plugins/plugin-check/plugin.php'),{code:'EXTENSION_COMMENT_PATH_NOT_ALLOWED'});
+ const p=await f.prepare(files[0]);
+ f.activate();
+ await assert.rejects(f.storage.applyComment(who,f.approval(p)),{code:'EXTENSION_STATUS_NOT_VERIFIED'});
+ assert.equal(f.writes.length,0);
+ const g=await fixture(t);const q=await g.prepare(files[1]);g.table.get(root+'/'+files[1]).bytes=Buffer.from('unexpected');
+ await assert.rejects(g.storage.applyComment(who,g.approval(q)),{code:'BASELINE_CHANGED_AFTER_PLAN'});assert.equal(g.writes.length,0);
+ const bad=await fixture(t,{privateMode:0o755});await assert.rejects(bad.prepare(files[0]),{code:'SFTP_STAGE_DIRECTORY_UNVERIFIED'});
+ const h=await fixture(t,{mode:0o664});await assert.rejects(h.prepare(files[0]),{code:'SFTP_UNSAFE_TARGET'});
+});
+test('restore can complete if an extension is activated after the approved apply',async t=>{
+ const f=await fixture(t);const p=await f.prepare(files[0]);
+ await f.storage.applyComment(who,f.approval(p));f.activate();
+ assert.equal((await f.storage.restoreComment(who,f.approval(p))).restored_sha256,sha(original));
+});
+test('Hostinger inactivity check requires exact installation and explicitly inactive single target',async()=>{
+ const p=new HostingerProvider({token:'not-a-real-token-000',orders:[10]});
+ let status='inactive',calls=0;
+ p.call=async route=>{
+  calls++;if(route==='/wordpress/installations')return [{domain:site,username:account,directory:'',is_valid:true,id:'12',url:'https://'+site+'/'}];
+  assert.equal(route,'/accounts/'+account+'/wordpress/12/themes');return [{name:'twentytwentyfive',status}];
+ };
+ await p.checkInactiveExtension(identity,'theme_css');assert.equal(calls,2);
+ status='active';await assert.rejects(p.checkInactiveExtension(identity,'theme_css'),{code:'EXTENSION_STATUS_NOT_VERIFIED'});
+ await assert.rejects(p.checkInactiveExtension({...identity,domain:parent},'theme_css'),{code:'CANARY_STAGING_ONLY'});
+ const call=handler({storage:{},policies:new Map(),extensionComments:{}});
+ await assert.rejects(call('prepare_staging_extension_comment',{},{subject:who,scopes:new Set(['hosting:read'])}),{code:'INSUFFICIENT_SCOPE'});
+});
