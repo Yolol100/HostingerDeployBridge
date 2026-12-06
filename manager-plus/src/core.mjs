@@ -26,6 +26,7 @@ async function ancestors(p,ownedFrom=null){
 async function syncDir(p){let h=await fs.open(p,FC.O_RDONLY|FC.O_DIRECTORY|FC.O_NOFOLLOW);try{await h.sync();}finally{await h.close();}}
 async function writePrivate(p,data){let h=await fs.open(p,'wx',0o600);try{await h.writeFile(data);await h.sync();}finally{await h.close();}}
 async function readPrivate(p,max=LIMIT){let h=await fs.open(p,FC.O_RDONLY|FC.O_NOFOLLOW);try{const a=await h.stat();need(a.isFile()&&a.uid===uid()&&(a.mode&0o077)===0&&a.nlink===1&&a.size<=max,'UNSAFE_PRIVATE_RECORD');const data=await h.readFile();need(data.length===a.size&&data.length<=max,'PRIVATE_RECORD_CHANGED');return data;}finally{await h.close();}}
+export {ancestors,syncDir,writePrivate,readPrivate};
 const meta=(s,data)=>({sha256:sha(data),size:data.length,mode:s.mode&0o777,uid:s.uid,gid:s.gid,dev:s.dev,ino:s.ino,mtime:s.mtimeMs});
 function sameStat(a,b){return ['dev','ino','mode','uid','gid','size','mtimeMs','nlink'].every(k=>a[k]===b[k]);}
 
