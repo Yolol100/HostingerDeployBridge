@@ -1,8 +1,10 @@
 import {createHash,randomBytes} from 'node:crypto';
 import {createPrivateSyntheticProbe,privateProbeContent} from './binary-download-probe.mjs';
-import {need} from './security.mjs';
+import {need,sha} from './security.mjs';
 
 export const SAVE_PROBE_NAME='prepare_authenticated_synthetic_save';
+export const STAGING_SAVE_NAME='prepare_authenticated_concept4_css_save';
+export const STAGING_SAVE_FILE='wp-content/themes/twentytwentyfive/style.css';
 export const SAVE_PREFIX='/oauth/hmp-private-save/';
 export const SAVE_STATE_PREFIX='hmpdl_';
 const CALLBACK='/oauth/github/callback';
@@ -28,19 +30,32 @@ function form(res,action,heading,label){
  return send(res,200,'<!doctype html><html lang="nl"><meta charset="utf-8"><title>'+heading+'</title><main><h1>'+heading+'</h1><p>Dit is één vast proefbestand. Er wordt niets op je website gewijzigd.</p><form method="post" action="'+action+'"><button>'+label+'</button></form></main></html>',{'Content-Type':'text/html; charset=utf-8','Referrer-Policy':'same-origin'});
 }
 
-export function createAuthenticatedDownloadProbe({owner,origin,githubClientId,resolveGithubSubject,now=Date.now}){
+export function createAuthenticatedDownloadProbe({owner,origin,githubClientId,resolveGithubSubject,readStagingCss,now=Date.now}){
  need(/^[0-9]{1,20}$/.test(owner)&&new URL(origin).origin===origin&&origin.startsWith('https://')&&githubClientId,'SAVE_PROBE_CONFIG_INVALID');
  const fixed=createPrivateSyntheticProbe(owner);
  const intents=new Map(), flows=new Map();
  const remove=(id,item)=>{if(item.state)flows.delete(item.state);intents.delete(id);};
  const prune=()=>{for(const [id,item] of intents)if(item.exp<=now())remove(id,item);};
  const deny=res=>send(res,403,'Geen toegang tot dit proefbestand.');
- const issue=actor=>{
-  const fixture=fixed(actor);
+ const issue=(actor)=>readStagingCss?issueStaging(actor):record(actor,fixed(actor));
+ const readChecked=async()=>{
+  const file=await readStagingCss();
+  need(file?.path===STAGING_SAVE_FILE&&typeof file.content==='string'&&
+   Number.isSafeInteger(file.size_bytes)&&file.size_bytes>0&&file.size_bytes<=16384,'STAGING_SAVE_FILE_UNVERIFIED');
+  const bytes=Buffer.from(file.content,'utf8');
+  need(bytes.length===file.size_bytes&&sha(bytes)===file.sha256,'STAGING_SAVE_FILE_UNVERIFIED');
+  return {bytes,sha256:file.sha256,size_bytes:file.size_bytes,filename:'style.css'};
+ };
+ const issueStaging=async(actor)=>{
+  need(actor?.subject===owner&&actor.scopes?.has('hosting:read'),'INSUFFICIENT_SCOPE');
+  prune();need(intents.size<CAP,'SAVE_PROBE_BUSY');
+  return record(actor,await readChecked());
+ };
+ const record=(actor,fixture)=>{
   prune();need(intents.size<CAP,'SAVE_PROBE_BUSY');
   const id=random();
-  intents.set(id,{phase:'issued',exp:now()+TTL,subject:actor.subject});
-  return {status:'AUTHENTICATED_SYNTHETIC_SAVE_READY',open_url:origin+SAVE_PREFIX+id,filename:fixture.filename,
+  intents.set(id,{phase:'issued',exp:now()+TTL,subject:actor.subject,sha256:fixture.sha256,size:fixture.size_bytes});
+  return {status:readStagingCss?'AUTHENTICATED_CONCEPT4_CSS_SAVE_READY':'AUTHENTICATED_SYNTHETIC_SAVE_READY',open_url:origin+SAVE_PREFIX+id,filename:fixture.filename,
    size_bytes:fixture.size_bytes,sha256:fixture.sha256,website_changed:false};
  };
  async function serve(req,res){
@@ -91,8 +106,16 @@ export function createAuthenticatedDownloadProbe({owner,origin,githubClientId,re
   }
   if(action==='download'&&item.phase==='ready'&&getGrant()){
    remove(id,item);
-   const bytes=Buffer.from(fixed({subject:owner,scopes:new Set(['hosting:read'])})[privateProbeContent].resource.blob,'base64');
-   send(res,200,bytes,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="download-proof.bin"',
+   let bytes;
+   if(readStagingCss){
+    try {
+     const file=await readChecked();
+     need(item.exp>now()&&file.sha256===item.sha256&&file.size_bytes===item.size,'STAGING_SAVE_FILE_CHANGED');
+     bytes=file.bytes;
+    } catch {send(res,409,'Opnieuw voorbereiden: het testbestand kon niet ongewijzigd worden bevestigd.',{'Set-Cookie':cookie(grantCookie,'',0,'Lax')});return true;}
+   } else bytes=Buffer.from(fixed({subject:owner,scopes:new Set(['hosting:read'])})[privateProbeContent].resource.blob,'base64');
+   const filename=readStagingCss?'style.css':'download-proof.bin';
+   send(res,200,bytes,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="'+filename+'"',
     'Set-Cookie':cookie(grantCookie,'',0,'Lax')});
    return true;
   }
