@@ -71,23 +71,23 @@ export function createBinaryDownloadProbe({origin, now=Date.now, stagingRead}){
 // staging files, user data or client-provided path. Only this public fixture.
 export const LINK_PROBE_NAME='download_synthetic_png_link';
 export const LINK_PROBE_PATH='/_hmp/synthetic-fixture/v1/hmp-proef.png';
-export const LINK_PROBE_RAW_PATH='/_hmp/synthetic-fixture/v1/download/hmp-proef.png';
+export const LINK_PROBE_RAW_PATH='/_hmp/synthetic-fixture/v1/download/hmp-proef.bin';
 const CHATGPT_LINK_QUERY='?utm_source=chatgpt.com';
 export const binaryResourceLink=Symbol('reviewed synthetic MCP resource link');
 export function createSyntheticLinkProbe({origin}){
- const href=origin+LINK_PROBE_RAW_PATH;
+ const href=origin+LINK_PROBE_RAW_PATH, filename='hmp-proef.bin';
  return {
   issue(){
-   return {status:'SYNTHETIC_DOWNLOAD_LINK_READY',href,filename:'hmp-proef.png',
+   return {status:'SYNTHETIC_DOWNLOAD_LINK_READY',href,filename,
     size_bytes:PNG.length,sha256:BINARY_QA_SHA256,website_changed:false,
-    [binaryResourceLink]:{type:'resource_link',uri:href,name:'hmp-proef.png',mimeType:'application/octet-stream',size:PNG.length}};
+    [binaryResourceLink]:{type:'resource_link',uri:href,name:filename,mimeType:'application/octet-stream',size:PNG.length}};
   },
   serve(req,res){
    // ChatGPT adds this exact marker to displayed links. Reject everything
    // else; the marker never selects a file, changes headers or grants access.
    const raw=req.url===LINK_PROBE_RAW_PATH||req.url===LINK_PROBE_RAW_PATH+CHATGPT_LINK_QUERY;
    if(req.method!=='GET'||!raw&&req.url!==LINK_PROBE_PATH)return false;
-   res.writeHead(200,{...HEADERS,'Content-Type':raw?'application/octet-stream':'image/png','Content-Length':PNG.length,'Content-Disposition':'attachment; filename="hmp-proef.png"'});
+   res.writeHead(200,{...HEADERS,'Content-Type':raw?'application/octet-stream':'image/png','Content-Length':PNG.length,'Content-Disposition':`attachment; filename="${raw?filename:'hmp-proef.png'}"`,...(raw?{'Cache-Control':'private, no-store, no-transform','X-Hmp-Fixture-Route':'opaque-v1'}:{})});
    res.end(PNG);
    return true;
   },
