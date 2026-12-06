@@ -17,7 +17,8 @@ export const SAVE_STATE_PREFIX='hmpdl_';
 const CALLBACK='/oauth/github/callback';
 const idPattern=/^[A-Za-z0-9_-]{43}$/;
 const TTL=5*60_000, CAP=12;
-const flowCookie='__Host-hmp-dl-flow', grantCookie='__Host-hmp-dl-grant';
+const flowCookie='__Host-hmp-dl-flow', grantCookie='__Host-hmp-dl-grant', sessionCookie='__Host-hmp-dl-session';
+const SESSION_AGE=300, SESSION_CAP=4, SESSION_REUSES=6;
 const random=()=>randomBytes(32).toString('base64url');
 const digest=value=>createHash('sha256').update(value).digest('base64url');
 const headers={'Cache-Control':'private, no-store, no-transform','Pragma':'no-cache',
@@ -37,13 +38,33 @@ function form(res,action,heading,label){
  return send(res,200,'<!doctype html><html lang="nl"><meta charset="utf-8"><title>'+heading+'</title><main><h1>'+heading+'</h1><p>Dit is één vast proefbestand. Er wordt niets op je website gewijzigd.</p><form method="post" action="'+action+'"><button>'+label+'</button></form></main></html>',{'Content-Type':'text/html; charset=utf-8','Referrer-Policy':'same-origin'});
 }
 
-export function createAuthenticatedDownloadProbe({owner,origin,githubClientId,resolveGithubSubject,readStagingCss,packageDownload,now=Date.now}){
+export function createAuthenticatedDownloadProbe({owner,origin,githubClientId,resolveGithubSubject,readStagingCss,packageDownload,reuseBrowserSession=false,now=Date.now}){
  need(/^[0-9]{1,20}$/.test(owner)&&new URL(origin).origin===origin&&origin.startsWith('https://')&&githubClientId,'SAVE_PROBE_CONFIG_INVALID');
  need(!(readStagingCss&&packageDownload),'SAVE_PROBE_CONFIG_INVALID');
  const fixed=createPrivateSyntheticProbe(owner);
- const intents=new Map(), flows=new Map();
+ const intents=new Map(), flows=new Map(), browserSessions=new Map();
+ need(!reuseBrowserSession||packageDownload?.approvedCss,'SAVE_PROBE_CONFIG_INVALID');
+ const activeSession=req=>{
+  if(!reuseBrowserSession)return null;
+  const token=getCookie(req,sessionCookie), current=token?browserSessions.get(digest(token)):null;
+  return current?.subject===owner&&current.exp>now()&&current.uses>0?current:null;
+ };
+ const makeSession=subject=>{
+  const value=random();
+  if(browserSessions.size>=SESSION_CAP)browserSessions.delete(browserSessions.keys().next().value);
+  browserSessions.set(digest(value),{subject,exp:now()+SESSION_AGE*1000,uses:SESSION_REUSES});
+  return cookie(sessionCookie,value,SESSION_AGE,'Strict');
+ };
  const remove=(id,item)=>{if(item.state)flows.delete(item.state);intents.delete(id);};
- const prune=()=>{for(const [id,item] of intents)if(item.exp<=now())remove(id,item);};
+ const prune=()=>{
+  for(const [id,item] of intents)if(item.exp<=now())remove(id,item);
+  for(const [id,item] of browserSessions)if(item.exp<=now()||item.uses===0)browserSessions.delete(id);
+ };
+ const issueBrowserGrant=(res,id,item,limit,extra=[])=>{
+  const grant=random();
+  item.phase='ready';item.grant=digest(grant);item.exp=Math.min(item.exp,now()+120_000,limit);
+  send(res,303,'',{Location:SAVE_PREFIX+id,'Set-Cookie':[...extra,cookie(grantCookie,grant,120,'Lax')]});
+ };
  const deny=res=>send(res,403,'Geen toegang tot dit proefbestand.');
  const issue=(actor,site,path)=>readStagingCss||packageDownload?issueStaging(actor,site,path):record(actor,fixed(actor));
  const configuredCore=packageDownload?.coreButtons===true;
@@ -98,9 +119,8 @@ export function createAuthenticatedDownloadProbe({owner,origin,githubClientId,re
    try{subject=await resolveGithubSubject(code,item.verifier);}catch{}
    delete item.verifier;delete item.browser;delete item.state;
    if(subject!==owner||subject!==item.subject||item.exp<=now()){remove(id,item);deny(res);return true;}
-   const grant=random();
-   item.phase='ready';item.grant=digest(grant);item.exp=Math.min(item.exp,now()+120_000);
-   send(res,303,'',{Location:SAVE_PREFIX+id,'Set-Cookie':[cookie(flowCookie,'',0,'Lax'),cookie(grantCookie,grant,120,'Lax')]});return true;
+   const clearFlow=cookie(flowCookie,'',0,'Lax');
+   issueBrowserGrant(res,id,item,Infinity,reuseBrowserSession?[clearFlow,makeSession(subject)]:[clearFlow]);return true;
   }
   // Allow only the exact path and regular ChatGPT source marker on the first GET.
   const match=/^([A-Za-z0-9_-]{43})(?:\/(login|download))?$/.exec(url.pathname.slice(SAVE_PREFIX.length));
@@ -109,13 +129,18 @@ export function createAuthenticatedDownloadProbe({owner,origin,githubClientId,re
   if(!item){deny(res);return true;}
   const getGrant=()=>{const v=getCookie(req,grantCookie);return v&&digest(v)===item.grant&&item.subject===owner;};
   if(!action&&req.method==='GET'){
-   if(item.phase==='issued')form(res,SAVE_PREFIX+id+'/login','Afgeschermde proefdownload','Doorgaan met GitHub');
+   if(item.phase==='issued')form(res,SAVE_PREFIX+id+'/login','Afgeschermde proefdownload',activeSession(req)?'Doorgaan met bestaande sessie':'Doorgaan met GitHub');
    else if(item.phase==='ready'&&getGrant())form(res,SAVE_PREFIX+id+'/download','Ingelogd voor proefdownload','Download proefbestand');
    else deny(res);
    return true;
   }
   if(req.method!=='POST'||req.headers.origin!==origin||!action){deny(res);return true;}
   if(action==='login'&&item.phase==='issued'){
+   const verified=activeSession(req);
+   if(verified&&verified.subject===item.subject){
+    verified.uses--;
+    issueBrowserGrant(res,id,item,verified.exp);return true;
+   }
    const state=SAVE_STATE_PREFIX+random(),secret=random(),verifier=random();
    item.phase='login';item.state=state;item.browser=digest(secret);item.verifier=verifier;
    flows.set(state,id);

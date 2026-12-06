@@ -447,6 +447,7 @@ export function configure(env=process.env){
    signedStage&&!signedSynthetic&&sftp?.configured(CANARY_SITE)||signedSynthetic&&!signedStage)
   ?createAuthenticatedDownloadProbe({owner:privateOwner,origin:publicUrl,githubClientId:githubConfig.clientId,
     resolveGithubSubject:createDownloadGithubSubjectResolver(githubConfig),
+    reuseBrowserSession:Boolean(packageApprovedCss)&&env.HMP_AUTHENTICATED_PACKAGE_DOWNLOAD_SESSION==='true',
     ...(signedStage?{readStagingCss:()=>sftp.readConcept4DownloadCss()}: {}),
     ...(packageModeRequested?{packageDownload:{targets:packageDownloadTargets,coreButtons:packageCoreButtons,approvedCss:packageApprovedCss,read:(site,path)=>sftp.readPackageDownloadLicense(site,path)}}:{})}):undefined;
  const privateSyntheticProbe=hostingerOAuth&&privateOwner&&publicUrl===PROBE_ORIGIN&&env.HMP_PRIVATE_SYNTHETIC_BLOB_PROBE==='true'?createPrivateSyntheticProbe(privateOwner):undefined;
