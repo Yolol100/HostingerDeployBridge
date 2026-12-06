@@ -1,0 +1,102 @@
+import {createHash,randomBytes} from 'node:crypto';
+import {createPrivateSyntheticProbe,privateProbeContent} from './binary-download-probe.mjs';
+import {need} from './security.mjs';
+
+export const SAVE_PROBE_NAME='prepare_authenticated_synthetic_save';
+export const SAVE_PREFIX='/oauth/hmp-private-save/';
+export const SAVE_STATE_PREFIX='hmpdl_';
+const CALLBACK='/oauth/github/callback';
+const idPattern=/^[A-Za-z0-9_-]{43}$/;
+const TTL=5*60_000, CAP=12;
+const flowCookie='__Host-hmp-dl-flow', grantCookie='__Host-hmp-dl-grant';
+const random=()=>randomBytes(32).toString('base64url');
+const digest=value=>createHash('sha256').update(value).digest('base64url');
+const headers={'Cache-Control':'private, no-store, no-transform','Pragma':'no-cache',
+ 'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow',
+ 'Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'; form-action 'self' https://github.com; base-uri 'none'"};
+function send(res,status,body='',extra={}){
+ res.writeHead(status,{...headers,'Content-Type':'text/plain; charset=utf-8','Content-Length':Buffer.byteLength(body),...extra});
+ res.end(body);
+}
+const cookie=(name,value,age,sameSite)=>name+'='+value+'; Path=/; Max-Age='+age+'; Secure; HttpOnly; SameSite='+sameSite;
+function getCookie(req,name){
+ const matches=(req.headers.cookie??'').split(';').map(s=>s.trim()).filter(s=>s.startsWith(name+'='));
+ const v=matches.length===1?matches[0].slice(name.length+1):'';
+ return idPattern.test(v)?v:null;
+}
+function form(res,action,heading,label){
+ return send(res,200,'<!doctype html><html lang="nl"><meta charset="utf-8"><title>'+heading+'</title><main><h1>'+heading+'</h1><p>Dit is één vast proefbestand. Er wordt niets op je website gewijzigd.</p><form method="post" action="'+action+'"><button>'+label+'</button></form></main></html>',{'Content-Type':'text/html; charset=utf-8'});
+}
+
+export function createAuthenticatedDownloadProbe({owner,origin,githubClientId,resolveGithubSubject,now=Date.now}){
+ need(/^[0-9]{1,20}$/.test(owner)&&new URL(origin).origin===origin&&origin.startsWith('https://')&&githubClientId,'SAVE_PROBE_CONFIG_INVALID');
+ const fixed=createPrivateSyntheticProbe(owner);
+ const intents=new Map(), flows=new Map();
+ const remove=(id,item)=>{if(item.state)flows.delete(item.state);intents.delete(id);};
+ const prune=()=>{for(const [id,item] of intents)if(item.exp<=now())remove(id,item);};
+ const deny=res=>send(res,403,'Geen toegang tot dit proefbestand.');
+ const issue=actor=>{
+  const fixture=fixed(actor);
+  prune();need(intents.size<CAP,'SAVE_PROBE_BUSY');
+  const id=random();
+  intents.set(id,{phase:'issued',exp:now()+TTL,subject:actor.subject});
+  return {status:'AUTHENTICATED_SYNTHETIC_SAVE_READY',open_url:origin+SAVE_PREFIX+id,filename:fixture.filename,
+   size_bytes:fixture.size_bytes,sha256:fixture.sha256,website_changed:false};
+ };
+ async function serve(req,res){
+  const rawPath=(req.url??'').split('?')[0];
+  if(!rawPath.startsWith(SAVE_PREFIX)&&rawPath!==CALLBACK)return false;
+  const url=new URL(req.url,origin);
+  if(url.origin!==origin||rawPath!==url.pathname){send(res,404);return true;}
+  const states=url.searchParams.getAll('state');
+  if(url.pathname===CALLBACK&&!states.some(v=>v.startsWith(SAVE_STATE_PREFIX)))return false;
+  prune();
+  if(url.pathname===CALLBACK){
+   const state=states[0], ids=url.searchParams.getAll('code'), code=ids[0];
+   if(req.method!=='GET'||states.length!==1||!idPattern.test(state.slice(SAVE_STATE_PREFIX.length))||
+     !state.startsWith(SAVE_STATE_PREFIX)||ids.length!==1||!code||code.length>2048||url.searchParams.has('error')){deny(res);return true;}
+   const id=flows.get(state),item=intents.get(id),secret=getCookie(req,flowCookie);
+   if(!item||item.phase!=='login'||!secret||digest(secret)!==item.browser){deny(res);return true;}
+   // Consume the callback synchronously before the external exchange.
+   flows.delete(state);item.phase='checking';
+   let subject;
+   try{subject=await resolveGithubSubject(code,item.verifier);}catch{}
+   delete item.verifier;delete item.browser;delete item.state;
+   if(subject!==owner||subject!==item.subject||item.exp<=now()){remove(id,item);deny(res);return true;}
+   const grant=random();
+   item.phase='ready';item.grant=digest(grant);item.exp=Math.min(item.exp,now()+120_000);
+   send(res,303,'',{Location:SAVE_PREFIX+id,'Set-Cookie':[cookie(flowCookie,'',0,'Lax'),cookie(grantCookie,grant,120,'Lax')]});return true;
+  }
+  // Allow only the exact path and regular ChatGPT source marker on the first GET.
+  const match=/^([A-Za-z0-9_-]{43})(?:\/(login|download))?$/.exec(url.pathname.slice(SAVE_PREFIX.length));
+  if(!match||((url.search!=='')&&!(req.method==='GET'&&!match[2]&&url.search==='?utm_source=chatgpt.com'))){send(res,404);return true;}
+  const [,id,action]=match,item=intents.get(id);
+  if(!item){deny(res);return true;}
+  const getGrant=()=>{const v=getCookie(req,grantCookie);return v&&digest(v)===item.grant&&item.subject===owner;};
+  if(!action&&req.method==='GET'){
+   if(item.phase==='issued')form(res,SAVE_PREFIX+id+'/login','Afgeschermde proefdownload','Doorgaan met GitHub');
+   else if(item.phase==='ready'&&getGrant())form(res,SAVE_PREFIX+id+'/download','Ingelogd voor proefdownload','Download proefbestand');
+   else deny(res);
+   return true;
+  }
+  if(req.method!=='POST'||req.headers.origin!==origin||!action){deny(res);return true;}
+  if(action==='login'&&item.phase==='issued'){
+   const state=SAVE_STATE_PREFIX+random(),secret=random(),verifier=random();
+   item.phase='login';item.state=state;item.browser=digest(secret);item.verifier=verifier;
+   flows.set(state,id);
+   const target=new URL('https://github.com/login/oauth/authorize');
+   target.search=new URLSearchParams({client_id:githubClientId,redirect_uri:origin+CALLBACK,scope:'read:user',state,
+    code_challenge:digest(verifier),code_challenge_method:'S256',allow_signup:'false'});
+   send(res,303,'',{Location:target.href,'Set-Cookie':cookie(flowCookie,secret,300,'Lax')});return true;
+  }
+  if(action==='download'&&item.phase==='ready'&&getGrant()){
+   remove(id,item);
+   const bytes=Buffer.from(fixed({subject:owner,scopes:new Set(['hosting:read'])})[privateProbeContent].resource.blob,'base64');
+   send(res,200,bytes,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="download-proof.bin"',
+    'Set-Cookie':cookie(grantCookie,'',0,'Lax')});
+   return true;
+  }
+  deny(res);return true;
+ }
+ return {issue,serve};
+}
