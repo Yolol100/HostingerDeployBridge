@@ -4,7 +4,7 @@ import posix from 'node:path/posix';
 import ssh2 from 'ssh2';
 import {GateError,need,obj,domain,filePath,publicIPv4,sha} from './security.mjs';
 import {providerRoot} from './provider.mjs';
-import {CANARY_SITE,CANARY_APPROVAL,executeSftpCanary,MOVE_APPROVAL,executeSftpMoveCanary} from './sftp-write-canary.mjs';
+import {CANARY_SITE,CANARY_APPROVAL,executeSftpCanary,approvedMoveCanary,executeSftpMoveCanary} from './sftp-write-canary.mjs';
 import {APPROVED_CORE_CSS_PATH,CORE_BUTTONS_FIXTURE,PACKAGE_SAVE_FILE,STAGING_SAVE_FILE} from './authenticated-download-probe.mjs';
 import {execFixedWp,wpStagingCommand,parseWpCacheReceipt} from './wp-staging-cache.mjs';
 
@@ -163,7 +163,7 @@ export function packageSaveSettings(raw,bindings,staging){
  return {targets:packageSaveTargets(raw,bindings,staging),coreButtons:false};
 }
 
-export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.Client(),canaryEnabled=false,moveCanaryEnabled=false,extensionBaselineEnabled=false,packageDownloadTargets=new Map(),packageCoreButtons=false,packageApprovedCss,wpCacheTargets=new Map()}){
+export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.Client(),canaryEnabled=false,moveCanaryEnabled=false,moveCanarySite=CANARY_SITE,extensionBaselineEnabled=false,packageDownloadTargets=new Map(),packageCoreButtons=false,packageApprovedCss,wpCacheTargets=new Map()}){
  let busy=false,canaryAttempted=false,moveAttempted=false;
  async function session(site,conf,operation,deadline=DEADLINE_MS,execChannel=false,requiredType){
   const verified=await provider.resolve(site);
@@ -258,12 +258,12 @@ export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.C
     size_bytes:x.size_bytes,sha256:x.sha256,mode:x.mode,ownership_verified:true,exact_bytes_verified:true,website_changed:false};
   },
   async runMoveCanary(site,approval){
-   need(moveCanaryEnabled&&site===CANARY_SITE&&approval===MOVE_APPROVAL,'MOVE_CANARY_APPROVAL_REQUIRED');
+   need(moveCanaryEnabled&&site===moveCanarySite&&approvedMoveCanary(site,approval),'MOVE_CANARY_APPROVAL_REQUIRED');
    const conf=bindings.get(site);
-   need(conf&&conf.parent==='concept-webactueel-4.com'&&conf.publicDigest===undefined&&
+   need(conf&&site==='test.'+conf.parent&&conf.publicDigest===undefined&&
     conf.root===providerRoot('/home/'+conf.account+'/domains/'+conf.parent+'/public_html/test'),'CANARY_STAGING_ONLY');
    need(!moveAttempted,'CANARY_ALREADY_ATTEMPTED');moveAttempted=true;
-   try{return await session(site,conf,sftp=>executeSftpMoveCanary(sftp,conf.root,approval),19000);}
+   try{return await session(site,conf,sftp=>executeSftpMoveCanary(sftp,conf.root,approval,site),19000);}
    catch(e){if(['SFTP_TIMEOUT','SFTP_CONNECTION_CLOSED','SFTP_CONNECTION_FAILED'].includes(e?.code))throw new GateError('MOVE_CANARY_STOPPED_CHECK_OWN_FIXTURE');throw e;}
   },
   async runCanary(site,approval){
