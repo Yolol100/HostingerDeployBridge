@@ -1,27 +1,31 @@
 import {registerAppTool} from '@modelcontextprotocol/ext-apps/server';
-import {ReadResourceResultSchema,ListResourcesResultSchema,TextResourceContentsSchema,ResourceLinkSchema} from '@modelcontextprotocol/core';
+import {ReadResourceResultSchema,ListResourcesResultSchema,TextResourceContentsSchema,ResourceLinkSchema,EmbeddedResourceSchema} from '@modelcontextprotocol/core';
 import {request} from 'node:http';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mountProbe} from '../widget/binary-probe-view.mjs';
 import {createServer,handler,staticCardTool,TOOLS} from '../src/server.mjs';
-import {createBinaryDownloadProbe,createStaticCardProbe,STATIC_PROBE_URI,PROBE_NAME,PROBE_URI,PROBE_URI_LEGACY,widgetMeta,LINK_PROBE_NAME,LINK_PROBE_PATH,LINK_PROBE_RAW_PATH,createSyntheticLinkProbe} from '../src/binary-download-probe.mjs';
+import {createBinaryDownloadProbe,createStaticCardProbe,STATIC_PROBE_URI,PROBE_NAME,PROBE_URI,PROBE_URI_LEGACY,widgetMeta,LINK_PROBE_NAME,LINK_PROBE_PATH,LINK_PROBE_RAW_PATH,createSyntheticLinkProbe,PRIVATE_PROBE_NAME,PRIVATE_PROBE_URI,createPrivateSyntheticProbe} from '../src/binary-download-probe.mjs';
 import {BINARY_QA_SHA256} from '../src/sftp-stage-storage.mjs';
 import {sha} from '../src/security.mjs';
 
-async function fixture(t,{probe=true,staticOnly=false,linkOnly=false}={}){
+async function fixture(t,{probe=true,staticOnly=false,linkOnly=false,privateOnly=false}={}){
  let now=Date.now();
  const local='http://127.0.0.1';
  let port, url;const diagnostics=[];
  const tickets=createBinaryDownloadProbe({origin:'https://hmp.example.test',now:()=>now});
  const active=probe?(staticOnly?createStaticCardProbe():tickets):undefined;
  const syntheticLinkProbe=linkOnly?createSyntheticLinkProbe({origin:'https://hmp.example.test'}):undefined;
+ const privateSyntheticProbe=privateOnly?createPrivateSyntheticProbe('owner'):undefined;
  const server=createServer({publicUrl:local,issuer:local,syntheticLinkProbe,
   authenticate:async bearer=>{
+   if(bearer==='Bearer fixture-other')return {subject:'other',scopes:new Set(['hosting:read'])};
+   if(bearer==='Bearer fixture-no-read')return {subject:'owner',scopes:new Set(['hosting:stage'])};
    if(bearer!=='Bearer fixture-owner')throw Error('unauthorized');
    return {subject:'owner',scopes:new Set(['hosting:read'])};
   },
-  invoke:handler({policies:new Map(),binaryDownloadProbe:active,syntheticLinkProbe}),
+  invoke:handler({policies:new Map(),binaryDownloadProbe:active,syntheticLinkProbe,privateSyntheticProbe}),
+  ...(privateOnly?{toolCatalog:TOOLS.filter(t=>t.name===PRIVATE_PROBE_NAME)}:{}),
   ...(linkOnly?{toolCatalog:TOOLS.filter(t=>t.name===LINK_PROBE_NAME)}:{}),
   ...(probe?{binaryDownloadProbe:active,toolCatalog:staticOnly?TOOLS.map(x=>x.name===PROBE_NAME?staticCardTool(x):x):TOOLS}:{}),acceptedHosts:['127.0.0.1'],modernProtocol:true,diagnostic:x=>diagnostics.push(x)
  });
@@ -37,7 +41,7 @@ async function fixture(t,{probe=true,staticOnly=false,linkOnly=false}={}){
  const call=(method,params,authenticated=true,modernMode=false)=>send('/mcp',{method:'POST',headers:{
   host:'127.0.0.1',
   'content-type':'application/json',accept:'application/json, text/event-stream',
-  ...(authenticated?{authorization:'Bearer fixture-owner'}:{}),
+  ...(authenticated?{authorization:'Bearer '+(typeof authenticated==='string'?authenticated:'fixture-owner')}:{}),
   ...(modernMode?{'mcp-protocol-version':'2026-07-28','mcp-method':method}:{})
  },body:JSON.stringify({jsonrpc:'2.0',id:1,method,params:modernMode?{...params,_meta:{'io.modelcontextprotocol/protocolVersion':'2026-07-28','io.modelcontextprotocol/clientCapabilities':{}}}:params})});
  const modern=()=>send('/mcp',{method:'POST',headers:{
@@ -246,4 +250,31 @@ test('widgetless MCP resource link serves one exact immutable public PNG and no 
   const data=Buffer.from(await file.arrayBuffer());assert.equal(data.length,72);
   assert.equal(sha(data),BINARY_QA_SHA256);
  }
+});
+
+test('one embedded synthetic blob is owner-scoped and never gets an anonymous or MCP resource URL',async t=>{
+ const on=await fixture(t,{probe:false,privateOnly:true}),off=await fixture(t,{probe:false});
+ const args={name:PRIVATE_PROBE_NAME,arguments:{}};
+ const call=(f,a={},actor=true)=>f.call('tools/call',{...args,arguments:a},actor);
+ const disabled=await (await call(off)).json();
+ assert.equal(disabled.result.structuredContent.reason,'UNKNOWN_OR_DISABLED_TOOL');
+ assert.equal((await call(on,{},false)).status,401);
+ assert.equal((await call(on,{},'fixture-other')).status,403);
+ assert.equal((await call(on,{},'fixture-no-read')).status,403);
+ assert.equal((await (await call(on,{path:'anything'})).json()).result.structuredContent.reason,'INVALID_ARGUMENTS');
+ const response=await call(on),{result}=await response.json();
+ assert.equal(response.headers.get('cache-control'),'no-store');
+ assert.equal(result.structuredContent.status,'PRIVATE_SYNTHETIC_BLOB_RETURNED');
+ assert.equal(result.structuredContent.sha256,BINARY_QA_SHA256);
+ assert.equal(result.structuredContent.website_changed,false);
+ assert.equal(Object.hasOwn(result.structuredContent,'href'),false);
+ assert.equal(result.content.length,2);
+ const {resource}=EmbeddedResourceSchema.parse(result.content[1]);
+ assert.equal(resource.uri,PRIVATE_PROBE_URI);
+ assert.equal(resource.mimeType,'application/octet-stream');
+ assert.equal(result.content[0].text.includes(resource.blob),false);
+ const payload=Buffer.from(resource.blob,'base64');
+ assert.equal(payload.length,72);assert.equal(sha(payload),BINARY_QA_SHA256);
+ assert.equal((await on.http('https://hmp.example.test'+LINK_PROBE_RAW_PATH)).status,404);
+ assert.equal((await (await on.call('resources/read',{uri:PRIVATE_PROBE_URI})).json()).error.code,-32601);
 });
