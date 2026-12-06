@@ -1,6 +1,6 @@
 import posix from 'node:path/posix';
 import {randomUUID} from 'node:crypto';
-import {ScopedStorage,ancestors,syncDir,writePrivate,readPrivate} from './core.mjs';
+import {ScopedStorage,syncDir,writePrivate,readPrivate} from './core.mjs';
 import {CANARY_SITE} from './sftp-write-canary.mjs';
 import {EXTENSION_BASELINE_FILES} from './sftp-read.mjs';
 import {GateError,domain,need,obj,sha} from './security.mjs';
@@ -51,7 +51,12 @@ function usableReceipt(meta,data,wanted){
  return meta?.sha256===sha(data)&&meta.size===data.length&&meta.mode===wanted.mode&&meta.uid===wanted.uid&&meta.gid===wanted.gid;
 }
 
-export class SftpStageStorage extends ScopedStorage{
+// All three SFTP adapters share one private journal and quota. They can move
+// verified terminal receipts to its archive, but cannot execute one another's plans.
+class SftpJournalStorage extends ScopedStorage {
+ archiveOperations(){return ['create','replace','delete','move'];}
+}
+export class SftpStageStorage extends SftpJournalStorage{
  constructor({transport,fixtureOnlySites=new Set(),binaryFixtureSites=new Set(),...options}){
   super(options);this.transport=transport;this.fixtureOnlySites=fixtureOnlySites;
   this.binaryFixtureSites=new Set(binaryFixtureSites);
@@ -153,7 +158,7 @@ export class SftpStageStorage extends ScopedStorage{
 // Reuses the existing durable backup, digest/owner approval and site-release lock.
 const COMMENT='HMP stagingproef';
 const EXT_MODES=[0o644];
-export class ExtensionCommentStorage extends ScopedStorage {
+export class ExtensionCommentStorage extends SftpJournalStorage {
  constructor({transport,...options}){super(options);this.transport=transport;}
  allowedOperations(){return ['replace'];}
  async validatePreparation(_sc,_state,old){need(old.meta?.mode===0o644&&old.meta.uid===old.parent.uid,'EXTENSION_COMMENT_FILE_METADATA_UNVERIFIED');}
@@ -245,7 +250,7 @@ export class ExtensionCommentStorage extends ScopedStorage {
 const movePath=v=>typeof v==='string'&&/^hmp-file-lifecycle\/(?:move-[a-z0-9][a-z0-9_-]{0,30}\/)?[a-z0-9][a-z0-9_-]{0,60}\.(txt|css)$/.test(v);
 const moveId=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const moveHash=/^[a-f0-9]{64}$/;
-export class StagingMoveStorage extends ScopedStorage {
+export class StagingMoveStorage extends SftpJournalStorage {
  constructor({transport,...options}){super(options);this.transport=transport;}
  allowedOperations(){return ['move'];}
  async pair(site,from,to){
@@ -301,8 +306,7 @@ export class StagingMoveStorage extends ScopedStorage {
   obj(args,['site','from_path','to_path','plan_id','approval_sha256']);
   need(typeof subject==='string'&&subject.length>0&&typeof args.plan_id==='string'&&moveId.test(args.plan_id)&&typeof args.approval_sha256==='string'&&moveHash.test(args.approval_sha256),'INVALID_PLAN_ID_OR_APPROVAL');
   const sc=await this.pair(args.site,args.from_path,args.to_path);await this.privateState();
-  const dir=posix.join(this.stateDir,args.plan_id),stat=await ancestors(dir,this.stateDir);
-  need((stat.mode&0o077)===0,'UNSAFE_PLAN_DIRECTORY');
+  const dir=await this.locatePrivatePlan(args.plan_id);
   const raw=await readPrivate(posix.join(dir,'plan.json'),64*1024);
   need(sha(raw)===args.approval_sha256,'EXACT_PLAN_APPROVAL_REQUIRED');const p=JSON.parse(raw);
   need(p.schema===1&&p.id===args.plan_id&&p.operation==='move'&&p.subject===sha(subject)&&p.site===args.site&&p.path===args.from_path&&p.to===args.to_path&&p.target===sc.identity,'PLAN_OWNER_OR_TARGET_MISMATCH');

@@ -130,6 +130,8 @@ export class ScopedStorage {
     return this.prepare(subject,args.site,args.path,'replace',Buffer.from(args.text),args.expected_sha256);
   }
   allowedOperations(){return ['replace','create'];}
+  // Archival eligibility is separate from the operations this tool may execute.
+  archiveOperations(){return this.allowedOperations();}
   async validatePreparation(sc,state,old){need(old.parent.dev===state.dev,'PRIVATE_STATE_NOT_ON_TARGET_FILESYSTEM');}
   plannedPlacement(old){return {mode:old.meta?.mode??0o644,uid:uid(),gid:old.meta?.gid??old.parent.gid};}
   async erase(sc,rel,expected){
@@ -159,7 +161,13 @@ export class ScopedStorage {
         if(state.status!=='rolled_back'||Object.keys(state).length!==1)continue;
         const raw=await readPrivate(path.join(dir,'plan.json'),64*1024);
         const record=JSON.parse(raw);
-        if(record.schema!==1||record.id!==id||!this.allowedOperations().includes(record.operation))continue;
+        if(record.schema!==1||record.id!==id||!this.archiveOperations().includes(record.operation)||
+           !HASH.test(record.subject??'')||!HASH.test(record.target??''))continue;
+        domain(record.site);filePath(record.path);
+        const op=record.operation;
+        if(op==='create'?record.before!==null:!record.before)continue;
+        if(op==='delete'||op==='move'?record.after!==null:!record.after)continue;
+        if(op==='move'){filePath(record.to);if(record.to===record.path)continue;}
         if(record.before!==null){
           const before=await readPrivate(path.join(dir,'old.bin'));
           if(before.length!==record.before.size||sha(before)!==record.before.sha256)continue;
@@ -211,16 +219,20 @@ export class ScopedStorage {
     if(old.data!==null)need(sha(await readPrivate(path.join(dir,'old.bin')))===old.meta.sha256,'BACKUP_VERIFY_FAILED');
     return {status:'PLAN_PREPARED_NO_WEBSITE_WRITE',site,path:rel,operation,plan_id:id,approval_sha256:sha(raw),before_sha256:old.meta?.sha256??null,after_sha256:after,size_bytes:data.length,expires_at:plan.expires_at};
   }
-  async load(subject,args){
-    obj(args,['plan_id','approval_sha256','site','path']);need(typeof args.plan_id==='string'&&UUID.test(args.plan_id)&&typeof args.approval_sha256==='string'&&HASH.test(args.approval_sha256),'INVALID_PLAN_ID_OR_APPROVAL');
-    await this.privateState();let dir=path.join(this.stateDir,args.plan_id),ds,archived=false;
+  async locatePrivatePlan(id){
+    let dir=path.join(this.stateDir,id),ds,archived=false;
     try{ds=await ancestors(dir,this.stateDir);}catch(e){
       if(e.code!=='ENOENT')throw e;
-      dir=path.join(await this.planArchive(),args.plan_id);
+      dir=path.join(await this.planArchive(),id);
       ds=await ancestors(dir,this.stateDir);archived=true;
     }
     need((ds.mode&0o077)===0,'UNSAFE_PLAN_DIRECTORY');
     if(archived)need((await this.getState(dir)).status==='rolled_back','UNSAFE_ARCHIVED_PLAN');
+    return dir;
+  }
+  async load(subject,args){
+    obj(args,['plan_id','approval_sha256','site','path']);need(typeof args.plan_id==='string'&&UUID.test(args.plan_id)&&typeof args.approval_sha256==='string'&&HASH.test(args.approval_sha256),'INVALID_PLAN_ID_OR_APPROVAL');
+    await this.privateState();const dir=await this.locatePrivatePlan(args.plan_id);
     const raw=await readPrivate(path.join(dir,'plan.json'),64*1024);need(sha(raw)===args.approval_sha256,'EXACT_PLAN_APPROVAL_REQUIRED');
     const plan=JSON.parse(raw);need(plan.schema===1&&plan.id===args.plan_id&&plan.subject===sha(subject)&&plan.site===args.site&&plan.path===args.path&&this.allowedOperations().includes(plan.operation),'PLAN_OWNER_OR_TARGET_MISMATCH');
     const sc=await this.scope(plan.site,plan.path);need(sc.identity===plan.target,'TARGET_CHANGED_AFTER_PLAN');
