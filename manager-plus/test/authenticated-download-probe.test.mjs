@@ -173,3 +173,14 @@ test('staging package intents bind two separate sites and do not disclose file b
  assert.equal(saved.headers['content-disposition'],'attachment; filename="license.txt"');
  assert.deepEqual(reads,[a,b,b]);
 });
+
+
+test('configured core fixture rejects otherwise self-consistent but unpinned bytes and private paths',async t=>{
+ const a='test.first.example';
+ let fixture=cssReceipt('a'.repeat(6061),'wp-includes/css/buttons.min.css');
+ const s=await setup(t,{packageDownload:{targets:new Map([[a,{}]]),coreButtons:true,read:async()=>fixture}});
+ await assert.rejects(s.probe.issue(actor,a),/PACKAGE_SAVE_CORE_FIXTURE_UNVERIFIED/);
+ fixture=cssReceipt('a'.repeat(6061),'wp-config.php');
+ await assert.rejects(s.probe.issue(actor,a),/STAGING_SAVE_FILE_UNVERIFIED/);
+ await assert.rejects(s.probe.issue(actor,'another.example'),/PACKAGE_SAVE_SITE_NOT_ALLOWED/);
+});

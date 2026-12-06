@@ -8,7 +8,7 @@ import {ScopedStorage,stagingPolicies} from './core.mjs';
 import {BRIDGE_TOOLS} from './bridge-protocol.mjs';
 import {createBridgeVerifier} from './bridge-verifier.mjs';
 import {createOAuthIssuer,oauthConfig,createDownloadGithubSubjectResolver} from './oauth-issuer.mjs';
-import {createSftpReader,sftpConfig,packageSaveTargets,EXTENSION_BASELINE_FILES} from './sftp-read.mjs';
+import {createSftpReader,sftpConfig,packageSaveSettings,EXTENSION_BASELINE_FILES} from './sftp-read.mjs';
 import {SftpStageStorage,ExtensionCommentStorage,StagingMoveStorage,NATIVE_QA_FIXTURE} from './sftp-stage-storage.mjs';
 import {BINARY_QA_FIXTURE} from './sftp-stage-storage.mjs';
 import {createBinaryDownloadProbe,createStaticCardProbe,STATIC_PROBE_URI,PROBE_NAME,PROBE_URI,PROBE_URI_LEGACY,PROBE_ORIGIN,widgetMeta,LINK_PROBE_NAME,binaryResourceLink,createSyntheticLinkProbe,PRIVATE_PROBE_NAME,privateProbeContent,createPrivateSyntheticProbe} from './binary-download-probe.mjs';
@@ -58,7 +58,7 @@ export const TOOLS=[
  tool('read_exact_text','Read exact authorized staging text','Read original UTF-8 bytes and SHA-256 from verified local staging or an independently approved SFTP test file. A public probe reports byte count and hash only; an explicitly pinned public theme stylesheet can return exact text.',object({site,path:rel})),
  {...tool(PROBE_NAME,'Download sinthetisch proefbestand','Maak een eenmalige download voor alleen de vaste synthetische PNG. Geen klantbestanden of wijzigingen.',object({source:{type:'string',enum:['self_test','staging_fixture']}}),false,false,cardMeta(PROBE_URI)),annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:false,openWorldHint:false}},
  tool(LINK_PROBE_NAME,'Download a synthetic PNG via a link','One fixed public synthetic PNG only. Returns a standard MCP resource link without an app card or access to any website files.',object({})),
- {...tool(PACKAGE_SAVE_NAME,'Prepare signed-in staging license download','Prepare a one-use private browser download of WordPress license.txt from the one exact approved staging site provided. No website writes.',object({site})),annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:false,openWorldHint:true}},
+ {...tool(PACKAGE_SAVE_NAME,'Prepare signed-in staging fixture download','Prepare a one-use private browser download of the configured fixed WordPress core fixture from an exact approved staging site. No website writes.',object({site})),annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:false,openWorldHint:true}},
  {...tool(STAGING_SAVE_NAME,'Prepare signed-in Concept 4 stylesheet download','Read only the fixed Concept 4 staging Twenty Twenty-Five style.css and prepare a one-time owner-verified browser download. No website writes.',object({})),annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:false,openWorldHint:true}},
  {...tool(SAVE_PROBE_NAME,'Prepare signed-in test download','Prepare a one-time test for one fixed synthetic file. Open the resulting login page and verify the same GitHub owner. No website files.',object({})),annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:false,openWorldHint:true}},
  tool(PRIVATE_PROBE_NAME,'Receive a private synthetic proof file','Returns one fixed synthetic binary file in the authenticated tool response. No link, site path or website files.',object({})),
@@ -410,12 +410,12 @@ export function configure(env=process.env){
    policy?.root===b.root&&fixtureOnlySites.has(site)&&['probe','elementor_css'].includes(row.mode),'INVALID_WP_CACHE_SCOPE');
   wpCacheTargets.set(site,{parent,order:row.order,root:b.root,mode:row.mode});
  }
- let packageDownloadTargets=new Map();
+ let packageDownloadTargets=new Map(),packageCoreButtons=false;
  const packageModeRequested=Boolean(env.HMP_AUTHENTICATED_PACKAGE_SAVE_SITES);
  if(packageModeRequested&&hostingerOAuth&&privateOwner&&publicUrl===PROBE_ORIGIN){
-  try{packageDownloadTargets=packageSaveTargets(env.HMP_AUTHENTICATED_PACKAGE_SAVE_SITES,bindings,sftpStagePolicies);}catch(error){if(!(error instanceof GateError))throw error;}
+  try{const {targets,coreButtons}=packageSaveSettings(env.HMP_AUTHENTICATED_PACKAGE_SAVE_SITES,bindings,sftpStagePolicies);packageDownloadTargets=targets;packageCoreButtons=coreButtons;}catch(error){if(!(error instanceof GateError))throw error;}
  }
- const sftp=bindings.size?createSftpReader({bindings,packageDownloadTargets,provider:readProvider,canaryEnabled,moveCanaryEnabled,extensionBaselineEnabled,wpCacheTargets}):undefined;
+ const sftp=bindings.size?createSftpReader({bindings,packageDownloadTargets,packageCoreButtons,provider:readProvider,canaryEnabled,moveCanaryEnabled,extensionBaselineEnabled,wpCacheTargets}):undefined;
  const zipCanaryEnabled=env.HMP_ZIP_EXTRACTION_CANARY==='true';
  if(zipCanaryEnabled)need(hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&downloadHosts.length>0,'ZIP_CANARY_NOT_AUTHORIZED');
  const zipTextEnabled=hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&downloadHosts.length>0&&env.HMP_ZIP_TEXT_ENTRY_PREVIEW==='true';
@@ -448,7 +448,7 @@ export function configure(env=process.env){
   ?createAuthenticatedDownloadProbe({owner:privateOwner,origin:publicUrl,githubClientId:githubConfig.clientId,
     resolveGithubSubject:createDownloadGithubSubjectResolver(githubConfig),
     ...(signedStage?{readStagingCss:()=>sftp.readConcept4DownloadCss()}: {}),
-    ...(packageModeRequested?{packageDownload:{targets:packageDownloadTargets,read:site=>sftp.readPackageDownloadLicense(site)}}:{})}):undefined;
+    ...(packageModeRequested?{packageDownload:{targets:packageDownloadTargets,coreButtons:packageCoreButtons,read:site=>sftp.readPackageDownloadLicense(site)}}:{})}):undefined;
  const privateSyntheticProbe=hostingerOAuth&&privateOwner&&publicUrl===PROBE_ORIGIN&&env.HMP_PRIVATE_SYNTHETIC_BLOB_PROBE==='true'?createPrivateSyntheticProbe(privateOwner):undefined;
  const syntheticLinkProbe=hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&env.HMP_SYNTHETIC_PNG_LINK_PROBE==='true'?createSyntheticLinkProbe({origin:publicUrl}):undefined;
  const binaryDownloadProbe=staticCardEnabled?createStaticCardProbe():binaryProbeEnabled?createBinaryDownloadProbe({origin:publicUrl,stagingRead:binaryStage?async()=>(await sftpStage.readBinaryFixture(binaryStage,BINARY_QA_FIXTURE)).data:undefined}):undefined;

@@ -5,7 +5,7 @@ import ssh2 from 'ssh2';
 import {GateError,need,obj,domain,filePath,publicIPv4,sha} from './security.mjs';
 import {providerRoot} from './provider.mjs';
 import {CANARY_SITE,CANARY_APPROVAL,executeSftpCanary,MOVE_APPROVAL,executeSftpMoveCanary} from './sftp-write-canary.mjs';
-import {PACKAGE_SAVE_FILE,STAGING_SAVE_FILE} from './authenticated-download-probe.mjs';
+import {CORE_BUTTONS_FIXTURE,PACKAGE_SAVE_FILE,STAGING_SAVE_FILE} from './authenticated-download-probe.mjs';
 import {execFixedWp,wpStagingCommand,parseWpCacheReceipt} from './wp-staging-cache.mjs';
 
 export const EXTENSION_BASELINE_FILES=Object.freeze({
@@ -131,7 +131,19 @@ export function packageSaveTargets(raw,bindings,staging){
  return targets;
 }
 
-export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.Client(),canaryEnabled=false,moveCanaryEnabled=false,extensionBaselineEnabled=false,packageDownloadTargets=new Map(),wpCacheTargets=new Map()}){
+export function packageSaveSettings(raw,bindings,staging){
+ need(typeof raw==='string'&&raw.length<=2048,'PACKAGE_SAVE_CONFIG_INVALID');
+ let rows;try{rows=JSON.parse(raw);}catch{throw new GateError('PACKAGE_SAVE_CONFIG_INVALID');}
+ const coreButtons=Array.isArray(rows)&&rows.length===1&&rows[0]!==null&&typeof rows[0]==='object';
+ if(coreButtons){
+  const row=rows[0];need(!Array.isArray(row)&&Object.keys(row).sort().join(',')==='fixture,site'&&typeof row.site==='string'&&
+   row.fixture===CORE_BUTTONS_FIXTURE.selector,'PACKAGE_SAVE_CONFIG_INVALID');
+  return {targets:packageSaveTargets(JSON.stringify([row.site]),bindings,staging),coreButtons:true};
+ }
+ return {targets:packageSaveTargets(raw,bindings,staging),coreButtons:false};
+}
+
+export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.Client(),canaryEnabled=false,moveCanaryEnabled=false,extensionBaselineEnabled=false,packageDownloadTargets=new Map(),packageCoreButtons=false,wpCacheTargets=new Map()}){
  let busy=false,canaryAttempted=false,moveAttempted=false;
  async function session(site,conf,operation,deadline=DEADLINE_MS,execChannel=false,requiredType){
   const verified=await provider.resolve(site);
@@ -194,7 +206,13 @@ export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.C
   async readPackageDownloadLicense(site){
    const conf=packageDownloadTargets.get(site);
    need(conf&&bindings.get(site)===conf,'PACKAGE_SAVE_SITE_NOT_ALLOWED');
-   return session(site,conf,sftp=>readExact(sftp,conf.root,PACKAGE_SAVE_FILE,true),DEADLINE_MS,false,'wordpress');
+   if(!packageCoreButtons)return session(site,conf,sftp=>readExact(sftp,conf.root,PACKAGE_SAVE_FILE,true),DEADLINE_MS,false,'wordpress');
+   need(packageDownloadTargets.size===1,'PACKAGE_SAVE_CONFIG_INVALID');
+   return session(site,conf,async sftp=>{
+    const f=await readExact(sftp,conf.root,CORE_BUTTONS_FIXTURE.path,true);
+    need(f.size_bytes===CORE_BUTTONS_FIXTURE.size&&f.sha256===CORE_BUTTONS_FIXTURE.sha256,'PACKAGE_SAVE_CORE_FIXTURE_UNVERIFIED');
+    return f;
+   },DEADLINE_MS,false,'other');
   },
   async readConcept4DownloadCss(){
    const conf=bindings.get(CANARY_SITE);
