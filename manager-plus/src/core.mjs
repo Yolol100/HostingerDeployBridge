@@ -187,20 +187,30 @@ export class ScopedStorage {
     return active;
   }
   extraPlanSlots(){return 0;}
-  async reservePlanDirectory(state,extra=0){
+  planPartition(){return null;}
+  async privatePlanPartition(partition,state,create=false){
+    need(/^[a-z][a-z0-9-]{0,60}$/.test(partition.name)&&Number.isInteger(partition.limit)&&
+      partition.limit>=1&&partition.limit<=8,'INVALID_PRIVATE_PLAN_PARTITION');
+    const dir=path.join(this.stateDir,partition.name);
+    if(create)try{await fs.mkdir(dir,{mode:0o700});await syncDir(this.stateDir);}catch(e){if(e.code!=='EEXIST')throw e;}
+    const stat=await ancestors(dir,this.stateDir);
+    need((stat.mode&0o077)===0&&stat.dev===state.dev,'UNSAFE_PRIVATE_PLAN_PARTITION');
+    return dir;
+  }
+  async reservePlanDirectory(state,extra=0,partition=null){
     need(Number.isInteger(extra)&&extra>=0&&extra<=40,'INVALID_PRIVATE_PLAN_RESERVE');
-    // Serializes the quota check and local directory allocation across processes, not SFTP I/O.
-    // A crashed allocator fails closed and leaves existing journals readable and recoverable.
-    const root=this.stateDir, lock=path.join(root,'plan-allocation.lock');
+    // Serializes quota and allocation, not SFTP. Incomplete journals count toward the quota.
     const live=await this.privateState();need(live.ino===state.ino&&live.dev===state.dev,'PRIVATE_STATE_CHANGED');
+    const root=partition?await this.privatePlanPartition(partition,live,true):this.stateDir;
+    const lock=path.join(root,'plan-allocation.lock');
     try{await fs.mkdir(lock,{mode:0o700});}catch(error){
       if(error.code==='EEXIST')throw new GateError('PLAN_ALLOCATION_BUSY');
       throw error;
     }
     try{
       let active=(await fs.readdir(root)).filter(n=>UUID.test(n));
-      if(active.length>=MAX_PLANS)active=await this.archiveCompleted(active);
-      need(active.length<MAX_PLANS+extra,'PRIVATE_PLAN_STORAGE_LIMIT');
+      if(!partition&&active.length>=MAX_PLANS)active=await this.archiveCompleted(active);
+      need(active.length<(partition?.limit??(MAX_PLANS+extra)),partition?'STAGING_COPY_PLAN_STORAGE_LIMIT':'PRIVATE_PLAN_STORAGE_LIMIT');
       const id=randomUUID(),dir=path.join(root,id);
       await fs.mkdir(dir,{mode:0o700});await syncDir(root);
       return {id,dir};
@@ -216,7 +226,7 @@ export class ScopedStorage {
     else need(sc.policy.allowCreate&&old.data===null,'CREATE_NOT_ALLOWED_OR_FILE_EXISTS');
     if(expected!==null)need(old.meta?.sha256===expected,'BASELINE_DIGEST_MISMATCH');
     const after=operation==='delete'?null:sha(data);need(operation==='delete'||old.meta?.sha256!==after,'NO_CHANGE');
-    const {id,dir}=await this.reservePlanDirectory(state,this.extraPlanSlots(sc,rel,operation,old,data));
+    const {id,dir}=await this.reservePlanDirectory(state,this.extraPlanSlots(sc,rel,operation,old,data),this.planPartition(site,rel,operation));
     const plan={schema:1,id,subject:sha(subject),site,path:rel,operation,target:sc.identity,before:old.meta,after:operation==='delete'?null:{sha256:after,size:data.length,...this.plannedPlacement(old)},created_at:this.now(),expires_at:this.now()+3600000,...(requireExistingDirectory?{require_existing_directory:true}:{}),...(sourceArchiveSha256?{source_archive_sha256:sourceArchiveSha256}:{})};
     if(after!==null)await writePrivate(path.join(dir,'new.bin'),data);if(old.data!==null)await writePrivate(path.join(dir,'old.bin'),old.data);
     const raw=bytes(plan);await writePrivate(path.join(dir,'plan.json'),raw);await writePrivate(path.join(dir,'state.json'),bytes({status:'prepared'}));await syncDir(dir);await syncDir(this.stateDir);
@@ -224,7 +234,16 @@ export class ScopedStorage {
     if(old.data!==null)need(sha(await readPrivate(path.join(dir,'old.bin')))===old.meta.sha256,'BACKUP_VERIFY_FAILED');
     return {status:'PLAN_PREPARED_NO_WEBSITE_WRITE',site,path:rel,operation,plan_id:id,approval_sha256:sha(raw),before_sha256:old.meta?.sha256??null,after_sha256:after,size_bytes:data.length,expires_at:plan.expires_at};
   }
-  async locatePrivatePlan(id){
+  async locatePrivatePlan(id,partition=null,state=null){
+    if(partition){
+      try{
+        const dir=path.join(await this.privatePlanPartition(partition,state),id);
+        const d=await ancestors(dir,this.stateDir);
+        need((d.mode&0o077)===0&&d.dev===state.dev,'UNSAFE_PLAN_DIRECTORY');
+        return dir;
+      }catch(e){if(e.code!=='ENOENT')throw e;}
+    }
+    // Old plans remain recoverable from the original location.
     let dir=path.join(this.stateDir,id),ds,archived=false;
     try{ds=await ancestors(dir,this.stateDir);}catch(e){
       if(e.code!=='ENOENT')throw e;
@@ -237,7 +256,7 @@ export class ScopedStorage {
   }
   async load(subject,args){
     obj(args,['plan_id','approval_sha256','site','path']);need(typeof args.plan_id==='string'&&UUID.test(args.plan_id)&&typeof args.approval_sha256==='string'&&HASH.test(args.approval_sha256),'INVALID_PLAN_ID_OR_APPROVAL');
-    await this.privateState();const dir=await this.locatePrivatePlan(args.plan_id);
+    const state=await this.privateState();const dir=await this.locatePrivatePlan(args.plan_id,this.planPartition(args.site,args.path),state);
     const raw=await readPrivate(path.join(dir,'plan.json'),64*1024);need(sha(raw)===args.approval_sha256,'EXACT_PLAN_APPROVAL_REQUIRED');
     const plan=JSON.parse(raw);need(plan.schema===1&&plan.id===args.plan_id&&plan.subject===sha(subject)&&plan.site===args.site&&plan.path===args.path&&this.allowedOperations().includes(plan.operation),'PLAN_OWNER_OR_TARGET_MISMATCH');
     const sc=await this.scope(plan.site,plan.path);need(sc.identity===plan.target,'TARGET_CHANGED_AFTER_PLAN');

@@ -67,6 +67,12 @@ export class SftpStageStorage extends SftpJournalStorage{
  }
  isVroomCopy(site,rel){return this.vroomCopyEnabled&&site===VROOM_COPY_SITE&&rel===VROOM_COPY_PATH&&this.fixtureOnlySites.has(site);}
  byteLimit(site,rel){return this.isVroomCopy(site,rel)?VROOM_COPY_LIMIT:MAX;}
+ // The exact inactive stylesheet has six private plan slots, two reserved for cleanup.
+ // It never borrows or archives shared plans, even if the shared journal is full.
+ planPartition(site,rel,operation){
+  if(!this.isVroomCopy(site,rel))return null;
+  return {name:'vroom-staging-copy-plans',limit:operation==='delete'?6:4};
+ }
  target(site,rel){return this.enabled&&this.policies.has(site)&&validFile(rel)&&(!this.fixtureOnlySites.has(site)||rel===NATIVE_QA_FIXTURE||this.isVroomCopy(site,rel));}
  // Internal read-only canary; intentionally not reachable through MCP, a URL,
  // text read actions or write plans. The fixture digest is not caller-supplied.

@@ -349,3 +349,49 @@ test('Vroom large copy is isolated, opt-in, bounded and exactly reversible',asyn
  assert.equal(f.files.size,0);
  assert.deepEqual(f.trace.filter(x=>x==='mkdir'),[]);
 });
+
+test('Vroom uses only its bounded private reserve when the shared journal is full',async t=>{
+ const f=await fixture(t,{fixtureOnly:true,domain:VROOM_COPY_SITE,main:'vroomrijscholen.nl',vroomCopyEnabled:true}),u=f.storage;
+ const p=VROOM_COPY_PATH,large=Buffer.alloc(89434,32),changed=Buffer.concat([large,Buffer.from('/* proof */')]);
+ const args=q=>({site:VROOM_COPY_SITE,path:p,plan_id:q.plan_id,approval_sha256:q.approval_sha256});
+ const pool=path.join(f.stateDir,'vroom-staging-copy-plans');
+ const full=Array.from({length:72},(_,i)=>'cafed00d-0000-0000-0000-'+String(i).padStart(12,'0'));
+ for(const id of full){
+  const d=path.join(f.stateDir,id);await fs.mkdir(d,{mode:0o700});await fs.writeFile(path.join(d,'preserve'),id,{mode:0o600});
+ }
+ await assert.rejects(u.prepare(who,VROOM_COPY_SITE,rel,'create',first),{code:'PRIVATE_PLAN_STORAGE_LIMIT'});
+ const a=await u.prepare(who,VROOM_COPY_SITE,p,'create',large,null,{requireExistingDirectory:true});
+ assert.equal((await fs.stat(pool)).mode&0o777,0o700);
+ assert.deepEqual(await fs.readdir(pool),[a.plan_id]);
+ assert.equal(f.files.size,0);
+ await u.apply(who,args(a));
+ const b=await u.prepare(who,VROOM_COPY_SITE,p,'replace',changed,sha(large));
+ await u.apply(who,args(b));
+ assert.equal((await u.readText(VROOM_COPY_SITE,p)).sha256,sha(changed));
+ await u.rollback(who,args(b));
+ const restored=await u.readText(VROOM_COPY_SITE,p);
+ assert.equal(restored.sha256,sha(large));
+ assert.equal(restored.size_bytes,89434);
+ for(let i=0;i<2;i++)await fs.mkdir(path.join(pool,full[i]),{mode:0o700});
+ await assert.rejects(u.prepare(who,VROOM_COPY_SITE,p,'replace',changed,sha(large)),{code:'STAGING_COPY_PLAN_STORAGE_LIMIT'});
+ const c=await u.prepareDelete(who,{site:VROOM_COPY_SITE,path:p,expected_sha256:sha(large)});
+ await u.apply(who,args(c));
+ assert.equal(f.files.size,0);
+ assert.equal((await u.status(who,args(a))).status,'applied');
+ assert.equal((await u.status(who,args(b))).status,'rolled_back');
+ for(const id of full)assert.equal(await fs.readFile(path.join(f.stateDir,id,'preserve'),'utf8'),id);
+});
+
+test('Vroom rejects a plan pool that is a symlink or not private',async t=>{
+ const f=await fixture(t,{fixtureOnly:true,domain:VROOM_COPY_SITE,main:'vroomrijscholen.nl',vroomCopyEnabled:true}),u=f.storage;
+ const pool=path.join(f.stateDir,'vroom-staging-copy-plans'),other=path.join(f.stateDir,'not-the-vroom-journal');
+ await fs.mkdir(other,{mode:0o700});
+ await fs.symlink(other,pool,'dir');
+ const plan=()=>u.prepare(who,VROOM_COPY_SITE,VROOM_COPY_PATH,'create',Buffer.alloc(89434,32),null,{requireExistingDirectory:true});
+ await assert.rejects(plan(),{code:'UNSAFE_DIRECTORY'});
+ assert.deepEqual(await fs.readdir(other),[]);
+ await fs.unlink(pool);
+ await fs.mkdir(pool,{mode:0o755});
+ await assert.rejects(plan(),{code:'UNSAFE_PRIVATE_PLAN_PARTITION'});
+ assert.equal(f.files.size,0);
+});
