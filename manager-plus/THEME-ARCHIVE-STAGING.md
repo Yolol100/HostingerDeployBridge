@@ -33,3 +33,9 @@ with no symlink traversal, and refuses hardlinked files. It does not expose
 arbitrary local paths and does not change the existing download rules.
 Create the private vault separately only after checking the exact app
 runtime. Leave it disabled if the runtime cannot access the staging root.
+
+If an archive stream fails before completion, its original browser grant
+is unusable. Return to the same entry link to reauthorize with GitHub and
+restart from byte zero once, without rebuilding the archive or extending
+its original expiry. This is not a partial HTTP Range resume. A successful
+send consumes the intent; no replay is permitted.

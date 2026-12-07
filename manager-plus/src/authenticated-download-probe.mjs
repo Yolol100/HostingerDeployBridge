@@ -66,11 +66,12 @@ export function createAuthenticatedDownloadProbe({owner,origin,githubClientId,re
    typeof f.sha256==='string'&&/^[a-f0-9]{64}$/.test(f.sha256)&&Number.isSafeInteger(f.expires_at)&&f.expires_at>now(),'ARCHIVE_RECEIPT_INVALID');
   need(intents.size<CAP,'SAVE_PROBE_BUSY');
   const id=random(),filename='theme-verification.zip';
-  intents.set(id,{phase:'issued',exp:Math.min(now()+TTL,f.expires_at),subject:owner,archive:receiptId,sha256:f.sha256,size:f.size_bytes,filename});
+  const archiveExp=Math.min(now()+TTL,f.expires_at);
+  intents.set(id,{phase:'issued',exp:archiveExp,archiveExp,subject:owner,archive:receiptId,sha256:f.sha256,size:f.size_bytes,filename,retryUsed:false});
   return {status:'PRIVATE_ARCHIVE_SAVE_READY',open_url:origin+SAVE_PREFIX+id,filename,size_bytes:f.size_bytes,sha256:f.sha256,website_changed:false};
  };
  const prune=()=>{
-  for(const [id,item] of intents)if(item.exp<=now())remove(id,item);
+  for(const [id,item] of intents)if((item.archive&&item.phase==='downloading'?item.archiveExp:item.exp)<=now())remove(id,item);
   for(const [id,item] of browserSessions)if(item.exp<=now()||item.uses===0)browserSessions.delete(id);
  };
  const issueBrowserGrant=(res,id,item,limit,extra=[])=>{
@@ -163,20 +164,29 @@ export function createAuthenticatedDownloadProbe({owner,origin,githubClientId,re
    send(res,303,'',{Location:target.href,'Set-Cookie':cookie(flowCookie,secret,300,'Lax')});return true;
   }
   if(action==='download'&&item.phase==='ready'&&getGrant()){
-   remove(id,item);
    if(item.archive){
+    // Consume this browser grant before any async I/O. An interrupted stream
+    // can restart once, with a new owner login and the same original expiry.
+    item.phase='downloading';delete item.grant;
     const extra={'Set-Cookie':cookie(grantCookie,'',0,'Lax')};
     let stream;
     try{
      const opened=await verifiedArchive.open(item.archive,owner);
      stream=opened?.stream;
      need(item.exp>now()&&opened?.subject===owner&&opened.size_bytes===item.size&&opened.sha256===item.sha256&&stream?.pipe,'ARCHIVE_RECEIPT_CHANGED');
-    }catch{stream?.destroy();send(res,409,'De privé-ZIP is verlopen of gewijzigd.',extra);return true;}
+    }catch{remove(id,item);stream?.destroy();send(res,409,'De privé-ZIP is verlopen of gewijzigd.',extra);return true;}
     res.writeHead(200,{...headers,...extra,'Content-Type':'application/zip','Content-Length':item.size,
      'Content-Disposition':'attachment; filename="'+item.filename+'"'});
-    try{await pipeline(stream,res);}catch{res.destroy();}
+    try{await pipeline(stream,res);remove(id,item);}
+    catch{
+     if(!item.retryUsed&&item.archiveExp>now()&&intents.get(id)===item){
+      item.retryUsed=true;item.phase='issued';item.exp=item.archiveExp;
+     }else remove(id,item);
+     res.destroy();
+    }
     return true;
    }
+   remove(id,item);
    let bytes;
    if(readStagingCss||packageDownload){
     try {

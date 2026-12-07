@@ -24,7 +24,7 @@ async function setup(t,{subject=owner,enabled=true,readStagingCss,packageDownloa
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>server.close());
  const request=(path,method='GET',extra={},body)=>new Promise((resolve,reject)=>{
   const req=http.request({host:'127.0.0.1',port:server.address().port,path,method,headers:{Host:host,...extra}},res=>{
-   const chunks=[];res.on('data',x=>chunks.push(x));res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,body:Buffer.concat(chunks)}));});
+   const chunks=[];res.on('data',x=>chunks.push(x));res.on('error',reject);res.on('aborted',()=>reject(Error('download interrupted')));res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,body:Buffer.concat(chunks)}));});
   req.on('error',reject);req.end(body);
  });
  const mcp=(auth,method='tools/call',params={name,arguments:{}})=>request('/mcp','POST',{
@@ -335,4 +335,47 @@ test('archive expiry and mismatch are denied without serving bytes',async t=>{
  assert.equal(r.status,409);assert.doesNotMatch(r.headers['content-type'],/zip/);
  s.advance(30_001);
  await assert.rejects(s.probe.issueArchive(actor,id),/ARCHIVE_RECEIPT_INVALID/);
+});
+
+test('interrupted archive can restart once after new login without changing the bytes',async t=>{
+ const bytes=Buffer.from('504b0506000000000000000000000000000000000000','hex');
+ const meta={subject:owner,sha256:createHash('sha256').update(bytes).digest('hex'),size_bytes:bytes.length,expires_at:50_000};
+ const receipt='Q'.repeat(43);let reads=0;
+ const s=await setup(t,{verifiedArchive:{
+  describe:async id=>{assert.equal(id,receipt);return meta;},
+  open:async id=>{assert.equal(id,receipt);return {...meta,stream:++reads===1?
+   Readable.from((async function*(){yield bytes.subarray(0,8);await new Promise(r=>setImmediate(r));throw Error('test interruption');})()):
+   Readable.from([bytes])};}
+ }});
+ const path=new URL((await s.probe.issueArchive(actor,receipt)).open_url).pathname;
+ const loginHeaders=async()=>{const l=await s.login(path),v=await s.request(l.cb,'GET',{Cookie:l.flow});return {Origin:origin,Cookie:v.headers['set-cookie'][1].split(';')[0]};};
+ const old=await loginHeaders();
+ await assert.rejects(s.request(path+'/download','POST',old));
+ assert.equal((await s.request(path+'/download','POST',old)).status,403);
+ assert.match((await s.request(path)).body.toString(),/Doorgaan met GitHub/);
+ const fresh=await loginHeaders();
+ assert.notEqual(fresh.Cookie,old.Cookie);
+ assert.equal((await s.request(path+'/download','POST',old)).status,403);
+ const result=await s.request(path+'/download','POST',fresh);
+ assert.deepEqual(result.body,bytes);assert.equal(reads,2);
+ assert.equal((await s.request(path)).status,403);
+});
+
+test('archive restart has one retry, and keeps the original expiry',async t=>{
+ const meta={subject:owner,sha256:'c'.repeat(64),size_bytes:22,expires_at:50_000};
+ const receipt='R'.repeat(43);let reads=0;
+ const settings={verifiedArchive:{
+  describe:async()=>meta,
+  open:async()=>{reads++;return {...meta,stream:Readable.from((async function*(){yield Buffer.alloc(8);await new Promise(r=>setImmediate(r));throw Error('test interruption');})())};}
+ }};
+ const auth=async(s,path)=>{const l=await s.login(path),v=await s.request(l.cb,'GET',{Cookie:l.flow});return {Origin:origin,Cookie:v.headers['set-cookie'][1].split(';')[0]};};
+ const s=await setup(t,settings), path=new URL((await s.probe.issueArchive(actor,receipt)).open_url).pathname;
+ for(let i=0;i<2;i++)await assert.rejects(s.request(path+'/download','POST',await auth(s,path)));
+ assert.equal((await s.request(path)).status,403);assert.equal(reads,2);
+ const x=await setup(t,settings), px=new URL((await x.probe.issueArchive(actor,receipt)).open_url).pathname;
+ x.advance(49_000);
+ await assert.rejects(x.request(px+'/download','POST',await auth(x,px)));
+ x.advance(1_001);
+ assert.equal((await x.request(px)).status,403);
+ assert.equal(reads,3);
 });
