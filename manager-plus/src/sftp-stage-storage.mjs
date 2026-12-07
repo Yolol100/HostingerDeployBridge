@@ -8,6 +8,7 @@ import {GateError,domain,need,obj,sha} from './security.mjs';
 const MAX=64*1024;
 export const VROOM_COPY_SITE='test.vroomrijscholen.nl';
 export const VROOM_COPY_PATH='hmp-file-lifecycle/vroom-style-copy.css';
+export const CONFIGURED_THEME_COPY_PATH='hmp-file-lifecycle/hmp-theme-copy.css';
 const VROOM_COPY_LIMIT=96*1024;
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 export const NATIVE_QA_FIXTURE='hmp-file-lifecycle/probe.css';
@@ -60,20 +61,25 @@ class SftpJournalStorage extends ScopedStorage {
  archiveOperations(){return ['create','replace','delete','move'];}
 }
 export class SftpStageStorage extends SftpJournalStorage{
- constructor({transport,fixtureOnlySites=new Set(),binaryFixtureSites=new Set(),vroomCopyEnabled=false,...options}){
+ constructor({transport,fixtureOnlySites=new Set(),binaryFixtureSites=new Set(),vroomCopyEnabled=false,configuredThemeCopySites=new Set(),...options}){
   super(options);this.transport=transport;this.fixtureOnlySites=fixtureOnlySites;
   this.binaryFixtureSites=new Set(binaryFixtureSites);
   this.vroomCopyEnabled=vroomCopyEnabled===true;
+  this.configuredThemeCopySites=new Set(configuredThemeCopySites);
  }
  isVroomCopy(site,rel){return this.vroomCopyEnabled&&site===VROOM_COPY_SITE&&rel===VROOM_COPY_PATH&&this.fixtureOnlySites.has(site);}
- byteLimit(site,rel){return this.isVroomCopy(site,rel)?VROOM_COPY_LIMIT:MAX;}
+ isConfiguredThemeCopy(site,rel){return rel===CONFIGURED_THEME_COPY_PATH&&this.configuredThemeCopySites.has(site)&&this.fixtureOnlySites.has(site);}
+ isThemeCopy(site,rel){return this.isVroomCopy(site,rel)||this.isConfiguredThemeCopy(site,rel);}
+ byteLimit(site,rel){return this.isThemeCopy(site,rel)?VROOM_COPY_LIMIT:MAX;}
  // The exact inactive stylesheet has six private plan slots, two reserved for cleanup.
  // It never borrows or archives shared plans, even if the shared journal is full.
  planPartition(site,rel,operation){
-  if(!this.isVroomCopy(site,rel))return null;
-  return {name:'vroom-staging-copy-plans',limit:operation==='delete'?6:4};
+  if(!this.isThemeCopy(site,rel))return null;
+  const name=this.isVroomCopy(site,rel)?'vroom-staging-copy-plans':'theme-copy-'+sha(Buffer.from(site)).slice(0,32);
+  return {name,limit:operation==='delete'?6:4};
  }
- target(site,rel){return this.enabled&&this.policies.has(site)&&validFile(rel)&&(!this.fixtureOnlySites.has(site)||rel===NATIVE_QA_FIXTURE||this.isVroomCopy(site,rel));}
+ target(site,rel){return this.enabled&&this.policies.has(site)&&validFile(rel)&&
+   (rel===CONFIGURED_THEME_COPY_PATH?this.isConfiguredThemeCopy(site,rel):!this.fixtureOnlySites.has(site)||rel===NATIVE_QA_FIXTURE||this.isVroomCopy(site,rel));}
  // Internal read-only canary; intentionally not reachable through MCP, a URL,
  // text read actions or write plans. The fixture digest is not caller-supplied.
  async readBinaryFixture(site,rel){
@@ -105,7 +111,7 @@ export class SftpStageStorage extends SftpJournalStorage{
   return {full:sc.site.root+'/'+rel};
  }
  async readText(site,rel){
-  if(!this.isVroomCopy(site,rel))return super.readText(site,rel);
+  if(!this.isThemeCopy(site,rel))return super.readText(site,rel);
   const sc=await this.scope(site,rel),snap=await this.snapshot(sc,rel);
   need(snap.data!==null,'FILE_MISSING_OR_TOO_LARGE');
   const content=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(snap.data);
@@ -280,11 +286,14 @@ const HASH=/^[a-f0-9]{64}$/;
 export class ExactStagingThemeCssStorage extends ExtensionCommentStorage {
  constructor({pin,...opts}){
   super(opts);
-  need(pin&&typeof pin.site==='string'&&pin.site==='test.'+pin.parent&&
+  const relativeRoot=pin?.relativeRoot??'test';
+  need(pin&&typeof pin.site==='string'&&domain(pin.site)===pin.site&&domain(pin.parent)===pin.parent&&
+   (pin.relativeRoot===undefined?pin.site==='test.'+pin.parent:pin.site!==pin.parent&&pin.site.endsWith('.'+pin.parent))&&
+   /^[a-z0-9][a-z0-9_-]{0,62}$/.test(relativeRoot)&&
    /^wp-content\/themes\/[a-z0-9][a-z0-9-]{0,62}\/style\.css$/.test(pin.path)&&
    /^u[0-9]{1,20}$/.test(pin.account)&&Number.isSafeInteger(pin.order)&&
-   pin.root==='/home/'+pin.account+'/domains/'+pin.parent+'/public_html/test','EXACT_THEME_CSS_CONFIG');
-  this.pin=Object.freeze({...pin});
+   pin.root==='/home/'+pin.account+'/domains/'+pin.parent+'/public_html/'+relativeRoot,'EXACT_THEME_CSS_CONFIG');
+  this.pin=Object.freeze({...pin,relativeRoot});
  }
  byteLimit(){return EXACT_THEME_CSS_LIMIT;}
  async scope(site,rel){
@@ -293,7 +302,7 @@ export class ExactStagingThemeCssStorage extends ExtensionCommentStorage {
   const sc=await superScopedCss(this,site,rel);
   const r=sc.site;
   need(r.domain===p.site&&r.parent===p.parent&&r.account===p.account&&r.order===p.order&&
-   r.root===p.root&&r.relativeRoot==='test'&&r.type==='wordpress','EXACT_THEME_CSS_SCOPE');
+   r.root===p.root&&r.relativeRoot===p.relativeRoot&&r.type==='wordpress','EXACT_THEME_CSS_SCOPE');
   return sc;
  }
  exactUtf8(data){

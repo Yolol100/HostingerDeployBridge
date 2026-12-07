@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {BINARY_QA_FIXTURE,BINARY_QA_SHA256,SftpStageStorage,VROOM_COPY_PATH,VROOM_COPY_SITE} from '../src/sftp-stage-storage.mjs';
+import {BINARY_QA_FIXTURE,BINARY_QA_SHA256,SftpStageStorage,VROOM_COPY_PATH,VROOM_COPY_SITE,CONFIGURED_THEME_COPY_PATH} from '../src/sftp-stage-storage.mjs';
 import {stagingPolicies} from '../src/core.mjs';
 import {sha} from '../src/security.mjs';
 
@@ -12,7 +12,7 @@ const root=parentRoot+'/test',dir=root+'/hmp-file-lifecycle',rel='hmp-file-lifec
 const first=Buffer.from('.tps {color: green}\r\n'),second=Buffer.from('.tps {color: yellow}\n');
 const who='qa-owner-remote';
 const binary=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGNgsKm48+EXAAiBA3tZR6ijAAAAAElFTkSuQmCC','base64');
-async function fixture(t,{missingExtension=false,mode=0o700,initialDirectory=true,fixtureOnly=false,binaryFixture=false,vroomCopyEnabled=false,domain=site,main=parent}={}){
+async function fixture(t,{missingExtension=false,mode=0o700,initialDirectory=true,fixtureOnly=false,binaryFixture=false,vroomCopyEnabled=false,configuredThemeCopy=false,domain=site,main=parent}={}){
  const stateDir=await fs.mkdtemp(path.join(os.tmpdir(),'sftp-stage-state-'));
  t.after(()=>fs.rm(stateDir,{recursive:true,force:true}));
  const files=new Map(),trace=[];
@@ -36,7 +36,7 @@ async function fixture(t,{missingExtension=false,mode=0o700,initialDirectory=tru
  };
  const provider={resolve:async name=>({domain:name,parent:main,order:44,account:'u123',root,parentRoot,relativeRoot:'test'})};
  const policies=stagingPolicies([{site:domain,parent:main,root,prefixes:['hmp-file-lifecycle'],allowCreate:true,allowCache:false}]);
- const storage=new SftpStageStorage({provider,policies,stateDir,enabled:true,vroomCopyEnabled,fixtureOnlySites:new Set(fixtureOnly?[domain]:[]),binaryFixtureSites:new Set(binaryFixture?[domain]:[]),transport:{withStagingSession:async(name,fn)=>{assert.equal(name,domain);return fn(ss,root);}},downloadHosts:['mock.example.test'],download:async()=>first});
+ const storage=new SftpStageStorage({provider,policies,stateDir,enabled:true,vroomCopyEnabled,configuredThemeCopySites:new Set(configuredThemeCopy?[domain]:[]),fixtureOnlySites:new Set(fixtureOnly?[domain]:[]),binaryFixtureSites:new Set(binaryFixture?[domain]:[]),transport:{withStagingSession:async(name,fn)=>{assert.equal(name,domain);return fn(ss,root);}},downloadHosts:['mock.example.test'],download:async()=>first});
  const args=plan=>({plan_id:plan.plan_id,approval_sha256:plan.approval_sha256,site:domain,path:rel});
  return {files,trace,storage,args,stateDir,setDirectory:value=>{hasDirectory=value;}};
 }
@@ -394,4 +394,38 @@ test('Vroom rejects a plan pool that is a symlink or not private',async t=>{
  await fs.mkdir(pool,{mode:0o755});
  await assert.rejects(plan(),{code:'UNSAFE_PRIVATE_PLAN_PARTITION'});
  assert.equal(f.files.size,0);
+});
+
+test('configured copy recipe completes the same exact lifecycle on seven staging fixtures',async t=>{
+ const large=Buffer.alloc(89434,32),edited=Buffer.concat([large,Buffer.from('\n/* HMP isolated staging copy proof */\n')]);
+ const path=CONFIGURED_THEME_COPY_PATH,shared=(await fixture(t)).stateDir;
+ let firstReceipt;const expectedPools=[];
+ for(let i=1;i<=7;i++){
+  const main='package-'+i+'.example.com',domain='staging.'+main;
+  const f=await fixture(t,{fixtureOnly:true,configuredThemeCopy:true,domain,main}),u=f.storage;
+  u.stateDir=shared;
+  const args=q=>({site:domain,path,plan_id:q.plan_id,approval_sha256:q.approval_sha256});
+  assert.equal(u.target(main,path),false);
+  assert.equal(u.target('sibling.'+main,path),false);
+  assert.equal(u.target(domain,'wp-content/themes/theme/style.css'),false);
+  if(firstReceipt)await assert.rejects(u.apply(who,args(firstReceipt)),{code:'ENOENT'});
+  const create=await u.prepare(who,domain,path,'create',large,null,{requireExistingDirectory:true});
+  firstReceipt??=create;
+  await u.apply(who,args(create));
+  assert.equal((await u.readText(domain,path)).sha256,sha(large));
+  const change=await u.prepare(who,domain,path,'replace',edited,sha(large));
+  await assert.rejects(u.apply('other owner',args(change)),{code:'PLAN_OWNER_OR_TARGET_MISMATCH'});
+  await u.apply(who,args(change));
+  assert.equal((await u.readText(domain,path)).sha256,sha(edited));
+  await u.rollback(who,args(change));
+  assert.equal((await u.readText(domain,path)).sha256,sha(large));
+  const cleanup=await u.prepareDelete(who,{site:domain,path,expected_sha256:sha(large)});
+  await u.apply(who,args(cleanup));
+  assert.equal(f.files.size,0);
+  expectedPools.push('theme-copy-'+sha(Buffer.from(domain)).slice(0,32));
+ }
+ const allocations=(await fs.readdir(shared)).filter(x=>x.startsWith('theme-copy-'));
+ assert.deepEqual(allocations.sort(),expectedPools.sort());
+ const off=await fixture(t);
+ assert.equal(off.storage.target(site,path),false);
 });
