@@ -20,7 +20,7 @@ function rpc(s,method,...args){
 }
 async function lstat(s,p){try{return await rpc(s,'lstat',p);}catch(e){if(e?.code===2)return null;throw e;}}
 const privateDir=(x,owner)=>x?.isDirectory()&&Number.isSafeInteger(x.uid)&&x.uid===owner&&(x.mode&0o777)===0o700;
-const safeFile=(x,owner,modes=[0o600])=>x?.isFile()&&Number.isSafeInteger(x.uid)&&x.uid===owner&&Number.isSafeInteger(x.gid)&&Number.isSafeInteger(x.size)&&x.size>=0&&x.size<=MAX&&modes.includes(x.mode&0o7777)&&Number.isSafeInteger(x.mtime);
+const safeFile=(x,owner,modes=[0o600],limit=MAX)=>x?.isFile()&&Number.isSafeInteger(x.uid)&&x.uid===owner&&Number.isSafeInteger(x.gid)&&Number.isSafeInteger(x.size)&&x.size>=0&&x.size<=limit&&modes.includes(x.mode&0o7777)&&Number.isSafeInteger(x.mtime);
 const identity=a=>({mode:a.mode&0o777,uid:a.uid,gid:a.gid,size:a.size,mtime:a.mtime});
 async function checkedDirectory(s,root,allowAbsent=false){
  const parent=await rpc(s,'lstat',root);need(parent?.isDirectory()&&await rpc(s,'realpath',root)===root&&Number.isSafeInteger(parent.uid)&&Number.isSafeInteger(parent.gid),'SFTP_STAGE_ROOT_UNVERIFIED');
@@ -31,19 +31,19 @@ async function checkedDirectory(s,root,allowAbsent=false){
  return {dir,uid:a.uid,gid:a.gid};
 }
 
-async function fileSnapshot(s,full,parent,expectedSize=null,modes=[0o600]){
+async function fileSnapshot(s,full,parent,expectedSize=null,modes=[0o600],limit=MAX){
  const a=await lstat(s,full);if(a===null)return {data:null,meta:null,parent};
- need(safeFile(a,parent.uid,modes)&&await rpc(s,'realpath',full)===full,'SFTP_UNSAFE_TARGET');
+ need(safeFile(a,parent.uid,modes,limit)&&await rpc(s,'realpath',full)===full,'SFTP_UNSAFE_TARGET');
  if(expectedSize!==null)need(a.size===expectedSize,'SFTP_BINARY_FIXTURE_BYTES_CHANGED');
  const h=await rpc(s,'open',full,'r');
  try{
-  const before=await rpc(s,'fstat',h);need(safeFile(before,parent.uid,modes)&&same(identity(a),identity(before)),'SFTP_FILE_CHANGED');
+  const before=await rpc(s,'fstat',h);need(safeFile(before,parent.uid,modes,limit)&&same(identity(a),identity(before)),'SFTP_FILE_CHANGED');
   const b=Buffer.alloc(a.size);
   for(let at=0;at<b.length;){
    const n=await rpc(s,'read',h,b,at,b.length-at,at);need(Number.isInteger(n)&&n>0&&n<=b.length-at,'SFTP_SHORT_READ');at+=n;
   }
   const after=await rpc(s,'fstat',h), check=await lstat(s,full);
-  need(safeFile(after,parent.uid,modes)&&safeFile(check,parent.uid,modes)&&same(identity(a),identity(after))&&same(identity(a),identity(check))&&await rpc(s,'realpath',full)===full,'SFTP_FILE_CHANGED');
+  need(safeFile(after,parent.uid,modes,limit)&&safeFile(check,parent.uid,modes,limit)&&same(identity(a),identity(after))&&same(identity(a),identity(check))&&await rpc(s,'realpath',full)===full,'SFTP_FILE_CHANGED');
   return {data:b,meta:{sha256:sha(b),...identity(a)},parent};
  }finally{await rpc(s,'close',h);}
 }
@@ -167,6 +167,7 @@ const COMMENT='HMP stagingproef';
 const EXT_MODES=[0o644];
 export class ExtensionCommentStorage extends SftpJournalStorage {
  constructor({transport,...options}){super(options);this.transport=transport;}
+ byteLimit(){return MAX;}
  allowedOperations(){return ['replace'];}
  async validatePreparation(_sc,_state,old){need(old.meta?.mode===0o644&&old.meta.uid===old.parent.uid,'EXTENSION_COMMENT_FILE_METADATA_UNVERIFIED');}
  plannedPlacement(old){return {mode:old.meta.mode,uid:old.meta.uid,gid:old.meta.gid};}
@@ -191,7 +192,7 @@ export class ExtensionCommentStorage extends SftpJournalStorage {
   return this.transport.withStagingSession(sc.site.domain,async(s,root)=>{
    need(root===sc.site.root,'TARGET_CHANGED_AFTER_PLAN');
    const p=await this.assertDirectories(s,root,rel);
-   return fileSnapshot(s,root+'/'+rel,p,null,EXT_MODES);
+   return fileSnapshot(s,root+'/'+rel,p,null,EXT_MODES,this.byteLimit());
   });
  }
  async prepareComment(subject,args){
@@ -222,12 +223,12 @@ export class ExtensionCommentStorage extends SftpJournalStorage {
    original_mode:'0644',restored_mode:'0644',owner_and_group_preserved:true,permanent_website_change:false};
  }
  async put(sc,rel,data,expected,wanted){
-  need(expected&&wanted?.mode===0o644&&data.length<=MAX,'EXTENSION_COMMENT_REPLACEMENT_NOT_ALLOWED');
+  need(expected&&wanted?.mode===0o644&&data.length<=this.byteLimit(),'EXTENSION_COMMENT_REPLACEMENT_NOT_ALLOWED');
   const full=sc.site.root+'/'+rel;
   return this.transport.withStagingSession(sc.site.domain,async(s,root)=>{
    need(root===sc.site.root,'TARGET_CHANGED_AFTER_PLAN');
    let parent=await this.assertDirectories(s,root,rel);
-   need(same((await fileSnapshot(s,full,parent,null,EXT_MODES)).meta,expected),'BASELINE_CHANGED_AFTER_PLAN');
+   need(same((await fileSnapshot(s,full,parent,null,EXT_MODES,this.byteLimit())).meta,expected),'BASELINE_CHANGED_AFTER_PLAN');
    const tmp=parent.dir+'/.hmp-extension-'+randomUUID();
    const h=await rpc(s,'open',tmp,'wx',{mode:0o600});
    try{
@@ -236,21 +237,72 @@ export class ExtensionCommentStorage extends SftpJournalStorage {
      await rpc(s,'fsetstat',h,{mode:wanted.mode});
      await rpc(s,'ext_openssh_fsync',h);
     }finally{await rpc(s,'close',h);}
-    need(usableReceipt((await fileSnapshot(s,tmp,parent,null,EXT_MODES)).meta,data,wanted),'SFTP_TEMP_READBACK_FAILED');
+    need(usableReceipt((await fileSnapshot(s,tmp,parent,null,EXT_MODES,this.byteLimit())).meta,data,wanted),'SFTP_TEMP_READBACK_FAILED');
     parent=await this.assertDirectories(s,root,rel);
-    need(same((await fileSnapshot(s,full,parent,null,EXT_MODES)).meta,expected),'BASELINE_CHANGED_AFTER_PLAN');
+    need(same((await fileSnapshot(s,full,parent,null,EXT_MODES,this.byteLimit())).meta,expected),'BASELINE_CHANGED_AFTER_PLAN');
     await rpc(s,'ext_openssh_rename',tmp,full);
-    const check=await fileSnapshot(s,full,parent,null,EXT_MODES);
+    const check=await fileSnapshot(s,full,parent,null,EXT_MODES,this.byteLimit());
     need(usableReceipt(check.meta,data,wanted),'SFTP_REPLACEMENT_VERIFY_FAILED');
     return check.meta;
    }finally{
     const current=await lstat(s,tmp);
-    if(current!==null){need(safeFile(current,parent.uid,[0o600,0o644])&&await rpc(s,'realpath',tmp)===tmp,'SFTP_TEMP_CLEANUP_CONFLICT');await rpc(s,'unlink',tmp);}
+    if(current!==null){need(safeFile(current,parent.uid,[0o600,0o644],this.byteLimit())&&await rpc(s,'realpath',tmp)===tmp,'SFTP_TEMP_CLEANUP_CONFLICT');await rpc(s,'unlink',tmp);}
    }
   });
  }
 }
 
+
+// This one-file proof is configured privately and uses a fixed inert comment.
+// Every read, write, private backup and rollback shares the same site/path gate.
+const EXACT_THEME_CSS_LIMIT=96*1024, CSS_SEGMENT=8*1024;
+const HASH=/^[a-f0-9]{64}$/;
+export class ExactStagingThemeCssStorage extends ExtensionCommentStorage {
+ constructor({pin,...opts}){
+  super(opts);
+  need(pin&&typeof pin.site==='string'&&pin.site==='test.'+pin.parent&&
+   /^wp-content\/themes\/[a-z0-9][a-z0-9-]{0,62}\/style\.css$/.test(pin.path)&&
+   /^u[0-9]{1,20}$/.test(pin.account)&&Number.isSafeInteger(pin.order)&&
+   pin.root==='/home/'+pin.account+'/domains/'+pin.parent+'/public_html/test','EXACT_THEME_CSS_CONFIG');
+  this.pin=Object.freeze({...pin});
+ }
+ byteLimit(){return EXACT_THEME_CSS_LIMIT;}
+ async scope(site,rel){
+  const p=this.pin;
+  need(this.enabled&&site===p.site&&rel===p.path,'EXACT_THEME_CSS_SCOPE');
+  const sc=await superScopedCss(this,site,rel);
+  const r=sc.site;
+  need(r.domain===p.site&&r.parent===p.parent&&r.account===p.account&&r.order===p.order&&
+   r.root===p.root&&r.relativeRoot==='test'&&r.type==='wordpress','EXACT_THEME_CSS_SCOPE');
+  return sc;
+ }
+ exactUtf8(data){
+  need(data&&data.length<=this.byteLimit(),'FILE_MISSING_OR_TOO_LARGE');
+  let t;try{t=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(data);}catch{}
+  need(typeof t==='string'&&Buffer.from(t).equals(data)&&!t.includes('\0'),'NOT_EXACT_UTF8');
+  return t;
+ }
+ async readSegment(args){
+  obj(args,['site','path','offset'],['expected_sha256']);
+  need(Number.isSafeInteger(args.offset)&&args.offset>=0&&
+   (args.offset===0&&args.expected_sha256===undefined||HASH.test(args.expected_sha256??'')),'EXACT_THEME_CSS_SEGMENT');
+  const sc=await this.scope(args.site,args.path),snap=await this.snapshot(sc,args.path);
+  this.exactUtf8(snap.data);
+  const {data,meta}=snap, start=args.offset;
+  need(args.expected_sha256===undefined||args.expected_sha256===meta.sha256,'BASELINE_DIGEST_MISMATCH');
+  const continuation=i=>i<data.length&&(data[i]&0xc0)===0x80;
+  need(start<data.length&&!continuation(start),'EXACT_THEME_CSS_SEGMENT');
+  let end=Math.min(start+CSS_SEGMENT,data.length);
+  while(continuation(end))end--;
+  const chunk=data.subarray(start,end);
+  return {site:args.site,path:args.path,size_bytes:data.length,sha256:meta.sha256,offset:start,
+   chunk_sha256:sha(chunk),chunk_size_bytes:chunk.length,next_offset:end<data.length?end:null,
+   content:new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(chunk),exact_bytes_verified:true,website_changed:false};
+ }
+
+}
+// Skip only the older Concept 4-specific binding, not ScopedStorage validation.
+const superScopedCss=(storage,site,rel)=>SftpJournalStorage.prototype.scope.call(storage,site,rel);
 
 // General file names, but only bounded text/CSS in an explicitly approved private staging
 // fixture tree. Both paths must already have a trusted parent. No mkdir or overwrite.
