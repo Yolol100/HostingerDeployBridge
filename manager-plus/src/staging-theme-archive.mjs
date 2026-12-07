@@ -19,7 +19,8 @@ const call=(s,fn,...args)=>new Promise((ok,fail)=>s[fn](...args,(e,...v)=>e?fail
 const one=async (...a)=>(await call(...a))[0];
 const safe=name=>typeof name==='string'&&name.length>0&&Buffer.byteLength(name)<=180&&
  name!=='.'&&name!=='..'&&!/[\\/:\x00-\x1f\x7f]/u.test(name)&&name===name.normalize('NFC')&&!/[. ]$/.test(name);
-const same=(x,y)=>x.uid===y.uid&&x.gid===y.gid&&x.mode===y.mode&&x.mtime===y.mtime&&x.size===y.size;
+const same=(x,y)=>x.uid===y.uid&&x.gid===y.gid&&x.mode===y.mode&&x.size===y.size&&
+ (x.ino===undefined?x.mtime===y.mtime:x.dev===y.dev&&x.ino===y.ino&&x.mtimeMs===y.mtimeMs&&x.ctimeMs===y.ctimeMs&&x.nlink===y.nlink);
 const keyOf=n=>n.toLowerCase();
 const stop=(signal)=>signal?.throwIfAborted();
 

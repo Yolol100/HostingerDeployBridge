@@ -493,11 +493,12 @@ export function configure(env=process.env){
   env.HMP_CACHE_LAYER_ACTIONS==='true'&&env.HMP_TEST7_WP_ROCKET_HOME_ACTION==='true'&&!rocketTest7Enabled;
  const themeSite=env.HMP_THEME_ARCHIVE_TEST_SITE,themeSlug=env.HMP_THEME_ARCHIVE_TEST_SLUG;
  const themeBinding=bindings.get(themeSite),themePolicy=sftpStagePolicies.get(themeSite);
- const themeArchiveScope=hostingerOAuth&&privateOwner&&env.HMP_THEME_ARCHIVE_VERIFY==='true'&&
+ const themeTransport=env.HMP_THEME_ARCHIVE_TRANSPORT??'sftp';
+ const themeArchiveScope=['sftp','local'].includes(themeTransport)&&hostingerOAuth&&privateOwner&&env.HMP_THEME_ARCHIVE_VERIFY==='true'&&
   validThemeSlug(themeSlug)&&themeBinding&&themePolicy&&themeSite==='test.'+themeBinding.parent&&themePolicy.site===themeSite&&
   themePolicy.parent===themeBinding.parent&&themePolicy.root===themeBinding.root&&
   themeBinding.root==='/home/'+themeBinding.account+'/domains/'+themeBinding.parent+'/public_html/test'
-  ?Object.freeze({site:themeSite,slug:themeSlug,parent:themeBinding.parent}):undefined;
+  ?Object.freeze({site:themeSite,slug:themeSlug,parent:themeBinding.parent,transport:themeTransport}):undefined;
  const sftp=bindings.size?createSftpReader({bindings,packageDownloadTargets,packageCoreButtons,packageApprovedCss,provider:readProvider,canaryEnabled,moveCanaryEnabled,moveCanarySite,extensionBaselineEnabled,wpCacheTargets,rocketTest7Enabled,rocketHomeEnabled,themeArchiveScope}):undefined;
  const zipCanaryEnabled=env.HMP_ZIP_EXTRACTION_CANARY==='true';
  if(zipCanaryEnabled)need(hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&downloadHosts.length>0,'ZIP_CANARY_NOT_AUTHORIZED');
