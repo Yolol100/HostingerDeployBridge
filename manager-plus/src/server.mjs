@@ -9,7 +9,7 @@ import {BRIDGE_TOOLS} from './bridge-protocol.mjs';
 import {createBridgeVerifier} from './bridge-verifier.mjs';
 import {createOAuthIssuer,oauthConfig,createDownloadGithubSubjectResolver} from './oauth-issuer.mjs';
 import {createSftpReader,sftpConfig,packageSaveSettings,EXTENSION_BASELINE_FILES} from './sftp-read.mjs';
-import {SftpStageStorage,ExtensionCommentStorage,StagingMoveStorage,NATIVE_QA_FIXTURE} from './sftp-stage-storage.mjs';
+import {SftpStageStorage,ExtensionCommentStorage,ExactStagingThemeCssStorage,StagingMoveStorage,NATIVE_QA_FIXTURE} from './sftp-stage-storage.mjs';
 import {BINARY_QA_FIXTURE} from './sftp-stage-storage.mjs';
 import {createBinaryDownloadProbe,createStaticCardProbe,STATIC_PROBE_URI,PROBE_NAME,PROBE_URI,PROBE_URI_LEGACY,PROBE_ORIGIN,widgetMeta,LINK_PROBE_NAME,binaryResourceLink,createSyntheticLinkProbe,PRIVATE_PROBE_NAME,privateProbeContent,createPrivateSyntheticProbe} from './binary-download-probe.mjs';
 import {CANARY_APPROVAL,CANARY_SITE,CANARY_PLAN,approvedMoveCanary} from './sftp-write-canary.mjs';
@@ -45,6 +45,7 @@ function tool(name,title,description,inputSchema,write=false,destructive=false,e
 }
 const SCOPED_MOVE_TOOLS=['prepare_staging_move','apply_staging_move','restore_staging_move'];
 const EXTENSION_COMMENT_TOOLS=['prepare_staging_extension_comment','apply_staging_extension_comment','restore_staging_extension_comment'];
+const EXACT_THEME_CSS_TOOLS=['read_staging_theme_css_segment'];
 export const EXTENSION_BASELINE_TOOL='inspect_staging_extension_file';
 const SERVER_CACHE_TEST_SITE='test.concept-webactueel-8.com';
 const ROCKET_TEST7_TOOL='clear_test7_wp_rocket_home';
@@ -71,6 +72,7 @@ export const TOOLS=[
  tool(SCOPED_MOVE_TOOLS[0],'Prepare a staging file rename or move','Only existing UTF-8 TXT or CSS files in the managed staging test directory and pre-existing private subdirectories. Plan only; use explicit approval for the exact source and destination.',object({...movePaths,expected_sha256:str}),true),
  tool(SCOPED_MOVE_TOOLS[1],'Apply exact approved staging file move','Apply only the approved move plan on the exact configured staging site, without replacing an existing destination.',moveApproval,true,true),
  tool(SCOPED_MOVE_TOOLS[2],'Restore a moved staging file','Return the moved file to its exact original path after explicit approval, only if the expected file still matches and original path is empty.',moveApproval,true,true),
+ tool(EXACT_THEME_CSS_TOOLS[0],'Read exact segment of one privately configured staging stylesheet','Return exact UTF-8 bytes by offset and the original whole-file SHA-256. Pin later segments to that hash. No website write.',object({site,path:rel,offset:{type:'integer',minimum:0},expected_sha256:str},['site','path','offset'])),
  tool(EXTENSION_COMMENT_TOOLS[0],'Prepare fixed staging comment','Concept 4 only. Prepare the one approved marker on one inactive fixed extension file; privately saves the original. No website write yet.',object({site,path:rel,expected_sha256:str}),true),
  tool(EXTENSION_COMMENT_TOOLS[1],'Apply approved fixed staging comment','Apply one exact approved fixed comment plan on Concept 4 staging. Immediately use the matching restore operation; never retry on uncertain outcome.',approval,true,true),
  tool(EXTENSION_COMMENT_TOOLS[2],'Restore exact staging extension file','Restore a fixed comment test from its verified exact private original and recheck SHA-256, mode and ownership.',approval,true,true),
@@ -103,7 +105,7 @@ export function staticCardTool(toolDescriptor){
   _meta:{...toolDescriptor._meta,...cardMeta(STATIC_PROBE_URI)}};
 }
 
-export function handler({provider,storage,policies,sftp,sftpStage,extensionComments,stagingMoves,concept4CdnProvider,concept8ServerCacheProvider,layerStagingCdnProvider,cacheLayerEnabled=false,cdnTargets=new Map(),cdnProvider,wpCacheTargets=new Map(),binaryDownloadProbe,syntheticLinkProbe,privateSyntheticProbe,authenticatedSave,authenticatedSaveTool=SAVE_PROBE_NAME,zipCanaryEnabled=false,zipTextEnabled=false,zipStageEnabled=false}){
+export function handler({provider,storage,policies,sftp,sftpStage,extensionComments,exactThemeCss,exactThemeCssOwner,stagingMoves,concept4CdnProvider,concept8ServerCacheProvider,layerStagingCdnProvider,cacheLayerEnabled=false,cdnTargets=new Map(),cdnProvider,wpCacheTargets=new Map(),binaryDownloadProbe,syntheticLinkProbe,privateSyntheticProbe,authenticatedSave,authenticatedSaveTool=SAVE_PROBE_NAME,zipCanaryEnabled=false,zipTextEnabled=false,zipStageEnabled=false}){
  let concept4CdnAttempted=false,concept8ServerCacheAttempted=false;
  const layerInFlight=new Set();
  const elementorTarget=r=>{
@@ -179,6 +181,10 @@ export function handler({provider,storage,policies,sftp,sftpStage,extensionComme
    case SCOPED_MOVE_TOOLS[0]:need(stagingMoves,'STAGING_MOVE_NOT_ENABLED');return stagingMoves.prepareMove(actor.subject,args);
    case SCOPED_MOVE_TOOLS[1]:need(stagingMoves,'STAGING_MOVE_NOT_ENABLED');return stagingMoves.turnMove(actor.subject,args,false);
    case SCOPED_MOVE_TOOLS[2]:need(stagingMoves,'STAGING_MOVE_NOT_ENABLED');return stagingMoves.turnMove(actor.subject,args,true);
+   case EXACT_THEME_CSS_TOOLS[0]:{
+    need(exactThemeCss&&typeof exactThemeCssOwner==='string'&&actor.subject===exactThemeCssOwner,'EXACT_THEME_CSS_NOT_AUTHORIZED');
+    return exactThemeCss.readSegment(args);
+   }
    case EXTENSION_COMMENT_TOOLS[0]:need(extensionComments,'EXTENSION_COMMENT_NOT_ENABLED');return extensionComments.prepareComment(actor.subject,args);
    case EXTENSION_COMMENT_TOOLS[1]:need(extensionComments,'EXTENSION_COMMENT_NOT_ENABLED');return extensionComments.applyComment(actor.subject,args);
    case EXTENSION_COMMENT_TOOLS[2]:need(extensionComments,'EXTENSION_COMMENT_NOT_ENABLED');return extensionComments.restoreComment(actor.subject,args);
@@ -326,7 +332,7 @@ const MAX_BODY=256*1024;
 const HEADERS={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
 function send(res,status,value=null,extra={}){const b=value===null?null:JSON.stringify(value);res.writeHead(status,{...HEADERS,...extra,...(b===null?{}:{'Content-Type':'application/json; charset=utf-8','Content-Length':Buffer.byteLength(b)})});res.end(b??undefined);}
 async function body(req){let total=0;const chunks=[];const advertised=req.headers['content-length'];need(advertised===undefined||/^\d+$/.test(advertised)&&Number(advertised)<=MAX_BODY,'BODY_TOO_LARGE');for await(const c of req){total+=c.length;need(total<=MAX_BODY,'BODY_TOO_LARGE');chunks.push(c);}const raw=Buffer.concat(chunks);try{return {message:JSON.parse(raw),raw};}catch{throw new GateError('INVALID_JSON');}}
-export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oauthHandler,allowedOrigins=['https://chatgpt.com'],acceptedHosts=[],toolCatalog=TOOLS.filter(t=>t.name!==PROBE_NAME&&t.name!==LINK_PROBE_NAME&&t.name!==PRIVATE_PROBE_NAME&&t.name!==SAVE_PROBE_NAME&&t.name!==STAGING_SAVE_NAME&&t.name!==PACKAGE_SAVE_NAME&&t.name!==ZIP_STAGE_TOOL&&t.name!==ZIP_CANARY_TOOL&&t.name!==ZIP_TEXT_TOOL&&t.name!==EXTENSION_BASELINE_TOOL&&t.name!==STAGING_CDN_TOOL&&t.name!==STAGING_SERVER_CACHE_TOOL&&t.name!==ROCKET_TEST7_TOOL&&t.name!==LAYER_TOOL&&!EXTENSION_COMMENT_TOOLS.includes(t.name)&&!SCOPED_MOVE_TOOLS.includes(t.name)&&t.name!=='run_sftp_move_canary'),binaryDownloadProbe,syntheticLinkProbe,authenticatedSave,validateMessage,protectedMetadata=true,modernProtocol=false,diagnostic=()=>{}}){
+export function createServer({publicUrl,issuer,authenticate,invoke,ready=true,oauthHandler,allowedOrigins=['https://chatgpt.com'],acceptedHosts=[],toolCatalog=TOOLS.filter(t=>t.name!==PROBE_NAME&&t.name!==LINK_PROBE_NAME&&t.name!==PRIVATE_PROBE_NAME&&t.name!==SAVE_PROBE_NAME&&t.name!==STAGING_SAVE_NAME&&t.name!==PACKAGE_SAVE_NAME&&t.name!==ZIP_STAGE_TOOL&&t.name!==ZIP_CANARY_TOOL&&t.name!==ZIP_TEXT_TOOL&&t.name!==EXTENSION_BASELINE_TOOL&&t.name!==STAGING_CDN_TOOL&&t.name!==STAGING_SERVER_CACHE_TOOL&&t.name!==ROCKET_TEST7_TOOL&&t.name!==LAYER_TOOL&&!EXTENSION_COMMENT_TOOLS.includes(t.name)&&!EXACT_THEME_CSS_TOOLS.includes(t.name)&&!SCOPED_MOVE_TOOLS.includes(t.name)&&t.name!=='run_sftp_move_canary'),binaryDownloadProbe,syntheticLinkProbe,authenticatedSave,validateMessage,protectedMetadata=true,modernProtocol=false,diagnostic=()=>{}}){
  const resource=new URL('/mcp',publicUrl).href,metadata=new URL('/.well-known/oauth-protected-resource/mcp',publicUrl).href;
  const host=new URL(publicUrl).host;const hosts=new Set([host,...acceptedHosts]);const origins=new Set([...allowedOrigins,new URL(publicUrl).origin]);let active=0,traceWindow=0,traceCount=0;
  const server=http.createServer({maxHeaderSize:32768,requestTimeout:30000,headersTimeout:10000},async(req,res)=>{
@@ -522,6 +528,18 @@ export function configure(env=process.env){
  const extensionPolicy=extensionCommentEnabled?stagingPolicies([{...sftpStagePolicies.get(CANARY_SITE),prefixes:Object.keys(EXTENSION_BASELINE_FILES),allowCreate:false,allowCache:false}]):undefined;
  const extensionComments=extensionPolicy?new ExtensionCommentStorage({transport:sftp,provider:readProvider,policies:extensionPolicy,
   stateDir:env.HMP_SFTP_LIFECYCLE_STATE_DIR,enabled:true}):undefined;
+ const cssSite='test.vroomrijscholen.nl', cssTheme='vroom-wordpress-theme';
+ const cssBinding=bindings.get(cssSite), cssPolicy=sftpStagePolicies.get(cssSite);
+ const cssPath=typeof cssTheme==='string'&&/^[a-z0-9][a-z0-9-]{0,62}$/.test(cssTheme)
+  ?'wp-content/themes/'+cssTheme+'/style.css':undefined;
+ const cssEnabled=env.HMP_VROOM_STYLE_READ_DISABLED!=='true'&&stageEnabled&&hostingerOAuth&&Boolean(privateOwner)&&
+  publicUrl===PROBE_ORIGIN&&cssPath&&cssBinding&&cssBinding.publicDigest===undefined&&cssPolicy&&fixtureOnlySites.has(cssSite)&&
+  cssSite==='test.'+cssBinding.parent&&cssPolicy.root===cssBinding.root&&cssPolicy.parent===cssBinding.parent&&
+  cssBinding.root==='/home/'+cssBinding.account+'/domains/'+cssBinding.parent+'/public_html/test';
+ const exactThemeCss=cssEnabled?new ExactStagingThemeCssStorage({transport:sftp,provider:readProvider,
+  policies:stagingPolicies([{...cssPolicy,prefixes:[cssPath],allowCreate:false,allowCache:false}]),
+  stateDir:env.HMP_SFTP_LIFECYCLE_STATE_DIR,enabled:true,
+  pin:{site:cssSite,parent:cssBinding.parent,account:cssBinding.account,order:cssBinding.order,root:cssBinding.root,path:cssPath}}):undefined;
  const signedStage=env.HMP_AUTHENTICATED_CONCEPT4_CSS_SAVE==='true',signedSynthetic=env.HMP_AUTHENTICATED_SAVE_PROBE==='true';
  const authenticatedSaveTool=packageModeRequested?PACKAGE_SAVE_NAME:signedStage?STAGING_SAVE_NAME:SAVE_PROBE_NAME;
  const authenticatedSave=hostingerOAuth&&privateOwner&&publicUrl===PROBE_ORIGIN&&
@@ -536,7 +554,7 @@ export function configure(env=process.env){
  const syntheticLinkProbe=hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&env.HMP_SYNTHETIC_PNG_LINK_PROBE==='true'?createSyntheticLinkProbe({origin:publicUrl}):undefined;
  const binaryDownloadProbe=staticCardEnabled?createStaticCardProbe():binaryProbeEnabled?createBinaryDownloadProbe({origin:publicUrl,stagingRead:binaryStage?async()=>(await sftpStage.readBinaryFixture(binaryStage,BINARY_QA_FIXTURE)).data:undefined}):undefined;
  const storage=new ScopedStorage({provider,policies,stateDir:env.HMP_PRIVATE_STATE_DIR,enabled:env.HMP_ENABLE_LOCAL_WRITES==='true'&&env.HMP_DURABLE_STATE_CONFIRMED==='true',downloadHosts});
- return {publicUrl,issuer,...authentication,binaryDownloadProbe,syntheticLinkProbe,authenticatedSave,invoke:handler({provider:readProvider,storage,policies,sftp,sftpStage,extensionComments,stagingMoves,concept4CdnProvider,concept8ServerCacheProvider,layerStagingCdnProvider,cacheLayerEnabled,cdnTargets,wpCacheTargets,cdnProvider:provider,binaryDownloadProbe,syntheticLinkProbe,privateSyntheticProbe,authenticatedSave,authenticatedSaveTool,zipCanaryEnabled,zipTextEnabled,zipStageEnabled}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{toolCatalog:TOOLS.filter(t=>(canaryEnabled||t.name!=='run_sftp_write_canary')&&(moveCanaryEnabled||t.name!=='run_sftp_move_canary')&&(stageEnabled||!t.name.startsWith('prepare_sftp_stage_'))&&(cdnTargets.size>0||t.name!=='clear_site_cdn')&&(binaryProbeEnabled||staticCardEnabled||t.name!==PROBE_NAME)&&(syntheticLinkProbe||t.name!==LINK_PROBE_NAME)&&(privateSyntheticProbe||t.name!==PRIVATE_PROBE_NAME)&&((t.name!==SAVE_PROBE_NAME&&t.name!==STAGING_SAVE_NAME&&t.name!==PACKAGE_SAVE_NAME)||(authenticatedSave&&t.name===authenticatedSaveTool))&&(zipCanaryEnabled||t.name!==ZIP_CANARY_TOOL)&&(zipTextEnabled||t.name!==ZIP_TEXT_TOOL)&&(zipStageEnabled||t.name!==ZIP_STAGE_TOOL)&&(extensionBaselineEnabled||t.name!==EXTENSION_BASELINE_TOOL)&&(extensionCommentEnabled||!EXTENSION_COMMENT_TOOLS.includes(t.name))&&(concept4CdnEnabled||t.name!==STAGING_CDN_TOOL)&&(concept8ServerCacheEnabled||t.name!==STAGING_SERVER_CACHE_TOOL)&&(rocketTest7Enabled||t.name!==ROCKET_TEST7_TOOL)&&(cacheLayerEnabled||t.name!==LAYER_TOOL)&&(scopedMoveEnabled||!SCOPED_MOVE_TOOLS.includes(t.name))).map(t=>staticCardEnabled&&t.name===PROBE_NAME?staticCardTool(t):packageApprovedCss&&t.name===PACKAGE_SAVE_NAME?{...t,description:'Privately download one explicitly approved, integrity-pinned core CSS file from the configured staging site. No writes.',inputSchema:object({site,path:rel})}:t)})};
+ return {publicUrl,issuer,...authentication,binaryDownloadProbe,syntheticLinkProbe,authenticatedSave,invoke:handler({provider:readProvider,storage,policies,sftp,sftpStage,extensionComments,exactThemeCss,exactThemeCssOwner:privateOwner,stagingMoves,concept4CdnProvider,concept8ServerCacheProvider,layerStagingCdnProvider,cacheLayerEnabled,cdnTargets,wpCacheTargets,cdnProvider:provider,binaryDownloadProbe,syntheticLinkProbe,privateSyntheticProbe,authenticatedSave,authenticatedSaveTool,zipCanaryEnabled,zipTextEnabled,zipStageEnabled}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{toolCatalog:TOOLS.filter(t=>(canaryEnabled||t.name!=='run_sftp_write_canary')&&(moveCanaryEnabled||t.name!=='run_sftp_move_canary')&&(stageEnabled||!t.name.startsWith('prepare_sftp_stage_'))&&(cdnTargets.size>0||t.name!=='clear_site_cdn')&&(binaryProbeEnabled||staticCardEnabled||t.name!==PROBE_NAME)&&(syntheticLinkProbe||t.name!==LINK_PROBE_NAME)&&(privateSyntheticProbe||t.name!==PRIVATE_PROBE_NAME)&&((t.name!==SAVE_PROBE_NAME&&t.name!==STAGING_SAVE_NAME&&t.name!==PACKAGE_SAVE_NAME)||(authenticatedSave&&t.name===authenticatedSaveTool))&&(zipCanaryEnabled||t.name!==ZIP_CANARY_TOOL)&&(zipTextEnabled||t.name!==ZIP_TEXT_TOOL)&&(zipStageEnabled||t.name!==ZIP_STAGE_TOOL)&&(extensionBaselineEnabled||t.name!==EXTENSION_BASELINE_TOOL)&&(extensionCommentEnabled||!EXTENSION_COMMENT_TOOLS.includes(t.name))&&(exactThemeCss||!EXACT_THEME_CSS_TOOLS.includes(t.name))&&(concept4CdnEnabled||t.name!==STAGING_CDN_TOOL)&&(concept8ServerCacheEnabled||t.name!==STAGING_SERVER_CACHE_TOOL)&&(rocketTest7Enabled||t.name!==ROCKET_TEST7_TOOL)&&(cacheLayerEnabled||t.name!==LAYER_TOOL)&&(scopedMoveEnabled||!SCOPED_MOVE_TOOLS.includes(t.name))).map(t=>staticCardEnabled&&t.name===PROBE_NAME?staticCardTool(t):packageApprovedCss&&t.name===PACKAGE_SAVE_NAME?{...t,description:'Privately download one explicitly approved, integrity-pinned core CSS file from the configured staging site. No writes.',inputSchema:object({site,path:rel})}:t)})};
 }
 export function startServer(env=process.env){
  let options;try{options=configure(env);}catch{ // A partially configured service exposes no tools or provider access.
