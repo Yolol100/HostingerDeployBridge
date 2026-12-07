@@ -450,6 +450,32 @@ export function configure(env=process.env){
   authentication={authenticate:createVerifier({issuer,audience:c.resource,allowedSubjects:[...c.allowedGithubIds],jwksUrl,fetchJwks:async()=>({keys:[c.publicJwk]})})};
  }
  else{const jwksUrl=env.HMP_OAUTH_JWKS_URL;need(typeof issuer==='string'&&typeof jwksUrl==='string','OAUTH_CONFIGURATION_REQUIRED');authentication={authenticate:createVerifier({issuer,audience:new URL('/mcp',publicUrl).href,allowedSubjects:envJSON(env,'HMP_ALLOWED_SUBJECTS',[]),jwksUrl})};}
+ // The QA entry point is read-only: no lifecycle, cache, files, or bulk tools.
+ if(env.HMP_QA_CSS_READ==='true'||env.HMP_QA_EXPECTED_ORIGIN!==undefined){
+  const qaOrigin=env.HMP_QA_EXPECTED_ORIGIN;
+  need(env.HMP_QA_CSS_READ==='true'&&publicUrl===qaOrigin&&publicUrl!==PROBE_ORIGIN&&hostingerOAuth&&ownerCount===1,'QA_CSS_ORIGIN_OR_OWNER_MISMATCH');
+  const qaSite=domain(env.HMP_EXACT_STAGING_STYLE_TEST_SITE),qaTheme=env.HMP_EXACT_STAGING_STYLE_TEST_THEME;
+  const qaBindings=sftpConfig(env),qaBinding=qaBindings.get(qaSite);
+  const qaOrders=envJSON(env,'HMP_ALLOWED_ORDERS',[]);
+  need(Array.isArray(qaOrders)&&qaOrders.length===1&&qaBindings.size===1&&qaBinding&&qaOrders[0]===qaBinding.order&&
+   qaSite==='test.'+qaBinding.parent&&qaBinding.publicDigest===undefined&&
+   qaBinding.root==='/home/'+qaBinding.account+'/domains/'+qaBinding.parent+'/public_html/test'&&
+   typeof qaTheme==='string'&&/^[a-z0-9][a-z0-9-]{0,62}$/.test(qaTheme),'QA_CSS_INVALID_EXACT_BINDING');
+  need(typeof env.HMP_QA_CSS_STATE_DIR==='string'&&env.HMP_QA_CSS_STATE_DIR.startsWith('/'),'QA_CSS_PRIVATE_STATE_REQUIRED');
+  const qaPath='wp-content/themes/'+qaTheme+'/style.css';
+  const qaProvider=new HostingerProvider({token:env.HMP_HOSTINGER_API_TOKEN,orders:qaOrders});
+  const qaTransport=createSftpReader({bindings:qaBindings,provider:qaProvider});
+  const qaCss=new ExactStagingThemeCssStorage({transport:qaTransport,provider:qaProvider,
+   policies:stagingPolicies([{site:qaSite,parent:qaBinding.parent,root:qaBinding.root,prefixes:[qaPath],allowCreate:false,allowCache:false}]),
+   enabled:true,stateDir:env.HMP_QA_CSS_STATE_DIR,pin:{site:qaSite,parent:qaBinding.parent,account:qaBinding.account,order:qaBinding.order,root:qaBinding.root,path:qaPath}});
+  const readTool=EXACT_THEME_CSS_TOOLS[0];
+  return {publicUrl,issuer,...authentication,ready:true,oauthEnabled:true,
+   toolCatalog:TOOLS.filter(t=>t.name===readTool),invoke:(name,args,actor)=>{
+    need(name===readTool&&actor?.subject===privateOwner,'QA_CSS_TOOL_OR_OWNER_DENIED');
+    need(actor.scopes?.has('hosting:read'),'INSUFFICIENT_SCOPE');
+    return qaCss.readSegment(args);
+   }};
+ }
  const providerOptions={token:env.HMP_HOSTINGER_API_TOKEN,orders:envJSON(env,'HMP_ALLOWED_ORDERS',[]),rateLimit:{until:0}};
  const provider=new HostingerProvider(providerOptions);
  const cdnRows=envJSON(env,'HMP_CDN_PURGE_SITES',[]);
