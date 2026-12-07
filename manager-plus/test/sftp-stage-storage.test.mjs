@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {BINARY_QA_FIXTURE,BINARY_QA_SHA256,SftpStageStorage} from '../src/sftp-stage-storage.mjs';
+import {BINARY_QA_FIXTURE,BINARY_QA_SHA256,SftpStageStorage,VROOM_COPY_PATH,VROOM_COPY_SITE} from '../src/sftp-stage-storage.mjs';
 import {stagingPolicies} from '../src/core.mjs';
 import {sha} from '../src/security.mjs';
 
@@ -12,7 +12,7 @@ const root=parentRoot+'/test',dir=root+'/hmp-file-lifecycle',rel='hmp-file-lifec
 const first=Buffer.from('.tps {color: green}\r\n'),second=Buffer.from('.tps {color: yellow}\n');
 const who='qa-owner-remote';
 const binary=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGNgsKm48+EXAAiBA3tZR6ijAAAAAElFTkSuQmCC','base64');
-async function fixture(t,{missingExtension=false,mode=0o700,initialDirectory=true,fixtureOnly=false,binaryFixture=false,domain=site,main=parent}={}){
+async function fixture(t,{missingExtension=false,mode=0o700,initialDirectory=true,fixtureOnly=false,binaryFixture=false,vroomCopyEnabled=false,domain=site,main=parent}={}){
  const stateDir=await fs.mkdtemp(path.join(os.tmpdir(),'sftp-stage-state-'));
  t.after(()=>fs.rm(stateDir,{recursive:true,force:true}));
  const files=new Map(),trace=[];
@@ -36,7 +36,7 @@ async function fixture(t,{missingExtension=false,mode=0o700,initialDirectory=tru
  };
  const provider={resolve:async name=>({domain:name,parent:main,order:44,account:'u123',root,parentRoot,relativeRoot:'test'})};
  const policies=stagingPolicies([{site:domain,parent:main,root,prefixes:['hmp-file-lifecycle'],allowCreate:true,allowCache:false}]);
- const storage=new SftpStageStorage({provider,policies,stateDir,enabled:true,fixtureOnlySites:new Set(fixtureOnly?[domain]:[]),binaryFixtureSites:new Set(binaryFixture?[domain]:[]),transport:{withStagingSession:async(name,fn)=>{assert.equal(name,domain);return fn(ss,root);}},downloadHosts:['mock.example.test'],download:async()=>first});
+ const storage=new SftpStageStorage({provider,policies,stateDir,enabled:true,vroomCopyEnabled,fixtureOnlySites:new Set(fixtureOnly?[domain]:[]),binaryFixtureSites:new Set(binaryFixture?[domain]:[]),transport:{withStagingSession:async(name,fn)=>{assert.equal(name,domain);return fn(ss,root);}},downloadHosts:['mock.example.test'],download:async()=>first});
  const args=plan=>({plan_id:plan.plan_id,approval_sha256:plan.approval_sha256,site:domain,path:rel});
  return {files,trace,storage,args,stateDir,setDirectory:value=>{hasDirectory=value;}};
 }
@@ -321,4 +321,31 @@ test('reserve applies only to the tiny fixed fixture and keeps room for cleanup 
  assert.equal((await fs.readdir(f.stateDir)).filter(n=>n.startsWith('deadbeef')).length,63);
  await fill(63,70);
  await assert.rejects(u.prepare(who,site,rel,'create',first),{code:'PRIVATE_PLAN_STORAGE_LIMIT'});
+});
+
+
+test('Vroom large copy is isolated, opt-in, bounded and exactly reversible',async t=>{
+ const opts={fixtureOnly:true,domain:VROOM_COPY_SITE,main:'vroomrijscholen.nl'};
+ const {storage:off}=await fixture(t,opts);
+ const f=await fixture(t,{...opts,vroomCopyEnabled:true});
+ const u=f.storage,p=VROOM_COPY_PATH,large=Buffer.alloc(89434,32),changed=Buffer.concat([large,Buffer.from('/* proof */')]);
+ const args=q=>({site:VROOM_COPY_SITE,path:p,plan_id:q.plan_id,approval_sha256:q.approval_sha256});
+ assert.equal(off.target(VROOM_COPY_SITE,p),false);
+ assert.equal(u.target('vroomrijscholen.nl',p),false);
+ assert.equal(u.target(VROOM_COPY_SITE,'wp-content/themes/vroom-wordpress-theme/style.css'),false);
+ assert.equal(u.byteLimit(VROOM_COPY_SITE,rel),64*1024);
+ await assert.rejects(u.prepare(who,VROOM_COPY_SITE,p,'create',Buffer.alloc(98305)),{code:'SFTP_LIFECYCLE_PATH_OR_SIZE'});
+ const a=await u.prepare(who,VROOM_COPY_SITE,p,'create',large,null,{requireExistingDirectory:true});
+ assert.equal(f.files.size,0);
+ await u.apply(who,args(a));
+ assert.equal((await u.readText(VROOM_COPY_SITE,p)).sha256,sha(large));
+ const b=await u.prepare(who,VROOM_COPY_SITE,p,'replace',changed,sha(large));
+ await u.apply(who,args(b));
+ assert.equal((await u.readText(VROOM_COPY_SITE,p)).sha256,sha(changed));
+ await u.rollback(who,args(b));
+ assert.equal((await u.readText(VROOM_COPY_SITE,p)).sha256,sha(large));
+ const c=await u.prepareDelete(who,{site:VROOM_COPY_SITE,path:p,expected_sha256:sha(large)});
+ await u.apply(who,args(c));
+ assert.equal(f.files.size,0);
+ assert.deepEqual(f.trace.filter(x=>x==='mkdir'),[]);
 });

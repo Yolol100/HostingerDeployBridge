@@ -6,6 +6,9 @@ import {EXTENSION_BASELINE_FILES} from './sftp-read.mjs';
 import {GateError,domain,need,obj,sha} from './security.mjs';
 
 const MAX=64*1024;
+export const VROOM_COPY_SITE='test.vroomrijscholen.nl';
+export const VROOM_COPY_PATH='hmp-file-lifecycle/vroom-style-copy.css';
+const VROOM_COPY_LIMIT=96*1024;
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 export const NATIVE_QA_FIXTURE='hmp-file-lifecycle/probe.css';
 export const BINARY_QA_FIXTURE='hmp-file-lifecycle/probe.png';
@@ -57,11 +60,14 @@ class SftpJournalStorage extends ScopedStorage {
  archiveOperations(){return ['create','replace','delete','move'];}
 }
 export class SftpStageStorage extends SftpJournalStorage{
- constructor({transport,fixtureOnlySites=new Set(),binaryFixtureSites=new Set(),...options}){
+ constructor({transport,fixtureOnlySites=new Set(),binaryFixtureSites=new Set(),vroomCopyEnabled=false,...options}){
   super(options);this.transport=transport;this.fixtureOnlySites=fixtureOnlySites;
   this.binaryFixtureSites=new Set(binaryFixtureSites);
+  this.vroomCopyEnabled=vroomCopyEnabled===true;
  }
- target(site,rel){return this.enabled&&this.policies.has(site)&&validFile(rel)&&(!this.fixtureOnlySites.has(site)||rel===NATIVE_QA_FIXTURE);}
+ isVroomCopy(site,rel){return this.vroomCopyEnabled&&site===VROOM_COPY_SITE&&rel===VROOM_COPY_PATH&&this.fixtureOnlySites.has(site);}
+ byteLimit(site,rel){return this.isVroomCopy(site,rel)?VROOM_COPY_LIMIT:MAX;}
+ target(site,rel){return this.enabled&&this.policies.has(site)&&validFile(rel)&&(!this.fixtureOnlySites.has(site)||rel===NATIVE_QA_FIXTURE||this.isVroomCopy(site,rel));}
  // Internal read-only canary; intentionally not reachable through MCP, a URL,
  // text read actions or write plans. The fixture digest is not caller-supplied.
  async readBinaryFixture(site,rel){
@@ -92,8 +98,16 @@ export class SftpStageStorage extends SftpJournalStorage{
   need(this.target(sc.site.domain,rel),'SFTP_LIFECYCLE_PATH_NOT_ALLOWED');
   return {full:sc.site.root+'/'+rel};
  }
+ async readText(site,rel){
+  if(!this.isVroomCopy(site,rel))return super.readText(site,rel);
+  const sc=await this.scope(site,rel),snap=await this.snapshot(sc,rel);
+  need(snap.data!==null,'FILE_MISSING_OR_TOO_LARGE');
+  const content=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(snap.data);
+  need(Buffer.from(content).equals(snap.data),'NOT_EXACT_UTF8');
+  return {site,path:rel,sha256:snap.meta.sha256,size_bytes:snap.meta.size,content,exact_bytes_verified:true};
+ }
  async prepare(subject,site,rel,operation,data,expected=null,options){
-  need(this.target(site,rel)&&Buffer.isBuffer(data)&&data.length<=MAX,'SFTP_LIFECYCLE_PATH_OR_SIZE');
+  need(this.target(site,rel)&&Buffer.isBuffer(data)&&data.length<=this.byteLimit(site,rel),'SFTP_LIFECYCLE_PATH_OR_SIZE');
   return super.prepare(subject,site,rel,operation,data,expected,options);
  }
  async prepareDelete(subject,args){
@@ -108,11 +122,11 @@ export class SftpStageStorage extends SftpJournalStorage{
    const allowMissing=this.fixtureOnlySites.has(sc.site.domain)&&rel===NATIVE_QA_FIXTURE;
    const parent=await checkedDirectory(s,root,allowMissing);
    if(parent.absent)return {data:null,meta:null,parent};
-   return fileSnapshot(s,full,parent);
+   return fileSnapshot(s,full,parent,null,[0o600],this.byteLimit(sc.site.domain,rel));
   });
  }
  async put(sc,rel,data,expected,wanted,{requireExistingDirectory=false}={}){
-  const {full}=await this.locate(sc,rel);need(data.length<=MAX,'SFTP_FILE_TOO_LARGE');
+  const {full}=await this.locate(sc,rel);need(data.length<=this.byteLimit(sc.site.domain,rel),'SFTP_FILE_TOO_LARGE');
   return this.transport.withStagingSession(sc.site.domain,async(s,root)=>{
    need(root===sc.site.root,'TARGET_CHANGED_AFTER_PLAN');
    const canCreate=!requireExistingDirectory&&expected===null&&this.fixtureOnlySites.has(sc.site.domain)&&rel===NATIVE_QA_FIXTURE;
@@ -123,7 +137,7 @@ export class SftpStageStorage extends SftpJournalStorage{
     parent=await checkedDirectory(s,root);
     need(parent.uid===wanted.uid&&parent.gid===wanted.gid,'SFTP_STAGE_OWNER_UNVERIFIED');
    }
-   need(same((await fileSnapshot(s,full,parent)).meta,expected),'BASELINE_CHANGED_AFTER_PLAN');
+   need(same((await fileSnapshot(s,full,parent,null,[0o600],this.byteLimit(sc.site.domain,rel))).meta,expected),'BASELINE_CHANGED_AFTER_PLAN');
    const tmp=parent.dir+'/.hmp-'+randomUUID();
    const h=await rpc(s,'open',tmp,'wx',{mode:0o600});
    try{
@@ -132,19 +146,19 @@ export class SftpStageStorage extends SftpJournalStorage{
      await rpc(s,'ext_openssh_fsync',h);
     }
     finally{await rpc(s,'close',h);}
-    const x=await fileSnapshot(s,tmp,parent);
+    const x=await fileSnapshot(s,tmp,parent,null,[0o600],this.byteLimit(sc.site.domain,rel));
     need(usableReceipt(x.meta,data,wanted),'SFTP_TEMP_READBACK_FAILED');
-    need(same((await fileSnapshot(s,full,parent)).meta,expected),'BASELINE_CHANGED_AFTER_PLAN');
+    need(same((await fileSnapshot(s,full,parent,null,[0o600],this.byteLimit(sc.site.domain,rel))).meta,expected),'BASELINE_CHANGED_AFTER_PLAN');
     // For a missing file, hardlink atomically fails if anybody raced to create it.
     // Existing replacements require an atomic POSIX rename; there is no fallback.
     if(expected===null)await rpc(s,'ext_openssh_hardlink',tmp,full);
     else await rpc(s,'ext_openssh_rename',tmp,full);
-    const after=await fileSnapshot(s,full,parent);
+    const after=await fileSnapshot(s,full,parent,null,[0o600],this.byteLimit(sc.site.domain,rel));
     need(usableReceipt(after.meta,data,wanted),'SFTP_REPLACEMENT_VERIFY_FAILED');
     return after.meta;
    }finally{
     const a=await lstat(s,tmp);
-    if(a!==null){need(safeFile(a,parent.uid)&&await rpc(s,'realpath',tmp)===tmp,'SFTP_TEMP_CLEANUP_CONFLICT');await rpc(s,'unlink',tmp);}
+    if(a!==null){need(safeFile(a,parent.uid,[0o600],this.byteLimit(sc.site.domain,rel))&&await rpc(s,'realpath',tmp)===tmp,'SFTP_TEMP_CLEANUP_CONFLICT');await rpc(s,'unlink',tmp);}
    }
   });
  }
@@ -153,7 +167,7 @@ export class SftpStageStorage extends SftpJournalStorage{
   return this.transport.withStagingSession(sc.site.domain,async(s,root)=>{
    need(root===sc.site.root,'TARGET_CHANGED_AFTER_PLAN');
    const parent=await checkedDirectory(s,root);
-   need(same((await fileSnapshot(s,full,parent)).meta,expected),'BASELINE_CHANGED_AFTER_PLAN');
+   need(same((await fileSnapshot(s,full,parent,null,[0o600],this.byteLimit(sc.site.domain,rel))).meta,expected),'BASELINE_CHANGED_AFTER_PLAN');
    await rpc(s,'unlink',full);
    need(await lstat(s,full)===null,'SFTP_DELETION_NOT_VERIFIED');
   });
@@ -281,6 +295,13 @@ export class ExactStagingThemeCssStorage extends ExtensionCommentStorage {
   let t;try{t=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(data);}catch{}
   need(typeof t==='string'&&Buffer.from(t).equals(data)&&!t.includes('\0'),'NOT_EXACT_UTF8');
   return t;
+ }
+ async readVerifiedSource(site,path,expected){
+  need(typeof expected==='string'&&HASH.test(expected),'BASELINE_DIGEST_REQUIRED');
+  const sc=await this.scope(site,path),snap=await this.snapshot(sc,path);
+  this.exactUtf8(snap.data);
+  need(snap.meta.sha256===expected,'BASELINE_DIGEST_MISMATCH');
+  return snap.data;
  }
  async readSegment(args){
   obj(args,['site','path','offset'],['expected_sha256']);
