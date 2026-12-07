@@ -131,10 +131,12 @@ export function handler({provider,storage,policies,sftp,sftpStage,extensionComme
    case THEME_TOOL:{
     obj(args,['site']);need(themeArchiveScope&&typeof themeArchiveOwner==='string'&&actor.subject===themeArchiveOwner&&args.site===themeArchiveScope.site&&sftp,'THEME_ARCHIVE_NOT_AUTHORIZED');
     const allowedVault=themeVault&&authenticatedSave?.issueArchive;
-    const result=await sftp.verifyStagingThemeArchive(args.site,allowedVault?themeVault.save:undefined);
-    if(!allowedVault)return result;
+    if(!allowedVault)return sftp.verifyStagingThemeArchive(args.site);
+    const result=await themeVault.runJob((save,signal)=>sftp.verifyStagingThemeArchive(args.site,save,signal));
     const {receipt,...details}=result;
-    const download=await authenticatedSave.issueArchive(actor,receipt);
+    let download;
+    try{download=await authenticatedSave.issueArchive(actor,receipt);}
+    catch(e){await themeVault.discard(receipt,actor.subject).catch(()=>{});throw e;}
     return {...details,download_available:true,download};
    }
    case 'list_websites':{

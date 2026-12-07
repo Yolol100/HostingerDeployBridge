@@ -165,6 +165,7 @@ export function createAuthenticatedDownloadProbe({owner,origin,githubClientId,re
   }
   if(action==='download'&&item.phase==='ready'&&getGrant()){
    if(item.archive){
+    const discard=()=>Promise.resolve().then(()=>verifiedArchive.discard?.(item.archive,owner)).catch(()=>{});
     // Consume this browser grant before any async I/O. An interrupted stream
     // can restart once, with a new owner login and the same original expiry.
     item.phase='downloading';delete item.grant;
@@ -174,14 +175,14 @@ export function createAuthenticatedDownloadProbe({owner,origin,githubClientId,re
      const opened=await verifiedArchive.open(item.archive,owner);
      stream=opened?.stream;
      need(item.exp>now()&&opened?.subject===owner&&opened.size_bytes===item.size&&opened.sha256===item.sha256&&stream?.pipe,'ARCHIVE_RECEIPT_CHANGED');
-    }catch{remove(id,item);stream?.destroy();send(res,409,'De privé-ZIP is verlopen of gewijzigd.',extra);return true;}
+    }catch{remove(id,item);stream?.destroy();await discard();send(res,409,'De privé-ZIP is verlopen of gewijzigd.',extra);return true;}
     res.writeHead(200,{...headers,...extra,'Content-Type':'application/zip','Content-Length':item.size,
      'Content-Disposition':'attachment; filename="'+item.filename+'"'});
-    try{await pipeline(stream,res);remove(id,item);}
+    try{await pipeline(stream,res);remove(id,item);await discard();}
     catch{
      if(!item.retryUsed&&item.archiveExp>now()&&intents.get(id)===item){
       item.retryUsed=true;item.phase='issued';item.exp=item.archiveExp;
-     }else remove(id,item);
+     }else{remove(id,item);await discard();}
      res.destroy();
     }
     return true;

@@ -208,11 +208,14 @@ export function createSftpReader({bindings,provider,clientFactory=()=>new ssh2.C
  };
  return {
   configured:site=>bindings.has(site),
-  async verifyStagingThemeArchive(site,saveVerified){
+  async verifyStagingThemeArchive(site,saveVerified,vaultSignal){
    const c=bindings.get(site),scope=themeArchiveScope;
    need(scope?.site===site&&validThemeSlug(scope.slug)&&c?.site===site&&c.parent===scope.parent&&site==='test.'+c.parent&&
     c.publicDigest===undefined&&c.root==='/home/'+c.account+'/domains/'+c.parent+'/public_html/test','THEME_ARCHIVE_NOT_AUTHORIZED');
-   const snapshot=(remote)=>verifyThemeSnapshot(remote,c.root,{signal:AbortSignal.timeout(80000),saveVerified,site,slug:scope.slug});
+   const snapshot=(remote)=>{
+    const limit=AbortSignal.timeout(80000);
+    return verifyThemeSnapshot(remote,c.root,{signal:vaultSignal?AbortSignal.any([limit,vaultSignal]):limit,saveVerified,site,slug:scope.slug});
+   };
    if(scope.transport==='local'){
     await verifySite(site,c,'wordpress');
     need(!localThemeBusy,'THEME_LOCAL_BUSY');localThemeBusy=true;

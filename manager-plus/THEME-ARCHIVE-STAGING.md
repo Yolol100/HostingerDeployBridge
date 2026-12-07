@@ -39,3 +39,21 @@ is unusable. Return to the same entry link to reauthorize with GitHub and
 restart from byte zero once, without rebuilding the archive or extending
 its original expiry. This is not a partial HTTP Range resume. A successful
 send consumes the intent; no replay is permitted.
+
+## Separate preview and retained ZIP policy
+
+On an isolated provider preview process only, an explicitly configured exact
+`HMP_PREVIEW_PUBLIC_URL` starts a health-only entry point. It must not be set
+on the live process. The preview never handles MCP, OAuth or file downloads
+and cannot serve production configuration or archived customer files. Do not
+trust arbitrary Host or Origin headers, or copy production OAuth credentials
+to a preview.
+
+Private archives use a service-owned lock file kept at a stable inode.
+Linux `/usr/bin/flock` and exclusion on the actual private volume must be
+verified before activating downloads. A successful or final failed stream
+attempts to delete its exact retained ZIP. An active process sweeps expired
+entries periodically; all reads check expiry regardless of sweep timing.
+Physical deletion while the process is stopped is not guaranteed. If that
+is required, validate a supported independent janitor on the actual host
+before enabling durable private downloads.
