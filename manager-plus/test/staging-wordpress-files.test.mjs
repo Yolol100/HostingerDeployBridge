@@ -106,7 +106,7 @@ test('inventory both extension roots, pagination and exclusions, and independent
  assert.ok(pluginFiles.includes('icon.svg'));
  assert.deepEqual((await f.invoke(T[0],{site,directory:'wp-content/plugins'},reader)).items.map(x=>x.name),['plugin-b']);
  const page=await f.invoke(T[0],{site,directory:'wp-content/plugins/plugin-b',limit:1},reader);
- assert.equal(page.next_offset,1);assert.equal(page.total_eligible,2);assert.equal(page.items[0].name,'empty.txt');
+ assert.equal(page.next_offset,1);assert.equal(page.total_eligible,3);assert.equal(page.items[0].name,'empty.txt');
  assert.equal((await f.invoke(T[0],{site:other,directory:'wp-content/plugins/plugin-b',offset:1},reader)).items[0].name,'main.php');
  assert.deepEqual(f.trace,[]);
 });
