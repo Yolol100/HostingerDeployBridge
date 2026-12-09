@@ -101,7 +101,7 @@ test('inventory both extension roots, pagination and exclusions, and independent
  const f=await fixture(t);
  assert.deepEqual((await f.invoke(T[0],{site,directory:'wp-content/themes'},reader)).items.map(x=>x.name),['theme-a']);
  const themeFiles=(await f.invoke(T[0],{site,directory:'wp-content/themes/theme-a'},reader)).items.map(x=>x.name);
- assert.deepEqual(themeFiles,['tokens.scss']);
+ assert.deepEqual(themeFiles,['style.css','tokens.scss']);
  const pluginFiles=(await f.invoke(T[0],{site,directory:'wp-content/plugins/plugin-b'},reader)).items.map(x=>x.name);
  assert.ok(pluginFiles.includes('icon.svg'));
  assert.deepEqual((await f.invoke(T[0],{site,directory:'wp-content/plugins'},reader)).items.map(x=>x.name),['plugin-b']);
