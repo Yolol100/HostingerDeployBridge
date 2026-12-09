@@ -36,6 +36,8 @@ async function fixture(t){
  for(const r of [root,otherRoot]){
   for(const [suffix,mode] of [['',0o755],['/hmp-file-lifecycle',0o700],['/wp-content',0o755],['/wp-content/themes',0o755],['/wp-content/themes/theme-a',0o755],['/wp-content/plugins',0o755],['/wp-content/plugins/plugin-b',0o755],['/wp-content/plugins/vendor',0o755]])dirs.set(r+suffix,mode);
   files.set(r+'/'+rel,record(original));files.set(r+'/'+plugin,record(pluginOriginal));
+  files.set(r+'/wp-content/themes/theme-a/tokens.scss',record('$gap: 12px;\n.card { gap: $gap; }\n'));
+  files.set(r+'/wp-content/plugins/plugin-b/icon.svg',record('<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>'));
   files.set(r+'/wp-content/plugins/plugin-b/config.php',record('protected'));
   files.set(r+'/wp-content/plugins/plugin-b/photo.png',record('binary'));
   files.set(r+'/wp-content/plugins/plugin-b/.hidden.php',record('hidden'));
@@ -98,6 +100,10 @@ test('enrollment default off, approved mapping only, no production or duplicate 
 test('inventory both extension roots, pagination and exclusions, and independent site scope',async t=>{
  const f=await fixture(t);
  assert.deepEqual((await f.invoke(T[0],{site,directory:'wp-content/themes'},reader)).items.map(x=>x.name),['theme-a']);
+ const themeFiles=(await f.invoke(T[0],{site,directory:'wp-content/themes/theme-a'},reader)).items.map(x=>x.name);
+ assert.deepEqual(themeFiles,['tokens.scss']);
+ const pluginFiles=(await f.invoke(T[0],{site,directory:'wp-content/plugins/plugin-b'},reader)).items.map(x=>x.name);
+ assert.ok(pluginFiles.includes('icon.svg'));
  assert.deepEqual((await f.invoke(T[0],{site,directory:'wp-content/plugins'},reader)).items.map(x=>x.name),['plugin-b']);
  const page=await f.invoke(T[0],{site,directory:'wp-content/plugins/plugin-b',limit:1},reader);
  assert.equal(page.next_offset,1);assert.equal(page.total_eligible,2);assert.equal(page.items[0].name,'empty.txt');
@@ -114,6 +120,10 @@ test('generic segmented UTF-8 read, full digest pin, unicode boundary and empty 
  await assert.rejects(f.invoke(T[1],{site,path:rel,offset:8191},reader),{code:'INVALID_WP_FILE_SEGMENT'});
  await assert.rejects(f.invoke(T[1],{site,path:rel,offset:0,expected_sha256:'0'.repeat(64)},reader),{code:'BASELINE_DIGEST_MISMATCH'});
  assert.deepEqual(await completeRead(f,site,'wp-content/plugins/plugin-b/empty.txt',sha(Buffer.alloc(0))),Buffer.alloc(0));
+ const svg=Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>');
+ assert.deepEqual(await completeRead(f,site,'wp-content/plugins/plugin-b/icon.svg',sha(svg)),svg);
+ const scss=Buffer.from('$gap: 12px;\n.card { gap: $gap; }\n');
+ assert.deepEqual(await completeRead(f,site,'wp-content/themes/theme-a/tokens.scss',sha(scss)),scss);
 });
 test('large CSS patch and independent PHP replacement: both durable backups, serialized apply, exact readback and rollback',async t=>{
  const f=await fixture(t),p=await f.invoke(T[3],patch,actor),q=await f.invoke(T[2],replacement,actor);

@@ -14,7 +14,7 @@ Use list_staging_wp_files on wp-content/themes or wp-content/plugins and
 then descend into the returned directories. Metadata is not write proof.
 read_staging_wp_file_segment returns exact UTF-8 bytes (8 KiB segments,
 up to 1 MiB per existing file); pin subsequent calls to the source digest.
-Existing source types: PHP, CSS, JS, MJS, HTML, HTM, JSON, TXT and MD.
+Existing UTF-8 source types: PHP, CSS, JS, MJS, CJS, TS, TSX, JSX, HTML, HTM, JSON, Webmanifest, XML, SVG, SCSS, Sass, LESS, PO, POT, Twig, TPL, Mustache, HBS, MDX, TXT, MD and source maps.
 Protected paths (including configuration, vendor, node_modules and hidden
 files), symlink/alias targets, unsafe permissions, binary files, new files,
 delete, rename, WordPress core and activation are excluded.

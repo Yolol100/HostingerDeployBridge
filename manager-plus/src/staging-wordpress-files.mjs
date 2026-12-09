@@ -1,6 +1,6 @@
 import {ExtensionCommentStorage} from './sftp-stage-storage.mjs';
 import {ScopedStorage,stagingPolicies} from './core.mjs';
-import {domain,relative,filePath,obj,need,sha} from './security.mjs';
+import {domain,relative,obj,need,sha} from './security.mjs';
 
 export const WP_FILE_TOOLS=Object.freeze([
  'list_staging_wp_files','read_staging_wp_file_segment','prepare_staging_wp_file',
@@ -8,14 +8,14 @@ export const WP_FILE_TOOLS=Object.freeze([
 ]);
 const ROOTS=['wp-content/themes','wp-content/plugins'];
 const HASH=/^[a-f0-9]{64}$/;
-const TEXT=/\.(php|css|js|mjs|html|htm|json|txt|md)$/i;
+const TEXT=/\.(php|css|js|mjs|cjs|ts|tsx|jsx|html|htm|json|webmanifest|xml|svg|scss|sass|less|po|pot|twig|tpl|mustache|hbs|mdx|txt|md|map)$/i;
 const MAX=1024*1024, FULL=96*1024, SEGMENT=8192, PATCH=64*1024;
 const inside=(base,p)=>p===base||p.startsWith(base+'/');
 const exactHash=v=>typeof v==='string'&&HASH.test(v);
 function wpPath(p,dir=false){
  relative(p);
  need(ROOTS.some(r=>inside(r,p)),'WP_EXTENSION_PATH_ONLY');
- if(!dir){filePath(p);need(TEXT.test(p)&&ROOTS.some(r=>p.startsWith(r+'/')),'WP_TEXT_FILE_ONLY');}
+ if(!dir)need(TEXT.test(p)&&ROOTS.some(r=>p.startsWith(r+'/')),'WP_TEXT_FILE_ONLY');
  return p;
 }
 function exactText(data){
@@ -67,7 +67,8 @@ class WordPressFiles extends ExtensionCommentStorage{
  async scope(site,rel=null){
   need(this.enabled&&this.pins.has(site),'WP_FILE_SITE_NOT_AUTHORIZED');
   if(rel!==null)wpPath(rel);
-  const sc=await ScopedStorage.prototype.scope.call(this,site,rel);
+  const sc=await ScopedStorage.prototype.scope.call(this,site,null);
+  if(rel!==null){wpPath(rel);need(sc.policy.prefixes.some(p=>inside(p,rel)),'FILE_OUTSIDE_APPROVED_PREFIX');}
   need(this.matches(sc.site),'WP_FILE_SITE_MAPPING_CHANGED');
   return sc;
  }
