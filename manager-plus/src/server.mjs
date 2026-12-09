@@ -1,5 +1,6 @@
 import {createAuthenticatedDownloadProbe,SAVE_PROBE_NAME,STAGING_SAVE_NAME,PACKAGE_SAVE_NAME,SAVE_PREFIX,SAVE_STATE_PREFIX} from './authenticated-download-probe.mjs';
 import http from 'node:http';
+import {createApprovedThemeCssWriter,EXACT_CSS_WRITE_ACTIONS} from './exact-theme-css-write.mjs';
 import {cacheSequence} from './cache-plan.mjs';
 import {pathToFileURL} from 'node:url';
 import {need,GateError,obj,domain,relative,filePath,createVerifier,safeUrl,sha} from './security.mjs';
@@ -111,7 +112,7 @@ export function staticCardTool(toolDescriptor){
   _meta:{...toolDescriptor._meta,...cardMeta(STATIC_PROBE_URI)}};
 }
 
-export function handler({provider,storage,policies,sftp,sftpStage,extensionComments,exactThemeCss,exactThemeCssOwner,configuredThemeCopies=new Map(),stagingMoves,concept4CdnProvider,concept8ServerCacheProvider,layerStagingCdnProvider,cacheLayerEnabled=false,cdnTargets=new Map(),cdnProvider,wpCacheTargets=new Map(),binaryDownloadProbe,syntheticLinkProbe,privateSyntheticProbe,authenticatedSave,authenticatedSaveTool=SAVE_PROBE_NAME,zipCanaryEnabled=false,zipTextEnabled=false,zipStageEnabled=false}){
+export function handler({provider,storage,policies,sftp,sftpStage,extensionComments,exactThemeCss,exactThemeCssOwner,exactThemeCssWrite,configuredThemeCopies=new Map(),stagingMoves,concept4CdnProvider,concept8ServerCacheProvider,layerStagingCdnProvider,cacheLayerEnabled=false,cdnTargets=new Map(),cdnProvider,wpCacheTargets=new Map(),binaryDownloadProbe,syntheticLinkProbe,privateSyntheticProbe,authenticatedSave,authenticatedSaveTool=SAVE_PROBE_NAME,zipCanaryEnabled=false,zipTextEnabled=false,zipStageEnabled=false}){
  let concept4CdnAttempted=false,concept8ServerCacheAttempted=false;
  const layerInFlight=new Set();
  const elementorTarget=r=>{
@@ -131,6 +132,13 @@ export function handler({provider,storage,policies,sftp,sftpStage,extensionComme
  return async function call(name,args,actor){
   const desc=TOOLS.find(t=>t.name===name);need(desc,'UNKNOWN_TOOL');
   need(actor?.scopes?.has('hosting:read'),'INSUFFICIENT_SCOPE');if(!desc.annotations.readOnlyHint)need(actor.scopes.has('hosting:stage'),'INSUFFICIENT_SCOPE');
+  if(EXACT_CSS_WRITE_ACTIONS.includes(name)&&exactThemeCss?.pin&&exactThemeCss.pin.site===args?.site&&exactThemeCss.pin.path===args?.path){
+   need(exactThemeCssWrite&&typeof exactThemeCssOwner==='string'&&actor.subject===exactThemeCssOwner&&actor.scopes.has('hosting:stage'),'EXACT_THEME_CSS_WRITE_NOT_AUTHORIZED');
+   if(name==='prepare_text_change')return exactThemeCssWrite.prepareText(actor.subject,args);
+   if(name==='apply_file_plan')return exactThemeCssWrite.apply(actor.subject,args);
+   if(name==='rollback_file_plan')return exactThemeCssWrite.rollback(actor.subject,args);
+   return exactThemeCssWrite.status(actor.subject,args);
+  }
   const selected=sftpStage?.target(args?.site,args?.path)?sftpStage:storage;
   const profile=configuredThemeCopies.get(args?.site);
   if(args?.path===CONFIGURED_THEME_COPY_PATH){
@@ -186,6 +194,7 @@ export function handler({provider,storage,policies,sftp,sftpStage,extensionComme
      file_write_configured:route!==null,local_storage_preflight:'REQUIRED_PER_FILE',provider_read_available:true,
      capabilities:{provider_files:'mapped_not_probed',exact_read:route==='sftp_staging'?'staging_policy_and_pinned_sftp_paths':sftp?.configured(r.domain)?'pinned_sftp_paths_only':local&&storage.enabled?'local_staging_policy_only':'not_configured',
       stage_file_plan_route:stagePermission?route:null,stage_write_authorized:stagePermission&&route!==null,
+      ...(exactThemeCssWrite&&stagePermission&&actor.subject===exactThemeCssOwner&&r.domain===exactThemeCssWrite.pin.site&&r.root===exactThemeCssWrite.pin.root&&r.parent===exactThemeCssWrite.pin.parent&&r.account===exactThemeCssWrite.pin.account&&r.order===exactThemeCssWrite.pin.order&&r.relativeRoot===exactThemeCssWrite.pin.relativeRoot&&r.type==='wordpress'?{exact_theme_css_write:'private_digest_pair_configured_not_probed'}:{}),
       cache:local?.policy.allowCache&&stagePermission?'hostinger_staging_only':'not_configured',
       hostinger_cdn:stagePermission&&cdnTargets.get(r.domain)===r.order&&r.parent===r.domain&&r.relativeRoot===''?'configured_not_probed':'not_configured',
       production_file_writes:'not_exposed',wp_rocket:'not_exposed',elementor_css:wpQualified&&wpc.mode==='elementor_css'&&wpProbe?.elementor===true?'staging_only_preflight_required':'not_exposed'},
@@ -578,6 +587,7 @@ export function configure(env=process.env){
   policies:stagingPolicies([{...cssPolicy,prefixes:[cssPath],allowCreate:false,allowCache:false}]),
   stateDir:env.HMP_SFTP_LIFECYCLE_STATE_DIR,enabled:true,
   pin:{site:cssSite,parent:cssBinding.parent,account:cssBinding.account,order:cssBinding.order,root:cssBinding.root,path:cssPath}}):undefined;
+ const exactThemeCssWrite=createApprovedThemeCssWriter(exactThemeCss,envJSON(env,'HMP_STAGING_THEME_CSS_WRITE_APPROVAL',null));
  const configuredThemeProfiles=configureThemeCopyProfiles(envJSON(env,'HMP_STAGING_THEME_COPY_PROFILES',[]),{
   enabled:stageEnabled&&hostingerOAuth&&Boolean(privateOwner)&&publicUrl===PROBE_ORIGIN&&
     env.HMP_STAGING_THEME_COPY_PROFILES_APPROVED==='true',bindings,policies:sftpStagePolicies,fixtureOnlySites,legacySite:cssSite
@@ -600,7 +610,7 @@ export function configure(env=process.env){
  const syntheticLinkProbe=hostingerOAuth&&ownerCount===1&&publicUrl===PROBE_ORIGIN&&env.HMP_SYNTHETIC_PNG_LINK_PROBE==='true'?createSyntheticLinkProbe({origin:publicUrl}):undefined;
  const binaryDownloadProbe=staticCardEnabled?createStaticCardProbe():binaryProbeEnabled?createBinaryDownloadProbe({origin:publicUrl,stagingRead:binaryStage?async()=>(await sftpStage.readBinaryFixture(binaryStage,BINARY_QA_FIXTURE)).data:undefined}):undefined;
  const storage=new ScopedStorage({provider,policies,stateDir:env.HMP_PRIVATE_STATE_DIR,enabled:env.HMP_ENABLE_LOCAL_WRITES==='true'&&env.HMP_DURABLE_STATE_CONFIRMED==='true',downloadHosts});
- return {publicUrl,issuer,...authentication,binaryDownloadProbe,syntheticLinkProbe,authenticatedSave,invoke:handler({provider:readProvider,storage,policies,sftp,sftpStage,extensionComments,exactThemeCss,exactThemeCssOwner:privateOwner,configuredThemeCopies,stagingMoves,concept4CdnProvider,concept8ServerCacheProvider,layerStagingCdnProvider,cacheLayerEnabled,cdnTargets,wpCacheTargets,cdnProvider:provider,binaryDownloadProbe,syntheticLinkProbe,privateSyntheticProbe,authenticatedSave,authenticatedSaveTool,zipCanaryEnabled,zipTextEnabled,zipStageEnabled}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{toolCatalog:TOOLS.filter(t=>(canaryEnabled||t.name!=='run_sftp_write_canary')&&(moveCanaryEnabled||t.name!=='run_sftp_move_canary')&&(stageEnabled||!t.name.startsWith('prepare_sftp_stage_'))&&(cdnTargets.size>0||t.name!=='clear_site_cdn')&&(binaryProbeEnabled||staticCardEnabled||t.name!==PROBE_NAME)&&(syntheticLinkProbe||t.name!==LINK_PROBE_NAME)&&(privateSyntheticProbe||t.name!==PRIVATE_PROBE_NAME)&&((t.name!==SAVE_PROBE_NAME&&t.name!==STAGING_SAVE_NAME&&t.name!==PACKAGE_SAVE_NAME)||(authenticatedSave&&t.name===authenticatedSaveTool))&&(zipCanaryEnabled||t.name!==ZIP_CANARY_TOOL)&&(zipTextEnabled||t.name!==ZIP_TEXT_TOOL)&&(zipStageEnabled||t.name!==ZIP_STAGE_TOOL)&&(extensionBaselineEnabled||t.name!==EXTENSION_BASELINE_TOOL)&&(extensionCommentEnabled||!EXTENSION_COMMENT_TOOLS.includes(t.name))&&(exactThemeCss||configuredThemeCopies.size>0||!EXACT_THEME_CSS_TOOLS.includes(t.name))&&(configuredThemeCopies.size>0||t.name!==CONFIGURED_COPY_TOOL)&&(sftpStage?.vroomCopyEnabled||t.name!==VROOM_COPY_TOOL)&&(concept4CdnEnabled||t.name!==STAGING_CDN_TOOL)&&(concept8ServerCacheEnabled||t.name!==STAGING_SERVER_CACHE_TOOL)&&(rocketTest7Enabled||t.name!==ROCKET_TEST7_TOOL)&&(cacheLayerEnabled||t.name!==LAYER_TOOL)&&(scopedMoveEnabled||!SCOPED_MOVE_TOOLS.includes(t.name))).map(t=>staticCardEnabled&&t.name===PROBE_NAME?staticCardTool(t):packageApprovedCss&&t.name===PACKAGE_SAVE_NAME?{...t,description:'Privately download one explicitly approved, integrity-pinned core CSS file from the configured staging site. No writes.',inputSchema:object({site,path:rel})}:t)})};
+ return {publicUrl,issuer,...authentication,binaryDownloadProbe,syntheticLinkProbe,authenticatedSave,invoke:handler({provider:readProvider,storage,policies,sftp,sftpStage,extensionComments,exactThemeCss,exactThemeCssOwner:privateOwner,exactThemeCssWrite,configuredThemeCopies,stagingMoves,concept4CdnProvider,concept8ServerCacheProvider,layerStagingCdnProvider,cacheLayerEnabled,cdnTargets,wpCacheTargets,cdnProvider:provider,binaryDownloadProbe,syntheticLinkProbe,privateSyntheticProbe,authenticatedSave,authenticatedSaveTool,zipCanaryEnabled,zipTextEnabled,zipStageEnabled}),ready:true,oauthEnabled:hostingerOAuth,...(bridge?{toolCatalog:TOOLS.filter(t=>BRIDGE_TOOLS.includes(t.name)),protectedMetadata:false}:{toolCatalog:TOOLS.filter(t=>(canaryEnabled||t.name!=='run_sftp_write_canary')&&(moveCanaryEnabled||t.name!=='run_sftp_move_canary')&&(stageEnabled||!t.name.startsWith('prepare_sftp_stage_'))&&(cdnTargets.size>0||t.name!=='clear_site_cdn')&&(binaryProbeEnabled||staticCardEnabled||t.name!==PROBE_NAME)&&(syntheticLinkProbe||t.name!==LINK_PROBE_NAME)&&(privateSyntheticProbe||t.name!==PRIVATE_PROBE_NAME)&&((t.name!==SAVE_PROBE_NAME&&t.name!==STAGING_SAVE_NAME&&t.name!==PACKAGE_SAVE_NAME)||(authenticatedSave&&t.name===authenticatedSaveTool))&&(zipCanaryEnabled||t.name!==ZIP_CANARY_TOOL)&&(zipTextEnabled||t.name!==ZIP_TEXT_TOOL)&&(zipStageEnabled||t.name!==ZIP_STAGE_TOOL)&&(extensionBaselineEnabled||t.name!==EXTENSION_BASELINE_TOOL)&&(extensionCommentEnabled||!EXTENSION_COMMENT_TOOLS.includes(t.name))&&(exactThemeCss||configuredThemeCopies.size>0||!EXACT_THEME_CSS_TOOLS.includes(t.name))&&(configuredThemeCopies.size>0||t.name!==CONFIGURED_COPY_TOOL)&&(sftpStage?.vroomCopyEnabled||t.name!==VROOM_COPY_TOOL)&&(concept4CdnEnabled||t.name!==STAGING_CDN_TOOL)&&(concept8ServerCacheEnabled||t.name!==STAGING_SERVER_CACHE_TOOL)&&(rocketTest7Enabled||t.name!==ROCKET_TEST7_TOOL)&&(cacheLayerEnabled||t.name!==LAYER_TOOL)&&(scopedMoveEnabled||!SCOPED_MOVE_TOOLS.includes(t.name))).map(t=>staticCardEnabled&&t.name===PROBE_NAME?staticCardTool(t):packageApprovedCss&&t.name===PACKAGE_SAVE_NAME?{...t,description:'Privately download one explicitly approved, integrity-pinned core CSS file from the configured staging site. No writes.',inputSchema:object({site,path:rel})}:t)})};
 }
 export function startServer(env=process.env){
  let options;try{options=configure(env);}catch{ // A partially configured service exposes no tools or provider access.
