@@ -9,11 +9,13 @@ export const WP_FILE_TOOLS=Object.freeze([
 const ROOTS=['wp-content/themes','wp-content/plugins'];
 const HASH=/^[a-f0-9]{64}$/;
 const TEXT=/\.(php|css|js|mjs|cjs|ts|tsx|jsx|html|htm|json|webmanifest|xml|svg|scss|sass|less|po|pot|twig|tpl|mustache|hbs|mdx|txt|md|map)$/i;
+const SENSITIVE=new Set(['auth.json','auth.php','authorization.json','token.json','tokens.json','api-key.json','api-keys.json','service-account.json','oauth.json','private-key.json','credentials.php','secrets.php']);
 const MAX=1024*1024, FULL=96*1024, SEGMENT=8192, PATCH=64*1024;
 const inside=(base,p)=>p===base||p.startsWith(base+'/');
 const exactHash=v=>typeof v==='string'&&HASH.test(v);
 function wpPath(p,dir=false){
  relative(p);
+ need(!p.split('/').some(part=>SENSITIVE.has(part.toLowerCase())),'WP_SENSITIVE_PATH_NOT_ALLOWED');
  need(ROOTS.some(r=>inside(r,p)),'WP_EXTENSION_PATH_ONLY');
  if(!dir)need(TEXT.test(p)&&ROOTS.some(r=>p.startsWith(r+'/')),'WP_TEXT_FILE_ONLY');
  return p;

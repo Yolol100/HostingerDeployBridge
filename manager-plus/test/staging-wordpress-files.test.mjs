@@ -162,8 +162,8 @@ test('all seven tools reject a non-owner; write routes require stage scope',asyn
 });
 test('reject protected paths, nontext, unsafe mode, aliases and mapping drift',async t=>{
  const f=await fixture(t);
- for(const rel of ['wp-config.php','wp-content/uploads/x.php','wp-includes/functions.php','wp-content/themes/../plugins/x.php','wp-content/plugins/plugin-b/config.php','wp-content/plugins/plugin-b/.hidden.php','wp-content/plugins/vendor/autoload.php','wp-content/plugins/plugin-b/photo.png','/wp-content/themes/theme-a/style.css']){
-  await assert.rejects(f.invoke(T[1],{site,path:rel,offset:0},reader),e=>['PROTECTED_OR_UNSAFE_PATH','WP_EXTENSION_PATH_ONLY','WP_TEXT_FILE_ONLY','UNSUPPORTED_FILE_TYPE'].includes(e.code));
+ for(const rel of ['wp-config.php','wp-content/uploads/x.php','wp-includes/functions.php','wp-content/themes/../plugins/x.php','wp-content/plugins/plugin-b/config.php','wp-content/plugins/plugin-b/.hidden.php','wp-content/plugins/vendor/autoload.php','wp-content/plugins/plugin-b/photo.png','wp-content/plugins/plugin-b/auth.json','wp-content/plugins/plugin-b/token.json','wp-content/plugins/plugin-b/api-keys.json','wp-content/plugins/plugin-b/service-account.json','/wp-content/themes/theme-a/style.css']){
+  await assert.rejects(f.invoke(T[1],{site,path:rel,offset:0},reader),e=>['PROTECTED_OR_UNSAFE_PATH','WP_SENSITIVE_PATH_NOT_ALLOWED','WP_EXTENSION_PATH_ONLY','WP_TEXT_FILE_ONLY','UNSUPPORTED_FILE_TYPE'].includes(e.code));
  }
  await assert.rejects(f.invoke(T[1],{site,path:'wp-content/plugins/plugin-b/unsafe.php',offset:0},reader),{code:'SFTP_UNSAFE_TARGET'});
  f.aliases.set(root+'/'+rel,parentRoot+'/'+rel);
