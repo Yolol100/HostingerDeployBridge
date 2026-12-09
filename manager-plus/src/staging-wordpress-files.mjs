@@ -66,7 +66,7 @@ class WordPressFiles extends ExtensionCommentStorage{
  }
  async scope(site,rel=null){
   need(this.enabled&&this.pins.has(site),'WP_FILE_SITE_NOT_AUTHORIZED');
-  if(rel!==null)wpPath(rel,true);
+  if(rel!==null)wpPath(rel);
   const sc=await ScopedStorage.prototype.scope.call(this,site,rel);
   need(this.matches(sc.site),'WP_FILE_SITE_MAPPING_CHANGED');
   return sc;
@@ -80,7 +80,8 @@ class WordPressFiles extends ExtensionCommentStorage{
   obj(args,['site','directory'],['offset','limit']);
   const directory=wpPath(args.directory,true),offset=args.offset??0,limit=args.limit??100;
   need(Number.isSafeInteger(offset)&&offset>=0&&Number.isSafeInteger(limit)&&limit>=1&&limit<=250,'INVALID_WP_FILE_PAGE');
-  const sc=await this.scope(args.site,directory);await this.privateState();
+  const sc=await this.scope(args.site);await this.privateState();
+  need(sc.policy.prefixes.some(p=>inside(p,directory)),'FILE_OUTSIDE_APPROVED_PREFIX');
   return this.transport.withStagingSession(args.site,async(s,root)=>{
    need(root===sc.site.root,'TARGET_CHANGED_AFTER_PLAN');
    const parent=await this.assertDirectories(s,root,directory+'/placeholder.txt');
