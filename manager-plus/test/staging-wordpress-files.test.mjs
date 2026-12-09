@@ -226,3 +226,36 @@ test('complete 89 KiB replacement, limit rejection and exact rollback conflict',
  f.files.set(root+'/'+rel,f.record(Buffer.alloc(1024*1024+1,97)));
  await assert.rejects(f.invoke(T[1],{site,path:rel,offset:0},reader),{code:'SFTP_UNSAFE_TARGET'});
 });
+
+// Synthetic SFTP and local private journal only: this proves byte-level
+// lifecycle compatibility, not syntax or executable behavior of these formats.
+test('every advertised additional text format supports exact replace, verify and rollback',async t=>{
+ const formats=['js','mjs','cjs','ts','tsx','jsx','html','htm','json','webmanifest','xml','svg','scss','sass','less','po','pot','twig','tpl','mustache','hbs','mdx','txt','md','map'];
+ for(const ext of formats)await t.test(ext,async sub=>{
+  const f=await fixture(sub);
+  const target='wp-content/themes/theme-a/roundtrip.'+ext;
+  const before=Buffer.from('\uFEFFfixture: '+ext+'\r\nUnicode: \u00e9 \u{1F680}\n');
+  const after=Buffer.from(before.toString()+'updated\r\n');
+  f.files.set(root+'/'+target,f.record(before));
+  f.files.set(otherRoot+'/'+target,f.record(before));
+  assert.deepEqual(await completeRead(f,site,target,sha(before)),before);
+  const p=await f.invoke(T[2],{site,path:target,expected_sha256:sha(before),expected_after_sha256:sha(after),text:after.toString()},actor);
+  assert.equal(p.status,'PLAN_PREPARED_NO_WEBSITE_WRITE');
+  assert.equal(p.backup_verified,true);
+  assert.deepEqual(f.files.get(root+'/'+target).data,before);
+  assert.deepEqual(f.trace,[]);
+  const applied=await f.invoke(T[4],args(p),actor);
+  assert.equal(applied.status,'APPLIED_BYTES_AND_MODE_VERIFIED');
+  assert.equal(applied.sha256,sha(after));
+  assert.deepEqual(await completeRead(f,site,target,sha(after)),after);
+  assert.equal(f.files.get(root+'/'+target).mode,0o644);
+  assert.equal((await f.invoke(T[6],args(p),actor)).status,'applied');
+  assert.equal((await f.invoke(T[5],args(p),actor)).status,'ROLLED_BACK_VERIFIED');
+  assert.deepEqual(await completeRead(f,site,target,sha(before)),before);
+  assert.equal(f.files.get(root+'/'+target).mode,0o644);
+  assert.equal((await f.invoke(T[6],args(p),actor)).status,'rolled_back');
+  assert.deepEqual(f.files.get(otherRoot+'/'+target).data,before);
+  assert.equal(f.trace.filter(x=>x==='rename').length,2);
+  assert.ok(![...f.files.keys()].some(k=>k.includes('/.hmp-')));
+ });
+});
