@@ -16,3 +16,13 @@ plan*.json
 target*.json
 paths*.json
 receipts*/
+
+# Additional local-only credential, dependency and log protections
+node_modules/
+vendor/
+logs/
+*.log
+.secrets/
+auth.json
+composer-auth.json
+credentials.local.json
