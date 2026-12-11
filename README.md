@@ -1,14 +1,14 @@
 # Hostinger Deploy Bridge
 
-**Manager Plus:** the [Node.js MCP backend and gateway candidate](manager-plus/README.md) are an additional, independently scoped package. The description below concerns the original Python release bridge.
+**Historical package:** [Manager Plus](manager-plus/README.md) is retired from active routing. Its source is retained for reference only, not installation, invocation or fallback. The original Python SFTP bridge below is optional staging-only source, not a default deployment route.
 
-A small, provider-aware, staging-only SFTP release utility for existing website files. Intended to complement a hosting management MCP/plugin, not to replace provider authorization or a website's QA workflow.
+A small, provider-aware, staging-only SFTP release utility for existing website files. The Webactueel controller selects an authorized official Hostinger plugin/API action or the official Hostinger CLI on its existing private NovaCloud runner for hosting management. Existing authorized n8n SFTP/FTPS remains the preferred exact-file transfer route; WordPress site actions use the authorized site connector. This optional bridge is not a second controller, a CLI wrapper, or the default deployment route.
 
 **Public source; private operations.** This repository contains no website content, account identifiers, keys, passwords, backups, release manifests or customer logs. It does not deploy itself to a website. It is not a web-accessible deployment endpoint or an MCP server.
 
 ## Release flow
 
-1. The hosting management plugin verifies the exact account, website, staging installation, document root and intended relative paths. The operator separately establishes a scoped SFTP identity and verified server host key. Never label a production root as staging.
+1. The selected authorized official provider action (plugin or CLI) verifies the exact account, website, staging installation, document root and intended relative paths. The operator separately establishes a scoped SFTP identity and verified server host key. Never label a production root as staging.
 2. A trusted runner reads an explicit file list and private payload. `plan` reads the existing remote files and prints the SHA-256 of a canonical change plan; it makes no remote writes.
 3. Review the plan, target, source and QA evidence. Approve that exact plan digest. `backup` downloads and verifies the originals without changing the server. Preserve the private backup in durable storage **before** proceeding; do not rely on an ephemeral runner filesystem or a public Actions artifact.
 4. `apply` checks the approval, target, current baseline, payload and existing backup again. It serializes cooperating writers and uses the SFTP POSIX rename extension from a private scratch directory on the same filesystem. Each replacement is verified by SHA-256 and permission bits. It never falls back to removing the destination first.
