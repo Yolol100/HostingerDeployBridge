@@ -1,5 +1,7 @@
 # Integration contract: hosting management MCP / ChatGPT
 
+**Historical integration contract.** The Python SFTP bridge is retained as optional staging-only source; it is not the active default Webactueel route. Manager Plus is retired. The legacy plugin names, action examples and orchestration steps below are archival and do not prove current tool availability or authorization. Use an actually available, authorized official provider action, or the official CLI via a separately validated NovaCloud host capability; use existing authorized n8n SFTP/FTPS for exact-file transfers. Do not install or reactivate a retired connector.
+
 This repository is the execution component, not a replacement for the installed Hostinger Manager plugin. The currently exposed Hostinger Manager search/execute API provides provider operations; it does not provide a standalone SFTP client, a credential store for the runner, or a GitHub Actions dispatch tool. Do not pretend that creating this repository registers new plugin tools.
 
 ## Responsibilities and evidence
