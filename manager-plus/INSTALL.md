@@ -1,5 +1,7 @@
 # Hostinger Manager Plus op Red
 
+**Historisch — buiten gebruik.** Deze installatiehandleiding is uitsluitend bewaard als technisch archief. Manager Plus is geen actieve Webactueel-route. Voer de onderstaande installatie-, OAuth-, deployment- en configuratiestappen niet uit en activeer de oude app niet opnieuw. De beschreven koppeling en automatische deployment zijn historische configuratie; de actuele runtime daarvan is niet geverifieerd.
+
 ## Doel
 
 De Node.js-app op Hostinger verzorgt zelf de MCP-server en OAuth/OIDC-login. GitHub bewaart de broncode en levert na een geaccepteerde wijziging automatisch uit naar de ingestelde branch. Cloudflare is voor deze route niet nodig.
